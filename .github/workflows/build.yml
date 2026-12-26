@@ -88,6 +88,44 @@ jobs:
       - run: swift test
         working-directory: ios/Packages/AskHumanKit
 
+  # Android client verification: checks shared SSOT generators, runs JVM and Robolectric unit
+  # tests, builds debug APK, and runs R8 release shrinking to catch missing rules early on PRs.
+  android:
+    name: Android (Gradle test, R8 release, SSOT checks)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Ensure Android SDK licenses are accepted
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+      - name: Verify Android SSOT generators
+        run: |
+          node scripts/gen-session-mark-vocab-kotlin.mjs --check
+          node android/tools/make-mark-icons.mjs --check
+          node android/tools/sync-strings-from-xcstrings.mjs --check
+      - name: Build and test Android (JVM, Robolectric, Debug & R8 Release)
+        working-directory: android
+        run: ./gradlew test testDebugUnitTest assembleDebug assembleRelease --max-workers=4
+      - uses: actions/upload-artifact@v6
+        with:
+          name: android-debug-apk
+          if-no-files-found: error
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
   build:
     name: ${{ matrix.target }}
     # 定时触发只做 audit；四平台构建仍由 push / PR / 手动驱动。

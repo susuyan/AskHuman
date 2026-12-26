@@ -134,3 +134,67 @@ node android/tools/sync-strings-from-xcstrings.mjs --check
 ```
 
 `WebMarkdown` and `HtmlAnnotator` web assets (`ios/AskHuman/Resources/{WebMarkdown,HtmlAnnotator}`) are copied automatically into `:core-webview`'s generated build assets at Gradle build time (`:core-webview:copyWebMarkdownAssets`) with zero forked copies committed under `android/`.
+
+## Release Builds, Signing & CI
+
+### Versioning & R8 Shrinking
+
+- `versionName` is automatically read from the monorepo root `package.json` (`version` field) and can be overridden via `ASKHUMAN_ANDROID_VERSION_NAME`.
+- `versionCode` is derived monotonically from semver (`major * 10000 + minor * 100 + patch`, falling back to `1` if unreadable) and can be overridden via `ASKHUMAN_ANDROID_VERSION_CODE`.
+- The `release` build type enables both `isMinifyEnabled = true` (R8) and `isShrinkResources = true`, with keep rules in `android/app/proguard-rules.pro` for `kotlinx.serialization`, BouncyCastle, HiveMQ MQTT / Netty, and WebView `@JavascriptInterface` bridges.
+- Release signing is activated only when all four `ASKHUMAN_ANDROID_*` signing environment variables are set; never commit `.keystore` / `.jks` files or passwords to the repository.
+
+### One-Time Keystore Generation
+
+Create a local PKCS#12 release keystore outside the repository (e.g. under `~/.config/askhuman-android/`):
+
+```bash
+mkdir -p "$HOME/.config/askhuman-android"
+keytool -genkeypair -v \
+  -storetype PKCS12 \
+  -keystore "$HOME/.config/askhuman-android/release.keystore" \
+  -alias release \
+  -keyalg RSA \
+  -keysize 2048 \
+  -validity 10000 \
+  -dname "CN=Sample, OU=Mobile, O=Example, L=Sample, ST=Sample, C=US"
+chmod 600 "$HOME/.config/askhuman-android/release.keystore"
+```
+
+Keep an encrypted offline backup of this keystore and its passwords — losing the signing key prevents in-place upgrades of previously installed APKs. Because PKCS#12 keystores do not support separate keystore and key passwords, use the same password for both `ASKHUMAN_ANDROID_KEYSTORE_PASSWORD` and `ASKHUMAN_ANDROID_KEY_PASSWORD` (and matching GitHub Secrets).
+
+### Local Release Helper Script
+
+Use `scripts/build-android-release.mjs` to run all three SSOT checks, execute JVM and Robolectric unit tests, assemble the R8-shrunk release APK, verify the signature with `apksigner verify`, and emit `.sha256` checksums:
+
+```bash
+# Signed release APK (writes android/build/release/AskHuman-<version>-android.apk + .sha256)
+export ASKHUMAN_ANDROID_KEYSTORE_FILE="$HOME/.config/askhuman-android/release.keystore"
+export ASKHUMAN_ANDROID_KEYSTORE_PASSWORD="<keystore-password>"
+export ASKHUMAN_ANDROID_KEY_ALIAS="release"
+export ASKHUMAN_ANDROID_KEY_PASSWORD="<key-password>"
+node scripts/build-android-release.mjs
+
+# Signed release APK + Play Store App Bundle (.aab) + install APK onto a connected device
+node scripts/build-android-release.mjs --aab --install
+
+# Explicit unsigned R8 release APK (for local size/R8 inspection without signing credentials)
+node scripts/build-android-release.mjs --unsigned --skip-tests --out /tmp/askhuman-android-out
+
+# Show all options
+node scripts/build-android-release.mjs --help
+```
+
+### GitHub Actions CI & Release Workflows
+
+- **PR & Push CI (`.github/workflows/build.yml`, `android` job)**:
+  Runs on `ubuntu-24.04` with JDK 21 (Temurin), Node 24, and Gradle caching. Verifies all three Android SSOT generators (`--check`), executes `./gradlew test testDebugUnitTest assembleDebug assembleRelease --max-workers=4` (catching unit test, serialization, and R8 regressions on every PR), and uploads `app-debug.apk` as the `android-debug-apk` workflow artifact.
+- **Tag Release (`.github/workflows/release.yml`, `android-release` job)**:
+  When the repository secrets below are configured, decodes the keystore to a temporary file, runs `node scripts/build-android-release.mjs`, verifies the signature with `apksigner`, and attaches `AskHuman-<version>-android.apk` and `AskHuman-<version>-android.apk.sha256` (plus an entry in `SHA256SUMS`) to the GitHub Release. If `ANDROID_KEYSTORE_BASE64` is not configured yet, the job skips cleanly with a notice so desktop and npm releases continue uninterrupted.
+
+| GitHub Actions Secret | Description |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | Base64-encoded release keystore (`base64 -i release.keystore \| tr -d '\n'`) |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | Key alias inside the keystore (e.g. `release`) |
+| `ANDROID_KEY_PASSWORD` | Private key password |

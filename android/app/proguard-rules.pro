@@ -14,6 +14,13 @@
 -keepclasseswithmembers class com.naituw.humaninloop.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keepclassmembers @kotlinx.serialization.Serializable class com.naituw.humaninloop.** {
+    public static *** INSTANCE;
+}
+-keepclassmembers enum com.naituw.humaninloop.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 
 # Keep WebView @JavascriptInterface bridge methods.
 -keepattributes JavascriptInterface

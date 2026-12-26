@@ -242,9 +242,81 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/AskHuman
             src-tauri/target/${{ matrix.target }}/release/AskHuman.exe
 
+  # Optional signed Android release APK job. Skips cleanly when ANDROID_KEYSTORE_BASE64 is not
+  # configured so existing desktop/npm releases are never blocked before secrets are added.
+  android-release:
+    name: build and sign Android release APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check Android signing secrets
+        id: check-secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::notice::ANDROID_KEYSTORE_BASE64 secret is not configured; skipping signed Android release APK build."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            test -n "${!name}" || { echo "::error::ANDROID_KEYSTORE_BASE64 is set, but missing required secret: $name"; exit 1; }
+          done
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        if: steps.check-secrets.outputs.enabled == 'true'
+      - uses: actions/setup-node@v6
+        if: steps.check-secrets.outputs.enabled == 'true'
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        if: steps.check-secrets.outputs.enabled == 'true'
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.check-secrets.outputs.enabled == 'true'
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Build and sign Android release APK
+        if: steps.check-secrets.outputs.enabled == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          KEYSTORE="$RUNNER_TEMP/android-release.keystore"
+          OUT_DIR="$RUNNER_TEMP/android-release"
+          trap 'rm -f "$KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE"
+          chmod 600 "$KEYSTORE"
+          export ASKHUMAN_ANDROID_KEYSTORE_FILE="$KEYSTORE"
+          export ASKHUMAN_ANDROID_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          export ASKHUMAN_ANDROID_KEY_ALIAS="$ANDROID_KEY_ALIAS"
+          export ASKHUMAN_ANDROID_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+          node scripts/build-android-release.mjs --out "$OUT_DIR"
+      - name: Upload signed Android release artifacts
+        if: steps.check-secrets.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-release-apk
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/android-release/AskHuman-*-android.apk
+            ${{ runner.temp }}/android-release/AskHuman-*-android.apk.sha256
+
   publish:
     name: verify & publish npm + GitHub Release
-    needs: build
+    needs: [build, android-release]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -310,7 +382,20 @@ jobs:
               tar -czf "release-assets/AskHuman-$target-v$VERSION.tar.gz" -C "$dest" "$exe"
             fi
           done
-          (cd release-assets && sha256sum -- * > SHA256SUMS)
+          if [ -d "artifacts/android-release-apk" ]; then
+            ANDROID_APK="artifacts/android-release-apk/AskHuman-$VERSION-android.apk"
+            ANDROID_SHA="$ANDROID_APK.sha256"
+            test -f "$ANDROID_APK" && test -f "$ANDROID_SHA" || {
+              echo "::error::android-release-apk artifact is missing expected version $VERSION files"
+              exit 1
+            }
+            cp "$ANDROID_APK" "release-assets/AskHuman-$VERSION-android.apk"
+            (cd release-assets && sha256sum -- * > SHA256SUMS)
+            cp "$ANDROID_SHA" "release-assets/AskHuman-$VERSION-android.apk.sha256"
+          else
+            (cd release-assets && sha256sum -- * > SHA256SUMS)
+            echo "::notice::No signed Android release APK artifact found; publishing desktop artifacts only."
+          fi
           ls -la release-assets
 
       # Build single-release changelog.md and multi-version release-notes.json BEFORE packing or
