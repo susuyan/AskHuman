@@ -25,6 +25,30 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class WebViewComponentsTest {
+    @Test
+    fun `find reports only current navigation results in physical pixels`() {
+        val view = AnnotatingAndroidWebView(RuntimeEnvironment.getApplication()).apply {
+            embeddedInParentScroller = true
+        }
+        val revealed = mutableListOf<Pair<Float, Float>>()
+        val controller = WebFindController(onRevealRect = { top, bottom -> revealed.add(top to bottom) })
+        controller.attach(view)
+        val rect = """{"top":32,"left":8,"width":56,"height":14}"""
+        controller.handleBridgeMessage("""{"type":"result","seq":1,"total":1,"current":0,"rect":$rect}""")
+        controller.handleBridgeMessage("""{"type":"result","seq":0,"total":1,"current":-1,"rect":$rect}""")
+        assertTrue(revealed.isEmpty())
+        controller.handleBridgeMessage("""{"type":"result","seq":0,"total":1,"current":0,"rect":$rect}""")
+        val density = view.resources.displayMetrics.density
+        assertEquals(listOf(32f * density to 46f * density), revealed)
+        controller.detach(view)
+        view.destroy()
+    }
+
+    @Test
+    fun `pre Android 15 PDF search requires a provider`() {
+        assertFalse(PdfViewerController().supportsPdfSearch)
+        assertTrue(PdfViewerController { _, _, _ -> emptyList() }.supportsPdfSearch)
+    }
 
     @Test
     fun `bundled WebMarkdown assets and android-bridge shim are packaged and intercepted cleanly`() {
@@ -270,6 +294,8 @@ class WebViewComponentsTest {
         assertTrue(doc.contains("+new &amp; fresh"))
         assertTrue(doc.contains("<mark>"))
         assertTrue(doc.contains("htmlFindScript.js"))
+        assertTrue(doc.contains("window.ahResetLineSelection"))
+        assertTrue(doc.contains("window.ahSetSourceAnnotations"))
         assertEquals("-old <tag>\n+new & fresh", SourceTextHtmlBuilder.extractLines(diff, LineRange(3, 4)))
     }
 

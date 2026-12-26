@@ -18,6 +18,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,7 +29,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,12 +40,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.markdown.NativeMarkdownView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +58,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 
 private const val TAG = "AskHumanWebMarkdown"
 
@@ -83,6 +86,8 @@ data class WebMarkdownCallbacks(
     val onNotesRelocated: (List<WebNotePosition>) -> Unit = {},
     /** Invoked when an inline asset or HTML preview inside the message changes render phase. */
     val onPhaseChanged: (WebRenderPhase) -> Unit = {},
+    /** Bounds relative to the embedded view, in physical pixels. */
+    val onRevealRect: ((topPx: Float, bottomPx: Float) -> Unit)? = null,
 )
 
 /**
@@ -142,17 +147,28 @@ class WebMarkdownController(
     ): Boolean {
         val view = webView ?: return false
         if (!isPageReady) return false
-        val offsetDp = suspendCancellableCoroutine<Float?> { cont ->
+        val bounds = suspendCancellableCoroutine<Pair<Float, Float>?> { cont ->
+            val script = """
+                (function(){
+                  const top = ${NotesBridgeParser.locateScript(noteId)};
+                  if (top < 0) return null;
+                  const mark = document.querySelector('mark[data-annotation-id="$noteId"]');
+                  return mark ? {top, height: mark.getBoundingClientRect().height} : null;
+                })()
+            """.trimIndent()
             view.post {
-                view.evaluateJavascript(NotesBridgeParser.locateScript(noteId)) { raw ->
+                view.evaluateJavascript(script) { raw ->
                     if (!cont.isActive) return@evaluateJavascript
-                    val value = raw?.trim()?.toFloatOrNull()
-                    cont.resume(if (value != null && value.isFinite() && value >= 0f) value else null)
+                    val rect = raw?.takeIf { it.startsWith("{") }?.let(::JSONObject)
+                    val top = rect?.optDoubleOrNull("top")?.toFloat()
+                    val height = rect?.optDoubleOrNull("height")?.toFloat()
+                    cont.resume(if (top != null && height != null) top to height else null)
                 }
             }
         } ?: return false
-
-        onScrollToOffsetDp?.invoke(offsetDp)
+        if (webView !== view) return false
+        if (onScrollToOffsetDp != null) onScrollToOffsetDp(bounds.first)
+        else findController.reveal(view, bounds.first, bounds.second)
         view.post {
             view.evaluateJavascript(NotesBridgeParser.flashScript(noteId), null)
         }
@@ -220,24 +236,8 @@ fun WebMarkdownView(
 
     val latestCallbacks by rememberUpdatedState(callbacks)
     val latestInlineFiles by rememberUpdatedState(inlineFiles)
-    val latestNotes by rememberUpdatedState(notes)
-    val latestPending by rememberUpdatedState(pendingAnchor)
-    val latestAnnotatable by rememberUpdatedState(annotatable)
-    val latestMaxAnnotations by rememberUpdatedState(maxAnnotations)
-    val latestIsAttachmentDoc by rememberUpdatedState(isAttachmentDocument)
-    val latestAllowsHtmlAnn by rememberUpdatedState(allowsHtmlAnnotations)
-    val latestHtmlCounts by rememberUpdatedState(htmlAnnotationCounts)
-    val latestTodoRefs by rememberUpdatedState(todoRefs)
-    val latestStrings by rememberUpdatedState(strings)
-    val latestTableSurface by rememberUpdatedState(tableSurfaceCss)
-    val latestDark by rememberUpdatedState(darkTheme)
-    val latestFontScale by rememberUpdatedState(fontScale)
-    val latestText by rememberUpdatedState(text)
-
     var phase by remember { mutableStateOf(if (enabled) WebRenderPhase.Loading else WebRenderPhase.Failed) }
-    var heightDp by remember {
-        mutableFloatStateOf(WebHeightsCache.get(text, fontScale) ?: WebHeightsCache.PLACEHOLDER_DP)
-    }
+    var measured by remember { mutableStateOf<Pair<WebHeightsCache.Key, Float>?>(null) }
     var animateHeight by remember { mutableStateOf(false) }
     var showSpinner by remember { mutableStateOf(false) }
     var settledOnce by remember { mutableStateOf(false) }
@@ -265,14 +265,6 @@ fun WebMarkdownView(
         }
     }
 
-    LaunchedEffect(text, fontScale) {
-        if (phase == WebRenderPhase.Loading) {
-            WebHeightsCache.get(text, fontScale)?.let { cached ->
-                heightDp = cached
-            }
-        }
-    }
-
     // Show subtle loading spinner only if initial WebView bootstrap exceeds 600ms, matching iOS.
     LaunchedEffect(phase) {
         if (phase == WebRenderPhase.Shown) {
@@ -292,12 +284,6 @@ fun WebMarkdownView(
         }
     }
 
-    val displayedHeightDp by animateDpAsState(
-        targetValue = heightDp.coerceAtLeast(WebHeightsCache.PLACEHOLDER_DP).dp,
-        animationSpec = if (animateHeight) tween(durationMillis = 180) else tween(durationMillis = 0),
-        label = "webMarkdownHeight",
-    )
-
     if (!enabled || phase == WebRenderPhase.Failed) {
         LaunchedEffect(Unit) { notifySettled() }
         Box(modifier = modifier.fillMaxWidth()) {
@@ -306,17 +292,15 @@ fun WebMarkdownView(
         return
     }
 
-    val runtime = remember(context) {
+    val runtime = remember(context, controller) {
         WebMarkdownRuntime(
             context = context,
             coroutineScope = coroutineScope,
             controller = controller,
-            onHeight = { newHeightDp, settled ->
+            onHeight = { key, newHeightDp, settled ->
                 val clamped = newHeightDp.coerceIn(0f, WebHeightsCache.MAX_HEIGHT_DP)
-                if (kotlin.math.abs(heightDp - clamped) > 0.5f) {
-                    heightDp = clamped
-                }
-                WebHeightsCache.put(latestText, clamped, latestFontScale)
+                measured = key to clamped
+                WebHeightsCache.put(key, clamped)
                 if (phase == WebRenderPhase.Loading) {
                     updatePhase(WebRenderPhase.Shown)
                 }
@@ -387,47 +371,69 @@ fun WebMarkdownView(
         )
     }
 
-    // Keep runtime snapshot synchronized with Compose state before render/push checks.
-    runtime.syncInputs(
-        text = text,
-        dark = darkTheme,
-        fontScale = fontScale,
-        tableSurfaceCss = tableSurfaceCss,
-        notes = notes,
-        pending = pendingAnchor,
-        annotatable = annotatable,
-        maxAnnotations = maxAnnotations,
-        isAttachmentDocument = isAttachmentDocument,
-        allowsHtmlAnnotations = allowsHtmlAnnotations,
-        htmlAnnotationCounts = htmlAnnotationCounts,
-        todoRefs = todoRefs,
-        inlineFiles = inlineFiles,
-        strings = strings,
-        leaseId = leaseId,
-    )
-
     DisposableEffect(runtime) {
         onDispose {
             runtime.dispose()
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(displayedHeightDp),
-    ) {
-        key(webViewGeneration) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val widthDp = maxWidth.value.roundToInt()
+        val heightKey = remember(text, widthDp, fontScale) {
+            WebHeightsCache.keyFor(text, widthDp, fontScale)
+        }
+        val heightDp = measured?.takeIf { it.first == heightKey }?.second
+            ?: WebHeightsCache.get(heightKey) ?: WebHeightsCache.PLACEHOLDER_DP
+        val displayedHeightDp by key(heightKey) {
+            animateDpAsState(
+                targetValue = heightDp.coerceAtLeast(WebHeightsCache.PLACEHOLDER_DP).dp,
+                animationSpec = tween(durationMillis = if (animateHeight) 180 else 0),
+                label = "webMarkdownHeight",
+            )
+        }
+
+        // Read the snapshot inside AndroidView.update, even if the runtime instance never changes.
+        val inputs = rememberUpdatedState(
+            WebMarkdownInputs(
+                text = text,
+                layout = heightKey,
+                dark = darkTheme,
+                tableSurface = tableSurfaceCss,
+                notes = notes.toList(),
+                pending = pendingAnchor,
+                annotatable = annotatable,
+                maxAnnotations = maxAnnotations,
+                isAttachmentDoc = isAttachmentDocument,
+                allowsHtmlAnnotations = allowsHtmlAnnotations,
+                htmlCounts = htmlAnnotationCounts.toMap(),
+                todoRefs = todoRefs.toMap(),
+                inlineFiles = inlineFiles.copy(
+                    inlineMap = inlineFiles.inlineMap.toMap(),
+                    annotationCounts = inlineFiles.annotationCounts.toMap(),
+                ),
+                strings = strings,
+                leaseId = leaseId,
+                onRevealRect = callbacks.onRevealRect,
+            ),
+        )
+
+        key(runtime, webViewGeneration) {
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(displayedHeightDp)
+                    .onGloballyPositioned { coordinates ->
+                        val bounds = coordinates.boundsInWindow()
+                        val originY = coordinates.positionInWindow().y
+                        val top = if (bounds.isEmpty) 0f else (bounds.top - originY) / density.density
+                        runtime.reportViewport(top, top + bounds.height / density.density)
+                    }
                     .alpha(if (phase == WebRenderPhase.Loading) 0f else 1f),
                 factory = { ctx ->
-                    runtime.createWebView(ctx)
+                    runtime.createWebView(ctx, inputs.value)
                 },
                 update = { view ->
-                    runtime.updateWebView(view)
+                    runtime.updateWebView(view, inputs.value)
                 },
                 onRelease = { view ->
                     runtime.releaseWebView(view)
@@ -447,11 +453,30 @@ fun WebMarkdownView(
     }
 }
 
+private data class WebMarkdownInputs(
+    val text: String,
+    val layout: WebHeightsCache.Key,
+    val dark: Boolean,
+    val tableSurface: String,
+    val notes: List<WebNoteItem>,
+    val pending: WebNoteAnchor?,
+    val annotatable: Boolean,
+    val maxAnnotations: Int,
+    val isAttachmentDoc: Boolean,
+    val allowsHtmlAnnotations: Boolean,
+    val htmlCounts: Map<String, Int>,
+    val todoRefs: Map<String, String>,
+    val inlineFiles: WebInlineFilesConfig,
+    val strings: WebMarkdownStrings,
+    val leaseId: Long,
+    val onRevealRect: ((Float, Float) -> Unit)?,
+)
+
 private class WebMarkdownRuntime(
-    private val context: Context,
+    context: Context,
     private val coroutineScope: CoroutineScope,
     private val controller: WebMarkdownController,
-    private val onHeight: (Float, Boolean) -> Unit,
+    private val onHeight: (WebHeightsCache.Key, Float, Boolean) -> Unit,
     private val onCopy: (String) -> Unit,
     private val onLink: (String) -> Unit,
     private val onExpand: (WideBlockItem) -> Unit,
@@ -468,9 +493,9 @@ private class WebMarkdownRuntime(
     private val timeoutMillis: Long,
 ) {
     private data class RenderSignature(
-        val text: String,
+        val layout: WebHeightsCache.Key,
         val dark: Boolean,
-        val fontScaleBucket: Int,
+        val hasThumbnailResolver: Boolean,
         val tableSurfaceCss: String,
         val inlineMap: Map<String, InlineAssetWebEntry>,
         val attachmentLinks: Boolean,
@@ -492,23 +517,10 @@ private class WebMarkdownRuntime(
     private var activeWebView: AnnotatingAndroidWebView? = null
     private var pageReady: Boolean = false
     private var renderRevision: Long = 0L
-    private var leaseId: Long = 1L
     private var watchdogJob: Job? = null
-
-    private var currentText: String = ""
-    private var currentDark: Boolean = false
-    private var currentFontScale: Float = 1f
-    private var currentTableSurface: String = ""
-    private var currentNotes: List<WebNoteItem> = emptyList()
-    private var currentPending: WebNoteAnchor? = null
-    private var currentAnnotatable: Boolean = false
-    private var currentMaxAnnotations: Int = WebAnnotationLimits.MAX_MESSAGE_ANNOTATIONS
-    private var currentIsAttachmentDoc: Boolean = false
-    private var currentAllowsHtmlAnnotations: Boolean = false
-    private var currentHtmlCounts: Map<String, Int> = emptyMap()
-    private var currentTodoRefs: Map<String, String> = emptyMap()
-    private var currentInlineFiles: WebInlineFilesConfig = WebInlineFilesConfig()
-    private var currentStrings: WebMarkdownStrings = WebMarkdownStrings()
+    private lateinit var inputs: WebMarkdownInputs
+    private val leaseId: Long get() = inputs.leaseId
+    private var viewport: Pair<Float, Float>? = null
 
     private var lastDrawn: RenderSignature? = null
     private var sentNotes: List<WebNoteItem> = emptyList()
@@ -520,41 +532,18 @@ private class WebMarkdownRuntime(
     private var currentSelection: WebNoteSelection? = null
     private var hasHtmlSelection: Boolean = false
 
-    fun syncInputs(
-        text: String,
-        dark: Boolean,
-        fontScale: Float,
-        tableSurfaceCss: String,
-        notes: List<WebNoteItem>,
-        pending: WebNoteAnchor?,
-        annotatable: Boolean,
-        maxAnnotations: Int,
-        isAttachmentDocument: Boolean,
-        allowsHtmlAnnotations: Boolean,
-        htmlAnnotationCounts: Map<String, Int>,
-        todoRefs: Map<String, String>,
-        inlineFiles: WebInlineFilesConfig,
-        strings: WebMarkdownStrings,
-        leaseId: Long,
-    ) {
-        currentText = text
-        currentDark = dark
-        currentFontScale = fontScale
-        currentTableSurface = tableSurfaceCss
-        currentNotes = notes
-        currentPending = pending
-        currentAnnotatable = annotatable
-        currentMaxAnnotations = maxAnnotations
-        currentIsAttachmentDoc = isAttachmentDocument
-        currentAllowsHtmlAnnotations = allowsHtmlAnnotations
-        currentHtmlCounts = htmlAnnotationCounts
-        currentTodoRefs = todoRefs
-        currentInlineFiles = inlineFiles
-        currentStrings = strings
-        this.leaseId = leaseId
+    fun reportViewport(topDp: Float, bottomDp: Float) {
+        val bounds = topDp to bottomDp
+        if (viewport == bounds) return
+        viewport = bounds
+        inputs.inlineFiles.onImageViewportChanged?.invoke(topDp, bottomDp)
+        if (inputs.inlineFiles.loadDocumentThumbnail != null) {
+            controller.updateImageViewport(topDp, bottomDp)
+        }
     }
 
-    fun createWebView(ctx: Context): AnnotatingAndroidWebView {
+    fun createWebView(ctx: Context, snapshot: WebMarkdownInputs): AnnotatingAndroidWebView {
+        inputs = snapshot
         val view = AnnotatingAndroidWebView(ctx).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -585,20 +574,15 @@ private class WebMarkdownRuntime(
         return view
     }
 
-    fun updateWebView(view: AnnotatingAndroidWebView) {
+    fun updateWebView(view: AnnotatingAndroidWebView, snapshot: WebMarkdownInputs) {
         if (view !== activeWebView) return
-        view.annotateLabel = currentStrings.annotateHtml
-        view.editAnnotationLabel = runCatching {
-            context.getString(DesignR.string.edit_annotation)
-        }.getOrDefault(view.editAnnotationLabel)
-        view.limitReachedLabelProvider = { limit ->
-            runCatching {
-                context.getString(DesignR.string.annotation_limit_reached_arg, limit)
-            }.getOrDefault("Annotation limit reached ($limit)")
-        }
+        inputs = snapshot
+        view.onRevealRect = inputs.onRevealRect
+        view.annotateLabel = inputs.strings.annotateHtml
         if (pageReady) {
             renderIfNeeded(view)
             pushIncrementalUpdates(view)
+            view.refreshAnnotationMenu()
         }
     }
 
@@ -610,6 +594,7 @@ private class WebMarkdownRuntime(
             controller.isPageReady = false
         }
         controller.findController.detach(view)
+        view.onRevealRect = null
         view.annotationMenuOffer = null
         view.onAnnotationMenuChosen = null
         view.removeJavascriptInterface("AHAndroidBridge")
@@ -641,15 +626,15 @@ private class WebMarkdownRuntime(
     }
 
     private fun computeMenuOffer(): AnnotationMenuOffer? {
-        if (hasHtmlSelection && currentAllowsHtmlAnnotations) {
+        if (hasHtmlSelection && inputs.allowsHtmlAnnotations) {
             return AnnotationMenuOffer.InlineHtml
         }
         return NotesBridgeParser.menuOfferFor(
             selection = currentSelection,
-            annotatable = currentAnnotatable,
-            existingNoteIds = currentNotes.mapTo(HashSet()) { it.id },
-            annotationCount = currentNotes.size,
-            maxAnnotations = currentMaxAnnotations,
+            annotatable = inputs.annotatable,
+            existingNoteIds = inputs.notes.mapTo(HashSet()) { it.id },
+            annotationCount = inputs.notes.size,
+            maxAnnotations = inputs.maxAnnotations,
         )
     }
 
@@ -658,23 +643,24 @@ private class WebMarkdownRuntime(
             AnnotationMenuOffer.InlineHtml -> controller.captureHtmlSelection()
             is AnnotationMenuOffer.Add -> onAddAnnotation(offer.selection)
             is AnnotationMenuOffer.Edit -> onEditAnnotation(offer.noteId)
-            is AnnotationMenuOffer.LimitReached -> Unit
+            is AnnotationMenuOffer.LimitReached -> return
         }
+        if (offer !is AnnotationMenuOffer.InlineHtml) activeWebView?.finishAnnotationSelection()
     }
 
     private fun renderIfNeeded(view: AnnotatingAndroidWebView) {
         if (!pageReady) return
         val signature = RenderSignature(
-            text = currentText,
-            dark = currentDark,
-            fontScaleBucket = kotlin.math.round(currentFontScale * 100f).toInt(),
-            tableSurfaceCss = currentTableSurface,
-            inlineMap = currentInlineFiles.inlineMap,
-            attachmentLinks = currentInlineFiles.attachmentLinks,
-            projectFileLinks = currentInlineFiles.projectFileLinks,
-            inlineAutoUpgrade = currentInlineFiles.inlineAutoUpgrade,
-            todoRefs = currentTodoRefs,
-            strings = currentStrings,
+            layout = inputs.layout,
+            dark = inputs.dark,
+            hasThumbnailResolver = inputs.inlineFiles.loadDocumentThumbnail != null,
+            tableSurfaceCss = inputs.tableSurface,
+            inlineMap = inputs.inlineFiles.inlineMap,
+            attachmentLinks = inputs.inlineFiles.attachmentLinks,
+            projectFileLinks = inputs.inlineFiles.projectFileLinks,
+            inlineAutoUpgrade = inputs.inlineFiles.inlineAutoUpgrade,
+            todoRefs = inputs.todoRefs,
+            strings = inputs.strings,
         )
         if (lastDrawn == signature) return
         lastDrawn = signature
@@ -682,60 +668,60 @@ private class WebMarkdownRuntime(
         renderRevision += 1L
         val rev = renderRevision
         val lease = leaseId
-        sentNotes = currentNotes
-        sentPending = currentPending
-        sentInlineCounts = currentInlineFiles.annotationCounts
-        sentAllowsHtml = currentAllowsHtmlAnnotations
-        sentHtmlCounts = currentHtmlCounts
+        sentNotes = inputs.notes
+        sentPending = inputs.pending
+        sentInlineCounts = emptyMap()
+        sentAllowsHtml = inputs.allowsHtmlAnnotations
+        sentHtmlCounts = inputs.htmlCounts
         hasHtmlSelection = false
         currentSelection = null
 
         val optionsJson = buildString {
             append("{")
-            append("strings:").append(currentStrings.toJsonObject().toString())
-            append(",dark:").append(if (currentDark) "true" else "false")
-            append(",viewport:[0,0]")
-            append(",inlineMap:").append(WebJson.inlineMapToJson(currentInlineFiles.inlineMap))
-            append(",projectFileLinks:").append(if (currentInlineFiles.projectFileLinks) "true" else "false")
-            append(",attachmentLinks:").append(if (currentInlineFiles.attachmentLinks) "true" else "false")
-            append(",inlineAutoUpgrade:").append(if (currentInlineFiles.inlineAutoUpgrade) "true" else "false")
+            append("strings:").append(inputs.strings.toJsonObject().toString())
+            append(",dark:").append(if (inputs.dark) "true" else "false")
+            viewport?.let { (top, bottom) -> append(",viewport:[$top,$bottom]") }
+            append(",inlineMap:").append(WebJson.inlineMapToJson(inputs.inlineFiles.inlineMap))
+            append(",projectFileLinks:").append(if (inputs.inlineFiles.projectFileLinks) "true" else "false")
+            append(",attachmentLinks:").append(if (inputs.inlineFiles.attachmentLinks) "true" else "false")
+            append(",inlineAutoUpgrade:").append(if (inputs.inlineFiles.inlineAutoUpgrade) "true" else "false")
             append(",blockLimit:").append(WebAnnotationLimits.MAX_COPY_AND_EXPAND_UTF16)
             append(",lease:").append(lease)
             append(",rev:").append(rev)
-            append(",notes:").append(WebJson.notesToJson(currentNotes))
-            append(",pending:").append(WebJson.anchorToJson(currentPending))
-            append(",allowsHtmlAnnotations:").append(if (currentAllowsHtmlAnnotations) "true" else "false")
-            append(",htmlAnnotationCounts:").append(WebJson.intMapToJson(currentHtmlCounts))
-            append(",todoRefs:").append(WebJson.stringMapToJson(currentTodoRefs))
-            append(",tableSurface:").append(WebJson.jsString(currentTableSurface))
+            append(",notes:").append(WebJson.notesToJson(inputs.notes))
+            append(",pending:").append(WebJson.anchorToJson(inputs.pending))
+            append(",allowsHtmlAnnotations:").append(if (inputs.allowsHtmlAnnotations) "true" else "false")
+            append(",htmlAnnotationCounts:").append(WebJson.intMapToJson(inputs.htmlCounts))
+            append(",todoRefs:").append(WebJson.stringMapToJson(inputs.todoRefs))
+            append(",tableSurface:").append(WebJson.jsString(inputs.tableSurface))
             append("}")
         }
 
-        val configureScript = "if(window.__ahAndroidConfigure)window.__ahAndroidConfigure(${if (currentDark) "true" else "false"}, $currentFontScale);"
-        val renderScript = "$configureScript AH.render(${WebJson.jsString(currentText)}, $optionsJson);"
+        val configureScript = "if(window.__ahAndroidConfigure)window.__ahAndroidConfigure(${if (inputs.dark) "true" else "false"}, ${inputs.layout.fontScale});"
+        val renderScript = "$configureScript AH.render(${WebJson.jsString(inputs.text)}, $optionsJson);"
         view.evaluateJavascript(renderScript, null)
     }
 
     private fun pushIncrementalUpdates(view: AnnotatingAndroidWebView) {
         if (!pageReady) return
-        if (sentInlineCounts != currentInlineFiles.annotationCounts) {
-            sentInlineCounts = currentInlineFiles.annotationCounts
+        if (sentInlineCounts != inputs.inlineFiles.annotationCounts) {
+            sentInlineCounts = inputs.inlineFiles.annotationCounts
             view.evaluateJavascript(
                 "window.AH && window.AH.setInlineBadges && window.AH.setInlineBadges(${WebJson.intMapToJson(sentInlineCounts)})",
                 null,
             )
         }
-        if (sentNotes != currentNotes) {
-            sentNotes = currentNotes
+        if (sentNotes != inputs.notes) {
+            sentNotes = inputs.notes
             view.evaluateJavascript(NotesBridgeParser.setNotesScript(sentNotes), null)
         }
-        if (sentPending != currentPending) {
-            sentPending = currentPending
+        if (sentPending != inputs.pending) {
+            sentPending = inputs.pending
             view.evaluateJavascript(NotesBridgeParser.setPendingScript(sentPending), null)
         }
-        if (sentAllowsHtml != currentAllowsHtmlAnnotations || sentHtmlCounts != currentHtmlCounts) {
-            sentAllowsHtml = currentAllowsHtmlAnnotations
-            sentHtmlCounts = currentHtmlCounts
+        if (sentAllowsHtml != inputs.allowsHtmlAnnotations || sentHtmlCounts != inputs.htmlCounts) {
+            sentAllowsHtml = inputs.allowsHtmlAnnotations
+            sentHtmlCounts = inputs.htmlCounts
             val allows = if (sentAllowsHtml) "true" else "false"
             view.evaluateJavascript(
                 "window.AH && window.AH.setHtmlAnnotationState && window.AH.setHtmlAnnotationState($allows, ${WebJson.intMapToJson(sentHtmlCounts)})",
@@ -770,8 +756,9 @@ private class WebMarkdownRuntime(
 
             "expand" -> {
                 val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
-                val item = WideBlockItem.fromExpandJson(obj, currentText) ?: return
+                val item = WideBlockItem.fromExpandJson(obj, inputs.text) ?: return
                 onExpand(item)
+                if (item.htmlSelectionJson != null) sourceView.finishAnnotationSelection()
             }
 
             "openLink" -> {
@@ -827,19 +814,22 @@ private class WebMarkdownRuntime(
                 val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
                 if (!matchesActiveRev(obj)) return
                 hasHtmlSelection = obj.optBoolean("selected", false)
+                sourceView.refreshAnnotationMenu()
             }
 
             "selection" -> {
                 val parsed = NotesBridgeParser.parseSelection(payloadJson)
                 currentSelection = parsed
-                if (parsed != null && currentIsAttachmentDoc) {
+                sourceView.refreshAnnotationMenu()
+                if (parsed != null && inputs.isAttachmentDoc) {
                     sourceView.evaluateJavascript(NotesBridgeParser.NEAREST_HEADING_SCRIPT) { rawHeading ->
                         val heading = parseStringPayload(rawHeading)?.takeIf { it.isNotEmpty() }
                         val enriched = parsed.copy(nearestHeading = heading)
                         if (currentSelection == parsed) {
                             currentSelection = enriched
+                            sourceView.refreshAnnotationMenu()
+                            onSelection(enriched)
                         }
-                        onSelection(enriched)
                     }
                 } else {
                     onSelection(parsed)
@@ -848,7 +838,8 @@ private class WebMarkdownRuntime(
 
             "noteTap" -> {
                 val id = NotesBridgeParser.parseNoteTapId(payloadJson) ?: return
-                if (currentNotes.any { it.id == id }) {
+                if (inputs.notes.any { it.id == id }) {
+                    coroutineScope.launch { controller.revealNote(id) }
                     onEditAnnotation(id)
                 }
             }
@@ -888,7 +879,7 @@ private class WebMarkdownRuntime(
         }
         val source = payload.optStringOrNull("source")
         val id = payload.optIntOrNull("id")
-        val dark = payload.optBoolean("dark", currentDark)
+        val dark = payload.optBoolean("dark", inputs.dark)
         if (source == null || id == null) {
             rejectAsync(sourceView, reqId, "Invalid diagram request")
             return
@@ -926,12 +917,17 @@ private class WebMarkdownRuntime(
         }
         val expectedRev = renderRevision
         coroutineScope.launch {
-            val base64 = runCatching {
-                withContext(Dispatchers.IO) { loadDocumentThumbnail(href) }
-            }.getOrNull()
-            if (sourceView === activeWebView && renderRevision == expectedRev) {
-                val valueLiteral = if (base64 != null) WebJson.jsString(base64) else "null"
-                resolveAsync(sourceView, reqId, valueLiteral)
+            try {
+                val base64 = withContext(Dispatchers.IO) { loadDocumentThumbnail(href) }
+                if (sourceView === activeWebView) {
+                    val value = base64?.takeIf { renderRevision == expectedRev }
+                    resolveAsync(sourceView, reqId, value?.let(WebJson::jsString) ?: "null")
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Document thumbnail request failed", error)
+                if (sourceView === activeWebView) rejectAsync(sourceView, reqId, "Thumbnail unavailable")
             }
         }
     }
@@ -961,7 +957,7 @@ private class WebMarkdownRuntime(
             trimmed.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return
         }
         cancelWatchdog()
-        onHeight(height.toFloat(), settled)
+        lastDrawn?.let { onHeight(it.layout, height.toFloat(), settled) }
     }
 
     private fun matchesActiveRev(obj: JSONObject): Boolean {

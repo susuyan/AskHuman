@@ -1,5 +1,6 @@
 package com.naituw.humaninloop.webview
 
+import android.graphics.Rect
 import android.webkit.WebView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,6 +63,7 @@ data class WebFindState(
 class WebFindController(
     private val onRevealMatch: ((FindMatchRect) -> Unit)? = null,
     private val onKeyShortcut: ((FindKeyEvent) -> Unit)? = null,
+    private val onRevealRect: ((topPx: Float, bottomPx: Float) -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow(WebFindState())
     val state: StateFlow<WebFindState> = _state.asStateFlow()
@@ -209,8 +211,9 @@ class WebFindController(
                     currentIndex = validCurrent,
                     lastMatchRect = rect ?: prev.lastMatchRect,
                 )
-                if (rect != null) {
+                if (rect != null && validCurrent != null) {
                     onRevealMatch?.invoke(rect)
+                    webView?.let { reveal(it, rect.top, rect.height) }
                 }
             }
 
@@ -225,6 +228,23 @@ class WebFindController(
                 )
                 onKeyShortcut?.invoke(event)
             }
+        }
+    }
+
+    internal fun reveal(view: WebView, topCss: Float, heightCss: Float) {
+        if (view !== webView) return
+        val density = view.resources.displayMetrics.density
+        val top = topCss * density
+        val bottom = top + heightCss * density
+        val callback = (view as? AnnotatingAndroidWebView)?.onRevealRect ?: onRevealRect
+        callback?.invoke(top, bottom)
+        if (view is AnnotatingAndroidWebView && view.embeddedInParentScroller) {
+            if (callback == null) {
+                view.requestRectangleOnScreen(Rect(0, top.toInt(), view.width, kotlin.math.ceil(bottom).toInt()))
+            }
+        } else if (top < 0f || bottom > view.height) {
+            // htmlFindScript reports viewport coordinates after scrolling nested containers.
+            view.scrollBy(0, ((top + bottom - view.height) / 2f).toInt())
         }
     }
 

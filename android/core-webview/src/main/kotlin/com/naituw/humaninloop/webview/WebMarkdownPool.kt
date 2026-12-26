@@ -7,10 +7,11 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import java.security.MessageDigest
+import kotlin.math.roundToInt
 
 /**
- * Bounded in-memory cache of reported CSS pixel (= Android dp) document heights keyed by
- * `(markdownText, fontScale)` so returning to a previously seen message does not jump vertically.
+ * One CSS height per document, whole-dp layout width, and font scale.
  */
 object WebHeightsCache {
     const val PLACEHOLDER_DP: Float = 24f
@@ -18,33 +19,38 @@ object WebHeightsCache {
     private const val MAX_ENTRIES: Int = 200
 
     private val lock = Any()
-    private val values = LinkedHashMap<Int, Float>(64, 0.75f, true)
+    internal data class Key(val contentDigest: String, val contentLength: Int, val widthDp: Int, val fontScale: Float?)
 
-    private fun key(text: String, fontScaleBucket: Int?): Int {
-        var h = text.hashCode()
-        if (fontScaleBucket != null) {
-            h = 31 * h + fontScaleBucket
+    private val values = LinkedHashMap<Key, Float>(64, 0.75f, true)
+
+    internal fun keyFor(text: String, widthDp: Int, fontScale: Float?): Key =
+        Key(sha256Hex(text), text.length, widthDp, fontScale)
+
+    private fun sha256Hex(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        val chars = CharArray(digest.size * 2)
+        val hex = "0123456789abcdef"
+        for (i in digest.indices) {
+            val b = digest[i].toInt() and 0xFF
+            chars[i * 2] = hex[b ushr 4]
+            chars[i * 2 + 1] = hex[b and 0x0F]
         }
-        return h
+        return String(chars)
     }
 
-    private fun bucket(fontScale: Float?): Int? =
-        fontScale?.let { kotlin.math.round(it * 100f).toInt() }
+    fun get(text: String, fontScale: Float? = null, widthDp: Float = 0f): Float? =
+        get(keyFor(text, widthDp.roundToInt(), fontScale))
 
-    fun get(text: String, fontScale: Float? = null): Float? = synchronized(lock) {
-        val exact = bucket(fontScale)?.let { values[key(text, it)] }
-        exact ?: values[key(text, null)]
+    internal fun get(key: Key): Float? = synchronized(lock) { values[key] }
+
+    fun put(text: String, heightDp: Float, fontScale: Float? = null, widthDp: Float = 0f) {
+        put(keyFor(text, widthDp.roundToInt(), fontScale), heightDp)
     }
 
-    fun put(text: String, heightDp: Float, fontScale: Float? = null) {
-        val clamped = heightDp.coerceIn(0f, MAX_HEIGHT_DP)
+    internal fun put(key: Key, heightDp: Float) {
         synchronized(lock) {
-            if (values.size >= MAX_ENTRIES) {
-                val oldest = values.keys.firstOrNull()
-                if (oldest != null) values.remove(oldest)
-            }
-            bucket(fontScale)?.let { values[key(text, it)] = clamped }
-            values[key(text, null)] = clamped
+            values[key] = heightDp.coerceIn(0f, MAX_HEIGHT_DP)
+            if (values.size > MAX_ENTRIES) values.remove(values.keys.first())
         }
     }
 

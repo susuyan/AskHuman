@@ -10,8 +10,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,7 +88,7 @@ fun computeAspectFitRect(imageSize: Size, containerBounds: Rect): Rect {
     if (imageSize.width <= 0f || imageSize.height <= 0f ||
         containerBounds.width <= 0f || containerBounds.height <= 0f
     ) {
-        return containerBounds
+        return Rect.Zero
     }
     val scale = min(
         containerBounds.width / imageSize.width,
@@ -125,6 +126,28 @@ fun transformDisplayedImageRect(
     )
 }
 
+internal fun imageMarkFromGesture(
+    tool: ImageAnnotationTool,
+    start: Offset,
+    end: Offset,
+    imageRect: Rect,
+): ImageMarkGeometry? {
+    if (start !in imageRect) return null
+    val (ax, ay) = normalizeImagePoint(start, imageRect)
+    val (bx, by) = normalizeImagePoint(end, imageRect)
+    return when (tool) {
+        ImageAnnotationTool.Pin -> ImageMarkGeometry.Pin(ax, ay)
+        ImageAnnotationTool.Box -> {
+            val w = abs(bx - ax)
+            val h = abs(by - ay)
+            if (w <= 0.008 || h <= 0.008) null else ImageMarkGeometry.Box(minOf(ax, bx), minOf(ay, by), w, h)
+        }
+        ImageAnnotationTool.Arrow ->
+            if (hypot(bx - ax, by - ay) <= 0.01) null else ImageMarkGeometry.Arrow(ax, ay, bx, by)
+        ImageAnnotationTool.Browse -> null
+    }
+}
+
 /** Converts a viewport point into zoom-invariant `[0..1]` coordinates relative to [imageRect]. */
 fun normalizeImagePoint(point: Offset, imageRect: Rect): Pair<Double, Double> {
     val nx = ((point.x - imageRect.left) / maxOf(1f, imageRect.width)).toDouble().coerceIn(0.0, 1.0)
@@ -160,6 +183,7 @@ fun ImageAnnotationOverlay(
 ) {
     val density = LocalDensity.current
     val accent = if (darkTheme) AnnotationPurpleDark else AnnotationPurpleLight
+    val addMark by rememberUpdatedState(onAddMark)
     var draftStart by remember(tool) { mutableStateOf<Offset?>(null) }
     var draftCurrent by remember(tool) { mutableStateOf<Offset?>(null) }
 
@@ -285,72 +309,41 @@ fun ImageAnnotationOverlay(
         }
 
         // Drawing surface sits below badges so existing ①②③ badges stay tappable in every mode.
-        if (!readonly && tool != ImageAnnotationTool.Browse && canAdd) {
+        if (!readonly && selectedNumber == null && tool != ImageAnnotationTool.Browse && canAdd) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(tool, imageRect) {
-                        if (tool == ImageAnnotationTool.Pin) {
-                            detectTapGestures { pos ->
-                                val (nx, ny) = normalizeImagePoint(pos, imageRect)
-                                onAddMark(ImageMarkGeometry.Pin(nx, ny))
-                            }
-                        } else {
-                            detectDragGestures(
-                                onDragStart = { startOffset ->
-                                    draftStart = startOffset
-                                    draftCurrent = startOffset
-                                },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    draftCurrent = change.position
-                                },
-                                onDragEnd = {
-                                    val start = draftStart
-                                    val end = draftCurrent
-                                    draftStart = null
-                                    draftCurrent = null
-                                    if (start != null && end != null) {
-                                        val (ax, ay) = normalizeImagePoint(start, imageRect)
-                                        val (bx, by) = normalizeImagePoint(end, imageRect)
-                                        when (tool) {
-                                            ImageAnnotationTool.Box -> {
-                                                val w = abs(bx - ax)
-                                                val h = abs(by - ay)
-                                                if (w > 0.008 && h > 0.008) {
-                                                    onAddMark(
-                                                        ImageMarkGeometry.Box(
-                                                            x = minOf(ax, bx),
-                                                            y = minOf(ay, by),
-                                                            w = w,
-                                                            h = h,
-                                                        ),
-                                                    )
-                                                }
-                                            }
-
-                                            ImageAnnotationTool.Arrow -> {
-                                                if (hypot(bx - ax, by - ay) > 0.01) {
-                                                    onAddMark(
-                                                        ImageMarkGeometry.Arrow(
-                                                            x1 = ax,
-                                                            y1 = ay,
-                                                            x2 = bx,
-                                                            y2 = by,
-                                                        ),
-                                                    )
-                                                }
-                                            }
-
-                                            else -> Unit
-                                        }
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val start = down.position
+                            if (start !in imageRect) return@awaitEachGesture
+                            try {
+                                while (true) {
+                                    // Leave multi-touch events to the parent zoom detector.
+                                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                                    if (change.isConsumed || change.id != down.id) break
+                                    val pos = change.position
+                                    if (tool == ImageAnnotationTool.Pin &&
+                                        (pos - start).getDistance() > viewConfiguration.touchSlop
+                                    ) break
+                                    if (!change.pressed) {
+                                        imageMarkFromGesture(tool, start, pos, imageRect)?.let(addMark)
+                                        change.consume()
+                                        break
                                     }
-                                },
-                                onDragCancel = {
-                                    draftStart = null
-                                    draftCurrent = null
-                                },
-                            )
+                                    if (tool != ImageAnnotationTool.Pin) {
+                                        draftStart = start
+                                        draftCurrent = Offset(
+                                            pos.x.coerceIn(imageRect.left, imageRect.right),
+                                            pos.y.coerceIn(imageRect.top, imageRect.bottom),
+                                        )
+                                    }
+                                }
+                            } finally {
+                                draftStart = null
+                                draftCurrent = null
+                            }
                         }
                     },
             )
@@ -375,7 +368,7 @@ fun ImageAnnotationOverlay(
                     .clip(CircleShape)
                     .background(accent)
                     .border(if (isSelected) 2.8.dp else 2.dp, Color.White, CircleShape)
-                    .clickable {
+                    .clickable(enabled = readonly || selectedNumber == null) {
                         onSelectNumber(if (isSelected) null else mark.number)
                     },
                 contentAlignment = Alignment.Center,
@@ -562,7 +555,7 @@ fun ImageAnnotationDock(
                                         if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
                                         else Color.Transparent,
                                     )
-                                    .clickable {
+                                    .clickable(enabled = selectedMark == null) {
                                         onSelectTool(item)
                                         if (item != ImageAnnotationTool.Browse) onDismissSelection()
                                     }
@@ -600,7 +593,7 @@ fun ImageAnnotationDock(
                 ) {
                     IconButton(
                         onClick = onUndo,
-                        enabled = canUndo,
+                        enabled = canUndo && selectedMark == null,
                         modifier = Modifier.size(42.dp),
                     ) {
                         Icon(
@@ -631,7 +624,7 @@ fun ImageMarkNoteCard(
     modifier: Modifier = Modifier,
     darkTheme: Boolean = isSystemInDarkTheme(),
 ) {
-    var noteText by remember(mark.number, mark.note) { mutableStateOf(mark.note.orEmpty()) }
+    var noteText by remember(mark.number) { mutableStateOf(mark.note.orEmpty()) }
     val focusRequester = remember { FocusRequester() }
     val purple = if (darkTheme) AnnotationPurpleDark else AnnotationPurpleLight
     val kindLabel = when (mark.geometry) {

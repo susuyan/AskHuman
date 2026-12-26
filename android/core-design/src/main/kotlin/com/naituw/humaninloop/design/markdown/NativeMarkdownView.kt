@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -634,6 +636,29 @@ private fun NativeTableBlock(
         table.header.size,
         table.rows.maxOfOrNull { it.size } ?: 0,
     ).coerceAtLeast(1)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val bodyStyle = AskHumanTextStyles.footnote
+    val headerStyle = bodyStyle.copy(fontWeight = FontWeight.SemiBold)
+    val widths = remember(table, measurer, density, bodyStyle, headerStyle) {
+        with(density) {
+            val minWidth = 84.dp.roundToPx()
+            val maxWidth = 240.dp.roundToPx()
+            val widthsPx = IntArray(columnCount) { minWidth }
+            fun measureRow(row: List<InlineText>, style: TextStyle) {
+                row.forEachIndexed { column, cell ->
+                    if (widthsPx[column] < maxWidth) {
+                        val text = buildInlineAnnotatedString(cell, colors)
+                        val measured = measurer.measure(text, style, softWrap = false).size.width
+                        widthsPx[column] = measured.coerceIn(widthsPx[column], maxWidth)
+                    }
+                }
+            }
+            measureRow(table.header, headerStyle)
+            table.rows.forEach { measureRow(it, bodyStyle) }
+            widthsPx.map { it.toDp() }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -666,9 +691,9 @@ private fun NativeTableBlock(
                                 onLinkClick = onLinkClick,
                             ),
                             color = colors.heading,
-                            style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                            style = headerStyle,
                             textAlign = tableAlignOf(table.alignments.getOrNull(col)),
-                            modifier = Modifier.widthIn(min = 84.dp, max = 240.dp),
+                            modifier = Modifier.width(widths[col]),
                         )
                     }
                 }
@@ -696,9 +721,9 @@ private fun NativeTableBlock(
                                 onLinkClick = onLinkClick,
                             ),
                             color = colors.foreground,
-                            style = AskHumanTextStyles.footnote,
+                            style = bodyStyle,
                             textAlign = tableAlignOf(table.alignments.getOrNull(col)),
-                            modifier = Modifier.widthIn(min = 84.dp, max = 240.dp),
+                            modifier = Modifier.width(widths[col]),
                         )
                     }
                 }

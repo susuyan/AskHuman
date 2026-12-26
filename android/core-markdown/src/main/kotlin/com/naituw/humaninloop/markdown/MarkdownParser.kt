@@ -277,20 +277,9 @@ object MarkdownParser {
             }
 
             // 5. Block quote
-            if (line.trimStart().startsWith(">") && leadingSpaces(line) <= 3) {
-                val quoteLines = ArrayList<String>()
-                while (i < n) {
-                    val q = lines[i]
-                    val spaces = leadingSpaces(q)
-                    if (spaces <= 3 && spaces < q.length && q[spaces] == '>') {
-                        var rest = q.substring(spaces + 1)
-                        if (rest.startsWith(" ")) rest = rest.substring(1)
-                        quoteLines.add(rest)
-                        i++
-                    } else {
-                        break
-                    }
-                }
+            val quoteLines = readQuote(lines, i)
+            if (quoteLines.isNotEmpty()) {
+                i += quoteLines.size
                 out.add(MarkdownBlock.Quote(parseBlocks(quoteLines, ctx)))
                 continue
             }
@@ -361,7 +350,7 @@ object MarkdownParser {
         if (fenceOpenRegex.matches(line)) return true
         if (headingRegex.matches(line)) return true
         if (thematicBreakRegex.matches(line)) return true
-        if (leadingSpaces(line) <= 3 && line.trimStart().startsWith(">")) return true
+        if (quoteMarker(line) != null) return true
         if (footnoteDefRegex.matches(line)) return true
         if (matchListItem(line) != null) return true
         if (htmlBlockStartRegex.containsMatchIn(line)) return true
@@ -1039,14 +1028,9 @@ object MarkdownParser {
             }
 
             // 5. Block quote
-            if (leadingSpaces(line) <= 3 && line.trimStart().startsWith(">")) {
-                val quoteLines = ArrayList<String>()
-                while (i < n && leadingSpaces(lines[i]) <= 3 && lines[i].trimStart().startsWith(">")) {
-                    var rest = lines[i].trimStart().substring(1)
-                    if (rest.startsWith(" ")) rest = rest.substring(1)
-                    quoteLines.add(rest)
-                    i++
-                }
+            val quoteLines = readQuote(lines, i)
+            if (quoteLines.isNotEmpty()) {
+                i += quoteLines.size
                 html.append("<blockquote>\n").append(renderBlocksToHtml(quoteLines, ctx)).append("</blockquote>\n")
                 continue
             }
@@ -1246,6 +1230,19 @@ object MarkdownParser {
             }
             "<div class=\"table-block\"><div class=\"table-scroll\"><table$attrs>$inner</table></div></div>"
         }
+    }
+
+    private fun quoteMarker(line: String): Int? =
+        leadingSpaces(line).takeIf { it <= 3 && line.getOrNull(it) == '>' }
+
+    private fun readQuote(lines: List<String>, start: Int): List<String> {
+        val first = quoteMarker(lines[start]) ?: return emptyList()
+        val result = arrayListOf(lines[start].substring(first + 1).removePrefix(" "))
+        for (i in start + 1 until lines.size) {
+            val marker = quoteMarker(lines[i]) ?: break
+            result.add(lines[i].substring(marker + 1).removePrefix(" "))
+        }
+        return result
     }
 
     private fun leadingSpaces(line: String): Int {

@@ -160,7 +160,8 @@ fun HtmlSandboxViewer(
     }
 
     val handleSandboxEvent: (HtmlSandboxEvent) -> Unit = remember {
-        { event ->
+        handle@{ event ->
+            if (editor != null && latestAllows) return@handle
             when (event) {
                 is HtmlSandboxEvent.Ready -> Unit
                 is HtmlSandboxEvent.PickElement -> {
@@ -304,6 +305,7 @@ fun HtmlSandboxViewer(
                     tool = if (allowsAnnotations) tool else HtmlAnnotationTool.Browse,
                     readonly = !allowsAnnotations,
                     isEditing = editor != null,
+                    canAdd = canAddAnnotation,
                     initialSelectionJson = pendingInitialSelection?.also { pendingInitialSelection = null },
                     entries = entries,
                     activeNumber = activeNumber,
@@ -535,7 +537,7 @@ fun HtmlAnnotationNoteCard(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var noteText by remember(number, initialNote, payload) { mutableStateOf(initialNote) }
+    var noteText by remember(number, payload) { mutableStateOf(initialNote) }
     val focusRequester = remember { FocusRequester() }
     val requiresNote = payload is HtmlAnnotationKind.Text
     val canSave = !requiresNote || noteText.trim().isNotEmpty()
@@ -768,6 +770,7 @@ private class HtmlSandboxBridgeHost(
         tool: HtmlAnnotationTool,
         readonly: Boolean,
         isEditing: Boolean,
+        canAdd: Boolean,
         initialSelectionJson: String?,
         entries: List<HtmlAnnotationEntry>,
         activeNumber: Int?,
@@ -780,7 +783,7 @@ private class HtmlSandboxBridgeHost(
         if (initialSelectionJson != null) {
             pendingInitialSelection = initialSelectionJson
         }
-        allowsTextMenu = enableAnnotator && !readonly && !isEditing &&
+        allowsTextMenu = enableAnnotator && canAdd && !readonly && !isEditing &&
             (tool == HtmlAnnotationTool.Browse || tool == HtmlAnnotationTool.Text)
         if (!allowsTextMenu) {
             hasTextSelection = false
@@ -816,8 +819,9 @@ private class HtmlSandboxBridgeHost(
             view.loadUrl(HtmlSandboxRegistry.documentUrl(docToken))
         }
 
-        pendingTool = if (readonly) HtmlAnnotationTool.Browse else tool
-        pendingReadonly = readonly
+        view.refreshAnnotationMenu()
+        pendingReadonly = readonly || isEditing
+        pendingTool = if (pendingReadonly) HtmlAnnotationTool.Browse else tool
         pendingEntries = entries
         pendingActiveNumber = activeNumber
         pendingDraft = draft
@@ -1000,6 +1004,7 @@ private class HtmlSandboxBridgeHost(
 
             "ah-html-selection-state" -> {
                 hasTextSelection = dict.optBoolean("hasSelection", false) && allowsTextMenu
+                webView?.refreshAnnotationMenu()
             }
 
             "ah-html-log" -> {
@@ -1072,6 +1077,7 @@ private class HtmlSandboxBridgeHost(
                         viewport = parseViewport(dict.optJSONObject("viewport")),
                     ),
                 )
+                webView?.finishAnnotationSelection()
             }
 
             "ah-html-badge-click" -> {

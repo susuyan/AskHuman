@@ -29,20 +29,15 @@ class AnnotatingAndroidWebView(context: Context) : WebView(context) {
     var onAnnotationMenuChosen: ((AnnotationMenuOffer) -> Unit)? = null
 
     /** Customizable labels for the injected ActionMode item. */
-    var annotateLabel: String = runCatching {
-        context.getString(DesignR.string.html_annotate_uselabel)
-    }.getOrDefault("Annotate")
-    var editAnnotationLabel: String = runCatching {
-        context.getString(DesignR.string.edit_annotation)
-    }.getOrDefault("Edit annotation")
+    var annotateLabel: String = context.getString(DesignR.string.html_annotate_uselabel)
+    var editAnnotationLabel: String = context.getString(DesignR.string.edit_annotation)
     var limitReachedLabelProvider: (Int) -> String = { limit ->
-        runCatching {
-            context.getString(DesignR.string.annotation_limit_reached_arg, limit)
-        }.getOrDefault("Annotation limit reached ($limit)")
+        context.getString(DesignR.string.annotation_limit_reached_arg, limit)
     }
 
     /** When `true`, vertical scroll gestures pass through to the parent container (message mode). */
     var embeddedInParentScroller: Boolean = false
+    internal var onRevealRect: ((Float, Float) -> Unit)? = null
 
     /** When `true`, disallows parent interception for all drags (HTML marquee area selection mode). */
     var captureAllTouchDrags: Boolean = false
@@ -54,10 +49,8 @@ class AnnotatingAndroidWebView(context: Context) : WebView(context) {
 
     private enum class Axis { None, Horizontal, Vertical }
 
-    override fun startActionMode(callback: ActionMode.Callback?): ActionMode? {
-        if (callback == null) return super.startActionMode(null)
-        return super.startActionMode(wrapActionModeCallback(callback))
-    }
+    override fun startActionMode(callback: ActionMode.Callback?): ActionMode? =
+        startActionMode(callback, ActionMode.TYPE_PRIMARY)
 
     override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
         if (callback == null) return super.startActionMode(null, type)
@@ -110,77 +103,61 @@ class AnnotatingAndroidWebView(context: Context) : WebView(context) {
         return super.onTouchEvent(event)
     }
 
-    private fun wrapActionModeCallback(delegate: ActionMode.Callback): ActionMode.Callback {
-        return if (delegate is ActionMode.Callback2) {
-            object : ActionMode.Callback2() {
-                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                    val created = delegate.onCreateActionMode(mode, menu)
-                    injectAnnotationItem(menu)
-                    return created
-                }
+    private var activeMode: ActionMode? = null
+    private var displayedOffer: AnnotationMenuOffer? = null
 
-                override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-                    val prepared = delegate.onPrepareActionMode(mode, menu)
-                    injectAnnotationItem(menu)
-                    return prepared
-                }
+    internal fun refreshAnnotationMenu() {
+        if (displayedOffer != annotationMenuOffer?.invoke()) activeMode?.invalidate()
+    }
 
-                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                    if (item.itemId == MENU_ITEM_ANNOTATE_ID) {
-                        val offer = annotationMenuOffer?.invoke()
-                        if (offer != null && offer !is AnnotationMenuOffer.LimitReached) {
-                            onAnnotationMenuChosen?.invoke(offer)
-                        }
-                        mode.finish()
-                        return true
-                    }
-                    return delegate.onActionItemClicked(mode, item)
-                }
+    // JS capture can finish after the click. Finishing the mode earlier destroys the selection.
+    internal fun finishAnnotationSelection() {
+        activeMode?.finish()
+    }
 
-                override fun onDestroyActionMode(mode: ActionMode) {
-                    delegate.onDestroyActionMode(mode)
-                }
-
-                override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
-                    delegate.onGetContentRect(mode, view, outRect)
-                }
+    private fun wrapActionModeCallback(delegate: ActionMode.Callback): ActionMode.Callback =
+        object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                if (!delegate.onCreateActionMode(mode, menu)) return false
+                activeMode = mode
+                injectAnnotationItem(menu)
+                return true
             }
-        } else {
-            object : ActionMode.Callback {
-                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                    val created = delegate.onCreateActionMode(mode, menu)
-                    injectAnnotationItem(menu)
-                    return created
-                }
 
-                override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-                    val prepared = delegate.onPrepareActionMode(mode, menu)
-                    injectAnnotationItem(menu)
-                    return prepared
-                }
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                val prepared = delegate.onPrepareActionMode(mode, menu)
+                val hadItem = menu.findItem(MENU_ITEM_ANNOTATE_ID) != null
+                injectAnnotationItem(menu)
+                return prepared || hadItem || displayedOffer != null
+            }
 
-                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                    if (item.itemId == MENU_ITEM_ANNOTATE_ID) {
-                        val offer = annotationMenuOffer?.invoke()
-                        if (offer != null && offer !is AnnotationMenuOffer.LimitReached) {
-                            onAnnotationMenuChosen?.invoke(offer)
-                        }
-                        mode.finish()
-                        return true
-                    }
-                    return delegate.onActionItemClicked(mode, item)
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                if (item.itemId != MENU_ITEM_ANNOTATE_ID) return delegate.onActionItemClicked(mode, item)
+                val offer = annotationMenuOffer?.invoke()
+                if (offer != null && offer !is AnnotationMenuOffer.LimitReached) {
+                    onAnnotationMenuChosen?.invoke(offer)
                 }
+                return true
+            }
 
-                override fun onDestroyActionMode(mode: ActionMode) {
-                    delegate.onDestroyActionMode(mode)
+            override fun onDestroyActionMode(mode: ActionMode) {
+                if (activeMode === mode) {
+                    activeMode = null
+                    displayedOffer = null
                 }
+                delegate.onDestroyActionMode(mode)
+            }
+
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                if (delegate is ActionMode.Callback2) delegate.onGetContentRect(mode, view, outRect)
+                else super.onGetContentRect(mode, view, outRect)
             }
         }
-    }
 
     private fun injectAnnotationItem(menu: Menu) {
         menu.removeItem(MENU_ITEM_ANNOTATE_ID)
-        val offer = annotationMenuOffer?.invoke() ?: return
+        displayedOffer = annotationMenuOffer?.invoke()
+        val offer = displayedOffer ?: return
         val (title, enabled) = when (offer) {
             is AnnotationMenuOffer.Add, AnnotationMenuOffer.InlineHtml -> annotateLabel to true
             is AnnotationMenuOffer.Edit -> editAnnotationLabel to true

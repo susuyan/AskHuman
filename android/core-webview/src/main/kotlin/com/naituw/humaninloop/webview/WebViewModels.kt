@@ -1,5 +1,6 @@
 package com.naituw.humaninloop.webview
 
+import androidx.compose.ui.geometry.Rect
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -186,7 +187,10 @@ data class WebInlineFilesConfig(
     val onOpenInlineAsset: ((InlineAssetClickEvent) -> Unit)? = null,
     val onRequestInlineImageUpgrade: ((assetId: String) -> Unit)? = null,
     val resolveInlineImageBytes: ((assetId: String) -> Pair<String, ByteArray>?)? = null,
+    /** Resolves a project-relative image to a base64 thumbnail on the IO dispatcher. */
     val loadDocumentThumbnail: (suspend (href: String) -> String?)? = null,
+    /** Visible bounds relative to the Markdown document, in CSS pixels. */
+    val onImageViewportChanged: ((topDp: Float, bottomDp: Float) -> Unit)? = null,
 )
 
 /**
@@ -622,7 +626,7 @@ enum class SourceTextKind {
 }
 
 /**
- * A matched bounding rectangle on a PDF page, in PDF page point coordinates (`0..pageWidth`, `0..pageHeight`).
+ * A logical PDF match in page points. The first rectangle is the navigation target.
  */
 data class PdfSearchHighlight(
     val pageIndex: Int,
@@ -631,7 +635,10 @@ data class PdfSearchHighlight(
     val right: Float,
     val bottom: Float,
     val isCurrent: Boolean = false,
-)
+    val additionalBounds: List<Rect> = emptyList(),
+) {
+    val bounds = listOf(Rect(left, top, right, bottom)) + additionalBounds
+}
 
 /**
  * Optional pluggable PDF text search provider for API levels below Android 15 (API 35) where

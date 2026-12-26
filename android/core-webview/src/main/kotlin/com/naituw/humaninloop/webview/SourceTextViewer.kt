@@ -26,8 +26,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,11 +38,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import com.naituw.humaninloop.design.R as DesignR
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.UUID
@@ -215,6 +218,10 @@ object SourceTextHtmlBuilder {
             (function(){
               "use strict";
               var anchorLine = null;
+              window.ahResetLineSelection = function() {
+                anchorLine = null;
+                document.querySelectorAll(".is-pick").forEach(function(row){ row.classList.remove("is-pick"); });
+              };
               document.addEventListener("click", function(ev) {
                 var btn = ev.target && ev.target.closest ? ev.target.closest("[data-line-btn]") : null;
                 if (!btn) return;
@@ -261,11 +268,11 @@ object SourceTextHtmlBuilder {
             .ln-code { flex: 1 1 auto; padding-left: 12px; white-space: pre; tab-size: 4; user-select: text; -webkit-user-select: text; }
             .ln-row.is-hl { background: $highlightBg; }
             .ln-row.is-ann { background: $annBg; box-shadow: inset 3px 0 0 $annBorder; }
-            .ln-row.is-pick { background: $annBg; }
             .ln-row.diff-add { background: $addBg; color: $addFg; }
             .ln-row.diff-del { background: $delBg; color: $delFg; }
             .ln-row.diff-hunk { background: $hunkBg; color: $hunkFg; font-weight: 600; }
             .ln-row.diff-meta { color: $gutterFg; font-weight: 600; }
+            .ln-row.is-pick { background: $highlightBg; box-shadow: inset 3px 0 0 $annBorder; }
             mark { background: transparent; color: inherit; scroll-margin-top: 64px; }
             .ah-hl { color: var(${if (darkTheme) "--hl-d" else "--hl-l"}, inherit); }
             </style>
@@ -278,6 +285,15 @@ object SourceTextHtmlBuilder {
             </div>
             $syntaxScripts
             $selectionScript
+            <script>
+            window.ahSetSourceAnnotations = function(ranges) {
+              const rows = document.querySelector(".src-wrap").children;
+              document.querySelectorAll(".is-ann").forEach(row => row.classList.remove("is-ann"));
+              for (const [start, end] of ranges) {
+                for (let i = start - 1; i < Math.min(end, rows.length); i++) rows[i].classList.add("is-ann");
+              }
+            };
+            </script>
             </body>
             </html>
         """.trimIndent()
@@ -323,20 +339,17 @@ fun SourceTextViewer(
 ) {
     val context = LocalContext.current
     val fontScale = LocalDensity.current.fontScale
-    val latestText by rememberUpdatedState(text)
-    val latestOnSelectLineRange by rememberUpdatedState(onSelectLineRange)
+    val selectionEnabled = onSelectLineRange != null
+    var selectedRange by remember(text, selectionEnabled) { mutableStateOf<LineRange?>(null) }
     val latestOnFallback by rememberUpdatedState(onRenderProcessFallback)
 
     var webViewFailed by remember(text) { mutableStateOf(false) }
 
-    val host = remember(context) {
+    val host = remember(context, text, selectionEnabled, findController) {
         SourceTextWebHost(
             context = context.applicationContext,
             findController = findController,
-            onLineRangeSelected = { range ->
-                val snippet = SourceTextHtmlBuilder.extractLines(latestText, range)
-                latestOnSelectLineRange?.invoke(range, snippet)
-            },
+            onLineRangeSelected = { selectedRange = it },
             onProcessTerminated = {
                 webViewFailed = true
                 latestOnFallback?.invoke()
@@ -344,8 +357,9 @@ fun SourceTextViewer(
         )
     }
 
-    DisposableEffect(host) {
-        onDispose { host.dispose() }
+    fun resetSelection() {
+        selectedRange = null
+        host.clearSelection()
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -390,25 +404,40 @@ fun SourceTextViewer(
                 )
             }
         } else {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx -> host.createWebView(ctx) },
-                update = { view ->
-                    host.update(
-                        view = view,
-                        text = text,
-                        kind = kind,
-                        language = language,
-                        darkTheme = darkTheme,
-                        fontSizePx = 13f * fontScale.coerceIn(0.6f, 2.5f),
-                        highlightedLines = highlightedLines,
-                        annotatedRanges = annotatedRanges,
-                        lineSelectionEnabled = onSelectLineRange != null,
-                        enableFind = findController != null,
-                    )
-                },
-                onRelease = { view -> host.releaseWebView(view) },
-            )
+            selectedRange?.let { range ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(range.formatLabel(), modifier = Modifier.weight(1f))
+                    TextButton(onClick = ::resetSelection) { Text(stringResource(DesignR.string.cancel)) }
+                    TextButton(onClick = {
+                        resetSelection()
+                        onSelectLineRange?.invoke(range, SourceTextHtmlBuilder.extractLines(text, range))
+                    }) { Text(stringResource(DesignR.string.html_annotate_uselabel)) }
+                }
+            }
+            key(host) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx -> host.createWebView(ctx) },
+                    update = { view ->
+                        host.update(
+                            view = view,
+                            text = text,
+                            kind = kind,
+                            language = language,
+                            darkTheme = darkTheme,
+                            fontSizePx = 13f * fontScale.coerceIn(0.6f, 2.5f),
+                            highlightedLines = highlightedLines,
+                            annotatedRanges = annotatedRanges,
+                            lineSelectionEnabled = onSelectLineRange != null,
+                            enableFind = findController != null,
+                        )
+                    },
+                    onRelease = { view -> host.releaseWebView(view) },
+                )
+            }
         }
     }
 }
@@ -431,6 +460,17 @@ private class SourceTextWebHost(
     private var lastRenderKey: String? = null
     private var lastTextRef: String? = null
     private var scrollToHighlightPending: Boolean = false
+    private var annotations: List<LineRange> = emptyList()
+    private var pageReady = false
+
+    fun clearSelection() {
+        webView?.evaluateJavascript("window.ahResetLineSelection?.()", null)
+    }
+
+    private fun updateMarkers(view: WebView) {
+        val ranges = annotations.joinToString(prefix = "[", postfix = "]") { "[${it.start},${it.end}]" }
+        view.evaluateJavascript("window.ahSetSourceAnnotations($ranges)", null)
+    }
 
     fun createWebView(ctx: Context): WebView {
         val view = WebView(ctx).apply {
@@ -464,8 +504,14 @@ private class SourceTextWebHost(
         enableFind: Boolean,
     ) {
         if (view !== webView) return
-        val key = "$kind|$language|$darkTheme|$fontSizePx|$highlightedLines|$annotatedRanges|$lineSelectionEnabled|$enableFind"
-        if (lastRenderKey == key && lastTextRef == text) return
+        val key = "$kind|$language|$darkTheme|$fontSizePx|$highlightedLines|$lineSelectionEnabled|$enableFind"
+        val markersChanged = annotations != annotatedRanges
+        annotations = annotatedRanges.toList()
+        if (lastRenderKey == key && lastTextRef == text) {
+            if (markersChanged && pageReady) updateMarkers(view)
+            return
+        }
+        pageReady = false
         lastRenderKey = key
         lastTextRef = text
         scrollToHighlightPending = highlightedLines != null
@@ -477,7 +523,6 @@ private class SourceTextWebHost(
             darkTheme = darkTheme,
             fontSizePx = fontSizePx,
             highlightedLines = highlightedLines,
-            annotatedRanges = annotatedRanges,
             lineSelectionEnabled = lineSelectionEnabled,
             enableFind = enableFind,
         )
@@ -493,11 +538,6 @@ private class SourceTextWebHost(
         view.webViewClient = WebViewClient()
         view.stopLoading()
         view.destroy()
-    }
-
-    fun dispose() {
-        webView?.let { releaseWebView(it) }
-        currentDocBytes = ByteArray(0)
     }
 
     private fun createClient(): WebViewClient = object : WebViewClient() {
@@ -538,7 +578,9 @@ private class SourceTextWebHost(
         ): Boolean = true
 
         override fun onPageFinished(view: WebView, url: String?) {
-            if (view !== webView) return
+            if (view !== webView || url?.endsWith("/$currentDocToken") != true) return
+            pageReady = true
+            if (annotations.isNotEmpty()) updateMarkers(view)
             if (scrollToHighlightPending) {
                 scrollToHighlightPending = false
                 view.evaluateJavascript(

@@ -2,11 +2,11 @@ package com.naituw.humaninloop.webview
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,7 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,6 +78,8 @@ fun ImageGalleryDialog(
     onDownloadOriginal: (GalleryImageItem) -> Unit = {},
     onClearDownloadError: (GalleryImageItem) -> Unit = {},
     onShare: (GalleryImageItem) -> Unit = {},
+    /** Replaces all marks atomically so undo can preserve order and numbers after a delete. */
+    onRestoreMarks: ((imageId: String, marks: List<ImageMark>) -> Unit)? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -101,6 +103,7 @@ fun ImageGalleryDialog(
             onDownloadOriginal = onDownloadOriginal,
             onClearDownloadError = onClearDownloadError,
             onShare = onShare,
+            onRestoreMarks = onRestoreMarks,
         )
     }
 }
@@ -128,6 +131,8 @@ fun ImageGalleryViewer(
     onDownloadOriginal: (GalleryImageItem) -> Unit = {},
     onClearDownloadError: (GalleryImageItem) -> Unit = {},
     onShare: (GalleryImageItem) -> Unit = {},
+    /** Replaces all marks atomically so undo can preserve order and numbers after a delete. */
+    onRestoreMarks: ((imageId: String, marks: List<ImageMark>) -> Unit)? = null,
 ) {
     if (images.isEmpty()) {
         onClose()
@@ -144,7 +149,9 @@ fun ImageGalleryViewer(
     val darkTheme = isSystemInDarkTheme()
 
     val currentItem = images[pagerState.currentPage.coerceIn(0, images.lastIndex)]
+    val history = remember { ImageUndoHistory() }
     val currentMarks = marksByImageId[currentItem.id].orEmpty()
+    val editing = annotatable && selectedMarkNumber != null
     val selectedMark = selectedMarkNumber?.let { num -> currentMarks.firstOrNull { it.number == num } }
 
     LaunchedEffect(pagerState.currentPage) {
@@ -258,7 +265,9 @@ fun ImageGalleryViewer(
         ) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = (!annotatable || tool == ImageAnnotationTool.Browse) && currentPageZoom <= 1.02f,
+                key = { images[it].id },
+                userScrollEnabled = !editing && (!annotatable || tool == ImageAnnotationTool.Browse) &&
+                    currentPageZoom <= 1.01f,
                 modifier = Modifier.fillMaxSize(),
             ) { pageIndex ->
                 val item = images[pageIndex]
@@ -270,12 +279,14 @@ fun ImageGalleryViewer(
                     marks = itemMarks,
                     tool = if (annotatable && isCurrentPage) tool else ImageAnnotationTool.Browse,
                     selectedNumber = if (isCurrentPage) selectedMarkNumber else null,
-                    onSelectNumber = { num -> if (isCurrentPage) selectedMarkNumber = num },
+                    onSelectNumber = { num -> if (isCurrentPage && !editing) selectedMarkNumber = num },
                     readonly = !annotatable,
-                    canAdd = annotatable && canAddMarkForImage(item.id),
+                    canAdd = annotatable && !editing && canAddMarkForImage(item.id),
                     onAddMark = { geometry ->
+                        val before = itemMarks.toList()
                         val addedNumber = onAddMark(item.id, geometry)
                         if (addedNumber != null) {
+                            history.record(item.id, before)
                             selectedMarkNumber = addedNumber
                         }
                     },
@@ -292,14 +303,28 @@ fun ImageGalleryViewer(
                     selectedTool = tool,
                     onSelectTool = { tool = it },
                     selectedMark = selectedMark,
-                    canUndo = annotatable && canUndoForImage(currentItem.id),
+                    canUndo = annotatable && history.canUndo(currentItem.id),
                     readonly = !annotatable,
-                    onUpdateNote = { number, note -> onUpdateMarkNote(currentItem.id, number, note) },
-                    onDeleteMark = { number -> onDeleteMark(currentItem.id, number) },
+                    onUpdateNote = { number, note ->
+                        if (selectedMark?.note.orEmpty() != note) {
+                            history.record(currentItem.id, currentMarks)
+                            onUpdateMarkNote(currentItem.id, number, note)
+                        }
+                    },
+                    onDeleteMark = { number ->
+                        history.record(currentItem.id, currentMarks)
+                        onDeleteMark(currentItem.id, number)
+                    },
                     onDismissSelection = { selectedMarkNumber = null },
                     onUndo = {
-                        onUndoMark(currentItem.id)
-                        selectedMarkNumber = null
+                        val id = currentItem.id
+                        history.undo(id, currentMarks, onRestoreMarks, onAddMark, onUpdateMarkNote) { number ->
+                            if (currentMarks.lastOrNull()?.number == number && canUndoForImage(id)) {
+                                onUndoMark(id)
+                            } else {
+                                onDeleteMark(id, number)
+                            }
+                        }
                     },
                     darkTheme = darkTheme,
                     modifier = Modifier
@@ -325,35 +350,30 @@ private fun ZoomableAnnotatedImagePage(
     onZoomChanged: (Float) -> Unit,
     darkTheme: Boolean,
 ) {
-    val density = LocalDensity.current
     var zoomScale by remember(item.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(item.id) { mutableStateOf(Offset.Zero) }
-    var intrinsicImageSize by remember(item.id) { mutableStateOf(Size.Zero) }
+    var intrinsicImageSize by remember(item.id, item.activeModel) { mutableStateOf(Size.Zero) }
 
     val panAndZoomEnabled = readonly || tool == ImageAnnotationTool.Browse
+    var viewport by remember { mutableStateOf(Size.Zero) }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        val nextScale = (zoomScale * zoom).coerceIn(1f, 6f)
+        zoomScale = nextScale
+        onZoomChanged(nextScale)
+        val maxX = viewport.width * (nextScale - 1f) / 2f
+        val maxY = viewport.height * (nextScale - 1f) / 2f
+        panOffset = if (nextScale <= 1.01f) Offset.Zero else Offset(
+            (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+            (panOffset.y + pan.y).coerceIn(-maxY, maxY),
+        )
+    }
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(if (darkTheme) Color.Black else MaterialTheme.colorScheme.surface)
-            .pointerInput(item.id, panAndZoomEnabled) {
-                if (!panAndZoomEnabled) return@pointerInput
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (zoomScale * zoom).coerceIn(1f, 6f)
-                    zoomScale = nextScale
-                    onZoomChanged(nextScale)
-                    panOffset = if (nextScale <= 1.01f) {
-                        Offset.Zero
-                    } else {
-                        val maxX = (size.width * (nextScale - 1f)) / 2f
-                        val maxY = (size.height * (nextScale - 1f)) / 2f
-                        Offset(
-                            x = (panOffset.x + pan.x).coerceIn(-maxX, maxX),
-                            y = (panOffset.y + pan.y).coerceIn(-maxY, maxY),
-                        )
-                    }
-                }
-            }
+            .onSizeChanged { viewport = Size(it.width.toFloat(), it.height.toFloat()) }
+            .transformable(transform, canPan = { panAndZoomEnabled && zoomScale > 1.01f })
             .pointerInput(item.id, panAndZoomEnabled) {
                 if (!panAndZoomEnabled) return@pointerInput
                 detectTapGestures(
@@ -380,10 +400,7 @@ private fun ZoomableAnnotatedImagePage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val viewportWidthPx = with(density) { maxWidth.toPx() }
-        val viewportHeightPx = with(density) { maxHeight.toPx() }
-        val viewportSize = Size(viewportWidthPx, viewportHeightPx)
-        val viewportRect = Rect(Offset.Zero, viewportSize)
+        val viewportRect = Rect(Offset.Zero, viewport)
 
         SubcomposeAsyncImage(
             model = item.activeModel,
@@ -430,19 +447,15 @@ private fun ZoomableAnnotatedImagePage(
                 },
         )
 
-        val baseFitRect = if (intrinsicImageSize.width > 0f && intrinsicImageSize.height > 0f) {
-            computeAspectFitRect(intrinsicImageSize, viewportRect)
-        } else {
-            viewportRect
-        }
+        val baseFitRect = computeAspectFitRect(intrinsicImageSize, viewportRect)
         val displayedImageRect = transformDisplayedImageRect(
             baseRect = baseFitRect,
-            viewportSize = viewportSize,
+            viewportSize = viewport,
             scale = zoomScale,
             panOffset = panOffset,
         )
 
-        if (!readonly || marks.isNotEmpty()) {
+        if (!baseFitRect.isEmpty && (!readonly || marks.isNotEmpty())) {
             ImageAnnotationOverlay(
                 imageRect = displayedImageRect,
                 marks = marks,

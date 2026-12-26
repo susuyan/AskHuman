@@ -32,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -40,12 +39,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -56,15 +56,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Controller for [PdfViewerComposable] providing page navigation, live page/count observation,
@@ -88,7 +101,16 @@ class PdfViewerController(
     private val _activeMatchIndex = MutableStateFlow<Int?>(null)
     val activeMatchIndex: StateFlow<Int?> = _activeMatchIndex.asStateFlow()
 
+    /** Hosts can hide Find when neither platform search nor a custom provider is available. */
+    val supportsPdfSearch: Boolean get() = customTextSearcher != null || Build.VERSION.SDK_INT >= 35
+
+    private var searchJob: Job? = null
+    internal var matchNavigation: Job? = null
+    internal var searchCaseSensitive = false
+        private set
+
     internal var onJumpToPage: ((Int) -> Unit)? = null
+    internal var onJumpToMatch: ((PdfSearchHighlight) -> Unit)? = null
     internal var onNativeSearch: (suspend (query: String, caseSensitive: Boolean) -> List<PdfSearchHighlight>)? = null
     internal var activeFile: File? = null
 
@@ -111,42 +133,41 @@ class PdfViewerController(
      * Runs PDF text search using native Android 15+ `PdfRenderer.Page.searchText` when available,
      * or delegates to [customTextSearcher] on earlier API levels.
      */
-    suspend fun search(query: String, caseSensitive: Boolean = false): List<PdfSearchHighlight> {
+    suspend fun search(query: String, caseSensitive: Boolean = false): List<PdfSearchHighlight> = coroutineScope {
+        clearSearch()
         val trimmed = query.trim()
+        if (trimmed.isEmpty() || !supportsPdfSearch) return@coroutineScope emptyList()
         _searchQuery.value = trimmed
-        if (trimmed.isEmpty()) {
-            clearSearch()
-            return emptyList()
+        searchCaseSensitive = caseSensitive
+        // Keep a query entered during opening. The viewer replays it when the file is ready.
+        val file = activeFile ?: return@coroutineScope emptyList()
+        val job = coroutineContext.job
+        searchJob = job
+        try {
+            val raw = customTextSearcher?.search(file, trimmed, caseSensitive)
+                ?: onNativeSearch?.invoke(trimmed, caseSensitive).orEmpty()
+            ensureActive()
+            val marked = raw.mapIndexed { index, hit -> hit.copy(isCurrent = index == 0) }
+            _searchMatches.value = marked
+            marked.firstOrNull()?.let {
+                _activeMatchIndex.value = 0
+                onJumpToMatch?.invoke(it)
+            }
+            marked
+        } finally {
+            if (searchJob === job) searchJob = null
         }
-        val file = activeFile
-        val rawMatches = when {
-            customTextSearcher != null && file != null ->
-                customTextSearcher.search(file, trimmed, caseSensitive)
-
-            onNativeSearch != null ->
-                onNativeSearch!!.invoke(trimmed, caseSensitive)
-
-            else -> emptyList()
-        }
-        if (rawMatches.isEmpty()) {
-            _searchMatches.value = emptyList()
-            _activeMatchIndex.value = null
-            return emptyList()
-        }
-        val marked = rawMatches.mapIndexed { idx, h -> h.copy(isCurrent = idx == 0) }
-        _searchMatches.value = marked
-        _activeMatchIndex.value = 0
-        scrollToPage(marked.first().pageIndex)
-        return marked
     }
 
     fun selectMatch(index: Int) {
         val current = _searchMatches.value
         if (index !in current.indices) return
-        val updated = current.mapIndexed { idx, h -> h.copy(isCurrent = idx == index) }
+        val updated = current.mapIndexed { idx, hit ->
+            if (hit.isCurrent == (idx == index)) hit else hit.copy(isCurrent = idx == index)
+        }
         _searchMatches.value = updated
         _activeMatchIndex.value = index
-        scrollToPage(updated[index].pageIndex)
+        onJumpToMatch?.invoke(updated[index])
     }
 
     fun nextMatch() {
@@ -164,90 +185,127 @@ class PdfViewerController(
     }
 
     fun clearSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        matchNavigation?.cancel()
+        matchNavigation = null
         _searchQuery.value = ""
         _searchMatches.value = emptyList()
         _activeMatchIndex.value = null
     }
 }
 
-private data class PdfPageMetrics(
-    val index: Int,
-    val widthPoints: Int,
-    val heightPoints: Int,
-) {
-    val aspectRatio: Float
-        get() = if (heightPoints > 0) widthPoints.toFloat() / heightPoints.toFloat() else 0.77f
+private data class PdfPageMetrics(val widthPoints: Int, val heightPoints: Int) {
+    val aspectRatio: Float get() = widthPoints.toFloat() / heightPoints
 }
 
-private class PdfRendererHolder(
-    val file: File,
-    val descriptor: ParcelFileDescriptor,
-    val renderer: PdfRenderer,
-    val pageMetrics: List<PdfPageMetrics>,
-) {
-    val mutex = Mutex()
-    val bitmapCache = object : LruCache<String, Bitmap>(12) {
-        override fun entryRemoved(evicted: Boolean, key: String?, oldValue: Bitmap?, newValue: Bitmap?) {
-            // Compose ImageBitmap may still reference recently evicted bitmaps for a frame; let GC reclaim.
-        }
-    }
+private const val PDF_CACHE_BYTES = 32 * 1024 * 1024
+private const val MAX_BITMAP_PIXELS = 4 * 1024 * 1024
 
-    suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
-        val safeWidth = targetWidthPx.coerceIn(120, 2800)
-        val cacheKey = "$pageIndex@$safeWidth"
-        bitmapCache.get(cacheKey)?.let { return@withContext it }
-
-        mutex.withLock {
-            bitmapCache.get(cacheKey)?.let { return@withLock it }
-            if (pageIndex !in 0 until renderer.pageCount) return@withLock null
-            renderer.openPage(pageIndex).use { page ->
-                val aspect = if (page.width > 0) page.height.toFloat() / page.width.toFloat() else 1.29f
-                val targetHeight = (safeWidth * aspect).toInt().coerceIn(120, 4096)
-                val bitmap = Bitmap.createBitmap(safeWidth, targetHeight, Bitmap.Config.ARGB_8888)
-                bitmap.eraseColor(AndroidColor.WHITE)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bitmapCache.put(cacheKey, bitmap)
-                bitmap
-            }
-        }
-    }
-
-    suspend fun searchNative(query: String): List<PdfSearchHighlight> = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT < 35) return@withContext emptyList()
-        mutex.withLock {
-            searchPagesApi35(renderer, query)
-        }
-    }
-
-    fun close() {
-        bitmapCache.evictAll()
-        runCatching { renderer.close() }
-        runCatching { descriptor.close() }
-    }
+internal fun pdfRenderWidth(viewportWidthPx: Int, scale: Float): Int {
+    val bucket = (scale.coerceIn(1f, 2.5f) * 4f).roundToInt()
+    return (viewportWidthPx * bucket / 4).coerceIn(120, 2800)
 }
 
-@RequiresApi(35)
-private fun searchPagesApi35(renderer: PdfRenderer, query: String): List<PdfSearchHighlight> {
-    val out = ArrayList<PdfSearchHighlight>()
-    for (pageIdx in 0 until renderer.pageCount) {
-        renderer.openPage(pageIdx).use { page ->
-            val matches = page.searchText(query)
-            for (match in matches) {
-                for (rect in match.bounds) {
-                    out.add(
-                        PdfSearchHighlight(
-                            pageIndex = pageIdx,
-                            left = rect.left,
-                            top = rect.top,
-                            right = rect.right,
-                            bottom = rect.bottom,
-                        ),
-                    )
+internal fun pdfMatch(page: Int, bounds: List<Rect>): PdfSearchHighlight? {
+    val first = bounds.firstOrNull() ?: return null
+    return PdfSearchHighlight(page, first.left, first.top, first.right, first.bottom, additionalBounds = bounds.drop(1))
+}
+
+internal fun pdfMatchesCase(text: String, start: Int, query: String): Boolean {
+    // The native search can match a space across a line break.
+    var i = start
+    var j = 0
+    while (j < query.length) {
+        if (i !in text.indices) return false
+        if (query[j].isWhitespace() && text[i].isWhitespace()) {
+            while (j < query.length && query[j].isWhitespace()) j++
+            while (i < text.length && text[i].isWhitespace()) i++
+        } else if (query[j++] != text[i++]) {
+            return false
+        }
+    }
+    return true
+}
+
+private class PdfRendererHolder(private val renderer: PdfRenderer) {
+    val pageCount = renderer.pageCount
+    private val mutex = Mutex()
+    private val metrics = ConcurrentHashMap<Int, PdfPageMetrics>()
+    private val bitmapCache = object : LruCache<Pair<Int, Int>, Bitmap>(PDF_CACHE_BYTES) {
+        override fun sizeOf(key: Pair<Int, Int>, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    fun cachedMetrics(index: Int): PdfPageMetrics? = metrics[index]
+
+    private suspend fun <T> withPage(index: Int, block: (PdfRenderer.Page) -> T): T = mutex.withLock {
+        currentCoroutineContext().ensureActive()
+        renderer.openPage(index).use { page ->
+            metrics[index] = PdfPageMetrics(page.width, page.height)
+            block(page)
+        }
+    }
+
+    suspend fun pageMetrics(index: Int): PdfPageMetrics = metrics[index] ?: withContext(Dispatchers.IO) {
+        withPage(index) { metrics.getValue(index) }
+    }
+
+    suspend fun renderPage(index: Int, targetWidthPx: Int): Bitmap = withContext(Dispatchers.IO) {
+        val key = index to targetWidthPx
+        bitmapCache.get(key) ?: withPage(index) { page ->
+            val ratio = page.height.toFloat() / page.width
+            val width = minOf(targetWidthPx, sqrt(MAX_BITMAP_PIXELS / ratio).toInt(), (4096 / ratio).toInt())
+                .coerceAtLeast(1)
+            val height = (width * ratio).roundToInt().coerceIn(1, 4096)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(AndroidColor.WHITE)
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bitmapCache.put(key, bitmap)
+            bitmap
+        }
+    }
+
+    @RequiresApi(35)
+    suspend fun searchNative(query: String, caseSensitive: Boolean): List<PdfSearchHighlight> =
+        withContext(Dispatchers.IO) {
+            val results = ArrayList<PdfSearchHighlight>()
+            for (index in 0 until pageCount) {
+                val context = currentCoroutineContext()
+                withPage(index) { page ->
+                    val matches = page.searchText(query)
+                    context.ensureActive()
+                    val text = if (caseSensitive && matches.isNotEmpty()) {
+                        page.textContents.joinToString("") { it.text }
+                    } else null
+                    for (match in matches) {
+                        context.ensureActive()
+                        if (text != null && !pdfMatchesCase(text, match.textStartIndex, query)) continue
+                        val bounds = match.bounds.map { Rect(it.left, it.top, it.right, it.bottom) }
+                        pdfMatch(index, bounds)?.let(results::add)
+                    }
                 }
+                yield()
+            }
+            results
+        }
+
+    suspend fun close() = mutex.withLock {
+        bitmapCache.evictAll()
+        renderer.close()
+    }
+
+    companion object {
+        fun open(file: File): PdfRendererHolder {
+            val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            return try {
+                // PdfRenderer owns the descriptor once construction succeeds.
+                PdfRendererHolder(PdfRenderer(descriptor))
+            } catch (error: Throwable) {
+                descriptor.close()
+                throw error
             }
         }
     }
-    return out
 }
 
 /**
@@ -262,7 +320,7 @@ fun PdfViewerComposable(
     onFallbackExternal: ((File) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val listState: LazyListState = rememberLazyListState()
     val matches by controller.searchMatches.collectAsState()
 
@@ -273,51 +331,59 @@ fun PdfViewerComposable(
     var zoomScale by remember(file.absolutePath) { mutableFloatStateOf(1f) }
     var panOffset by remember(file.absolutePath) { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(file.absolutePath) {
+    LaunchedEffect(file.absolutePath, controller) {
         isLoading = true
         loadError = null
-        val opened = withContext(Dispatchers.IO) {
-            runCatching {
-                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                try {
-                    val renderer = PdfRenderer(pfd)
-                    val metrics = ArrayList<PdfPageMetrics>(renderer.pageCount)
-                    for (i in 0 until renderer.pageCount) {
-                        renderer.openPage(i).use { page ->
-                            metrics.add(PdfPageMetrics(i, page.width, page.height))
-                        }
-                    }
-                    PdfRendererHolder(file, pfd, renderer, metrics)
-                } catch (t: Throwable) {
-                    runCatching { pfd.close() }
-                    throw t
+        var opened: PdfRendererHolder? = null
+        try {
+            try {
+                withContext(Dispatchers.IO) { opened = PdfRendererHolder.open(file) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                loadError = error.localizedMessage ?: context.getString(R.string.webview_pdf_unable_to_open)
+                controller.updatePageCount(0)
+                isLoading = false
+                return@LaunchedEffect
+            }
+            val document = checkNotNull(opened)
+            holder = document
+            controller.activeFile = file
+            controller.updatePageCount(document.pageCount)
+            if (Build.VERSION.SDK_INT >= 35) controller.onNativeSearch = document::searchNative
+            controller.onJumpToPage = { page ->
+                controller.matchNavigation?.cancel()
+                launch { listState.animateScrollToItem(page) }
+            }
+            controller.onJumpToMatch = { hit ->
+                controller.matchNavigation?.cancel()
+                controller.matchNavigation = launch {
+                    val metrics = document.pageMetrics(hit.pageIndex)
+                    val layout = snapshotFlow { listState.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
+                    val padding = layout.beforeContentPadding
+                    val viewport = layout.viewportSize
+                    val pageWidth = viewport.width - 2 * padding
+                    val center = (hit.top + hit.bottom) * 0.5f * pageWidth / metrics.widthPoints
+                    zoomScale = 1f
+                    panOffset = Offset.Zero
+                    val offset = center.roundToInt() + padding - viewport.height / 2
+                    listState.scrollToItem(hit.pageIndex, offset)
                 }
             }
-        }
-        opened.onSuccess { h ->
-            holder = h
-            controller.activeFile = file
-            controller.updatePageCount(h.pageMetrics.size)
-            controller.onNativeSearch = { query, _ -> h.searchNative(query) }
-            controller.onJumpToPage = { idx ->
-                coroutineScope.launch { listState.animateScrollToItem(idx) }
-            }
             isLoading = false
-        }.onFailure { err ->
-            loadError = err.localizedMessage ?: context.getString(R.string.webview_pdf_unable_to_open)
-            controller.updatePageCount(0)
-            isLoading = false
-        }
-    }
-
-    DisposableEffect(holder) {
-        val currentHolder = holder
-        onDispose {
-            if (controller.activeFile == currentHolder?.file) {
+            val pending = controller.searchQuery.value
+            if (pending.isNotEmpty()) launch { controller.search(pending, controller.searchCaseSensitive) }
+            awaitCancellation()
+        } finally {
+            if (controller.activeFile == file) {
+                controller.clearSearch()
                 controller.onNativeSearch = null
                 controller.onJumpToPage = null
+                controller.onJumpToMatch = null
+                controller.activeFile = null
+                controller.updatePageCount(0)
             }
-            currentHolder?.close()
+            withContext(NonCancellable + Dispatchers.IO) { opened?.close() }
         }
     }
 
@@ -361,7 +427,6 @@ fun PdfViewerComposable(
 
             else -> {
                 val activeHolder = holder!!
-                val density = LocalDensity.current
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -395,7 +460,7 @@ fun PdfViewerComposable(
                         },
                 ) {
                     val viewportWidthPx = with(density) { (maxWidth - 24.dp).toPx().toInt() }.coerceAtLeast(320)
-                    val renderWidthPx = (viewportWidthPx * zoomScale.coerceAtMost(2.5f)).toInt()
+                    val renderWidthPx = pdfRenderWidth(viewportWidthPx, zoomScale)
                     val matchesByPage = remember(matches) { matches.groupBy { it.pageIndex } }
 
                     LazyColumn(
@@ -412,13 +477,12 @@ fun PdfViewerComposable(
                             },
                     ) {
                         items(
-                            count = activeHolder.pageMetrics.size,
+                            count = activeHolder.pageCount,
                             key = { idx -> "${file.absolutePath}:$idx" },
                         ) { pageIndex ->
-                            val metrics = activeHolder.pageMetrics[pageIndex]
                             PdfPageCard(
                                 holder = activeHolder,
-                                metrics = metrics,
+                                pageIndex = pageIndex,
                                 renderWidthPx = renderWidthPx,
                                 highlights = matchesByPage[pageIndex].orEmpty(),
                             )
@@ -426,7 +490,7 @@ fun PdfViewerComposable(
                     }
 
                     // Floating page indicator pill (`Page X / N`).
-                    if (activeHolder.pageMetrics.isNotEmpty()) {
+                    if (activeHolder.pageCount > 0) {
                         Surface(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -436,7 +500,7 @@ fun PdfViewerComposable(
                             shadowElevation = 4.dp,
                         ) {
                             Text(
-                                text = "${firstVisiblePage + 1} / ${activeHolder.pageMetrics.size}",
+                                text = "${firstVisiblePage + 1} / ${activeHolder.pageCount}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.inverseOnSurface,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -452,20 +516,23 @@ fun PdfViewerComposable(
 @Composable
 private fun PdfPageCard(
     holder: PdfRendererHolder,
-    metrics: PdfPageMetrics,
+    pageIndex: Int,
     renderWidthPx: Int,
     highlights: List<PdfSearchHighlight>,
 ) {
-    var bitmap by remember(holder.file.absolutePath, metrics.index) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(holder, pageIndex) { mutableStateOf<Bitmap?>(null) }
+    var metrics by remember(holder, pageIndex) { mutableStateOf(holder.cachedMetrics(pageIndex)) }
 
-    LaunchedEffect(holder, metrics.index, renderWidthPx) {
-        bitmap = holder.renderPage(metrics.index, renderWidthPx)
+    LaunchedEffect(holder, pageIndex, renderWidthPx) {
+        bitmap = holder.renderPage(pageIndex, renderWidthPx)
+        metrics = holder.cachedMetrics(pageIndex)
     }
 
+    val dimensions = metrics
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(metrics.aspectRatio)
+            .aspectRatio(dimensions?.aspectRatio ?: 0.77f)
             .shadow(2.dp, RoundedCornerShape(4.dp))
             .background(Color.White, RoundedCornerShape(4.dp)),
         contentAlignment = Alignment.Center,
@@ -474,7 +541,7 @@ private fun PdfPageCard(
         if (currentBitmap != null) {
             Image(
                 bitmap = currentBitmap.asImageBitmap(),
-                contentDescription = stringResource(R.string.webview_pdf_page_cd, metrics.index + 1),
+                contentDescription = stringResource(R.string.webview_pdf_page_cd, pageIndex + 1),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -482,24 +549,26 @@ private fun PdfPageCard(
             CircularProgressIndicator(strokeWidth = 2.dp)
         }
 
-        if (highlights.isNotEmpty() && metrics.widthPoints > 0 && metrics.heightPoints > 0) {
+        if (highlights.isNotEmpty() && dimensions != null) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val sx = size.width / metrics.widthPoints.toFloat()
-                val sy = size.height / metrics.heightPoints.toFloat()
+                val sx = size.width / dimensions.widthPoints.toFloat()
+                val sy = size.height / dimensions.heightPoints.toFloat()
                 for (h in highlights) {
                     val color = if (h.isCurrent) {
                         Color(0xD9FF9500)
                     } else {
                         Color(0x80FFCC00)
                     }
-                    drawRect(
-                        color = color,
-                        topLeft = Offset(h.left * sx, h.top * sy),
-                        size = Size(
-                            width = ((h.right - h.left) * sx).coerceAtLeast(2f),
-                            height = ((h.bottom - h.top) * sy).coerceAtLeast(2f),
-                        ),
-                    )
+                    for (rect in h.bounds) {
+                        drawRect(
+                            color = color,
+                            topLeft = Offset(rect.left * sx, rect.top * sy),
+                            size = Size(
+                                width = (rect.width * sx).coerceAtLeast(2f),
+                                height = (rect.height * sy).coerceAtLeast(2f),
+                            ),
+                        )
+                    }
                 }
             }
         }

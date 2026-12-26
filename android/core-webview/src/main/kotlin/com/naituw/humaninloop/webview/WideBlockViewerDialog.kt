@@ -49,12 +49,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +75,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.naituw.humaninloop.design.R as DesignR
+import com.naituw.humaninloop.markdown.MarkdownHtml
 import java.io.ByteArrayInputStream
 
 /**
@@ -151,24 +152,23 @@ fun WideBlockViewerContent(
 
     // Unlock landscape orientation on phones while viewer is open and restore on close.
     DisposableEffect(activity, isCompactPhone) {
-        val previous = activity?.requestedOrientation
-        if (activity != null && isCompactPhone) {
+        if (activity != null && isCompactPhone && activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
-            if (activity != null && previous != null) {
-                activity.requestedOrientation = previous
+            if (activity != null && isCompactPhone && !activity.isChangingConfigurations) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
     }
 
-    var wrapCode by remember(item.id) {
+    var wrapCode by rememberSaveable(item.id) {
         mutableStateOf((item.content as? WideBlockContent.Code)?.initialWrap ?: false)
     }
-    var cardMode by remember(item.id) {
+    var cardMode by rememberSaveable(item.id) {
         mutableStateOf((item.content as? WideBlockContent.Table)?.initialCard ?: false)
     }
-    var showSource by remember(item.id) {
+    var showSource by rememberSaveable(item.id) {
         mutableStateOf(
             when (val c = item.content) {
                 is WideBlockContent.Mermaid -> c.svg == null
@@ -177,7 +177,7 @@ fun WideBlockViewerContent(
             },
         )
     }
-    var fitTrigger by remember(item.id) { mutableIntStateOf(0) }
+    var fitTrigger by rememberSaveable(item.id) { mutableIntStateOf(0) }
 
     val hasModeControls = when (val c = item.content) {
         is WideBlockContent.Code -> true
@@ -282,7 +282,6 @@ fun WideBlockViewerContent(
                 is WideBlockContent.Code -> {
                     ZoomableContentSurface(
                         resetKey = "code-$wrapCode",
-                        fitTrigger = fitTrigger,
                     ) {
                         SelectableCodeText(
                             text = content.text,
@@ -303,7 +302,6 @@ fun WideBlockViewerContent(
                     } else if (content.html != null) {
                         ZoomableContentSurface(
                             resetKey = "table-$cardMode",
-                            fitTrigger = fitTrigger,
                         ) {
                             StaticFragmentWebView(
                                 fragmentHtml = content.html,
@@ -316,7 +314,6 @@ fun WideBlockViewerContent(
                     } else {
                         ZoomableContentSurface(
                             resetKey = "table-md-$cardMode",
-                            fitTrigger = fitTrigger,
                         ) {
                             SelectableCodeText(text = content.markdown, wrap = cardMode)
                         }
@@ -325,22 +322,18 @@ fun WideBlockViewerContent(
 
                 is WideBlockContent.Mermaid -> {
                     if (!showSource && content.svg != null) {
-                        ZoomableContentSurface(
-                            resetKey = "mermaid-svg",
+                        // A single zoom owner can reset both the scale and scroll position.
+                        StaticFragmentWebView(
+                            fragmentHtml = content.svg,
                             fitTrigger = fitTrigger,
-                        ) {
-                            StaticFragmentWebView(
-                                fragmentHtml = content.svg,
-                                isCardMode = false,
-                                isSvg = true,
-                                darkTheme = darkTheme,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
+                            isCardMode = false,
+                            isSvg = true,
+                            darkTheme = darkTheme,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     } else {
                         ZoomableContentSurface(
                             resetKey = "mermaid-src",
-                            fitTrigger = fitTrigger,
                         ) {
                             SelectableCodeText(text = content.source, wrap = false)
                         }
@@ -368,7 +361,6 @@ fun WideBlockViewerContent(
                     } else {
                         ZoomableContentSurface(
                             resetKey = "html-src",
-                            fitTrigger = fitTrigger,
                         ) {
                             SelectableCodeText(text = content.source, wrap = false)
                         }
@@ -457,18 +449,10 @@ private fun WideBlockModeControls(
 @Composable
 private fun ZoomableContentSurface(
     resetKey: String,
-    fitTrigger: Int,
     content: @Composable () -> Unit,
 ) {
     var scale by remember(resetKey) { mutableFloatStateOf(1f) }
     var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
-
-    LaunchedEffect(fitTrigger) {
-        if (fitTrigger > 0) {
-            scale = 1f
-            offset = Offset.Zero
-        }
-    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -554,6 +538,7 @@ private fun StaticFragmentWebView(
     isSvg: Boolean,
     darkTheme: Boolean,
     modifier: Modifier = Modifier,
+    fitTrigger: Int = 0,
 ) {
     val context = LocalContext.current
     val fontScale = LocalDensity.current.fontScale
@@ -575,6 +560,7 @@ private fun StaticFragmentWebView(
     }
 
     var lastLoaded by remember { mutableStateOf<String?>(null) }
+    var lastFit by remember { mutableIntStateOf(fitTrigger) }
 
     AndroidView(
         modifier = modifier,
@@ -590,10 +576,10 @@ private fun StaticFragmentWebView(
                     javaScriptEnabled = false,
                     transparentBackground = true,
                 )
+                settings.setSupportZoom(!isCardMode)
                 settings.builtInZoomControls = !isCardMode
                 settings.displayZoomControls = false
                 settings.useWideViewPort = !isCardMode
-                settings.loadWithOverviewMode = isSvg
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView,
@@ -613,6 +599,12 @@ private fun StaticFragmentWebView(
             }
         },
         update = { view ->
+            if (isSvg && lastFit != fitTrigger) {
+                lastFit = fitTrigger
+                view.scrollTo(0, 0)
+                // WebView clamps the largest supported zoom-out to the SVG viewport minimum.
+                view.zoomBy(0.01f)
+            }
             if (lastLoaded != documentHtml) {
                 lastLoaded = documentHtml
                 view.loadDataWithBaseURL(
@@ -632,6 +624,30 @@ private fun StaticFragmentWebView(
     )
 }
 
+// render.js sends table.outerHTML before it installs card labels. Keep this document script-free.
+internal fun labelTableCards(html: String): String {
+    val header = Regex("""(?is)<thead\b[^>]*>.*?<tr\b[^>]*>(.*?)</tr>""").find(html)
+        ?.groupValues?.get(1) ?: return html
+    val labels = Regex("""(?is)<t[hd]\b[^>]*>(.*?)</t[hd]>""").findAll(header).map {
+        val label = MarkdownHtml.columnLabel(it.groupValues[1])
+        SourceTextHtmlBuilder.escapeHtml(label).replace("\"", "&quot;")
+    }.toList()
+    var column = 0
+    var inBody = false
+    return Regex("""(?i)</?tbody\b|<tr\b|<t[dh]\b""").replace(html) { tag ->
+        when (tag.value.lowercase()) {
+            "<tbody" -> inBody = true
+            "</tbody" -> inBody = false
+            "<tr" -> column = 0
+            else -> if (inBody) {
+                val label = labels.getOrNull(column++).orEmpty()
+                return@replace """${tag.value} data-label="$label" data-col-label="$label""""
+            }
+        }
+        tag.value
+    }
+}
+
 internal fun buildStaticFragmentDocument(
     fragmentHtml: String,
     baseStylesheet: String,
@@ -649,8 +665,10 @@ internal fun buildStaticFragmentDocument(
     val surface = if (darkTheme) "#1c1c1e" else "#ffffff"
     val scheme = if (darkTheme) "dark" else "light"
     val mainClass = if (isCardMode) " class=\"table-block is-card\"" else ""
+    val viewport = "width=device-width, initial-scale=1" + if (isSvg) ", minimum-scale=1" else ""
+    val fragment = if (isCardMode) labelTableCards(fragmentHtml) else fragmentHtml
     val extraCss = if (isSvg) {
-        "body{padding:12px;display:flex;justify-content:center;align-items:flex-start;} main svg{display:block;max-width:none;height:auto;}"
+        "body{margin:0;padding:12px;box-sizing:border-box;} main svg{display:block;width:100%!important;max-width:100%!important;height:auto!important;}"
     } else if (isCardMode) {
         "body{padding:12px 12px 28px;box-sizing:border-box;} main{display:flow-root;width:100%;} a{pointer-events:none;}"
     } else {
@@ -662,7 +680,7 @@ internal fun buildStaticFragmentDocument(
         <head>
         <meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="viewport" content="$viewport">
         <meta name="color-scheme" content="$scheme">
         <style>
         $baseStylesheet
@@ -686,7 +704,7 @@ internal fun buildStaticFragmentDocument(
         </style>
         </head>
         <body>
-        <main$mainClass>$fragmentHtml</main>
+        <main$mainClass>$fragment</main>
         </body>
         </html>
     """.trimIndent()

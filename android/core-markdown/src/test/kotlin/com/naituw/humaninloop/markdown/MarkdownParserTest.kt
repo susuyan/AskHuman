@@ -6,6 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownParserTest {
+    @Test(timeout = 3_000)
+    fun onlyAsciiIndentationStartsAQuoteAndParsingAlwaysAdvances() {
+        val paragraph = MarkdownBlock.Paragraph(InlineText.plain("> A"))
+        val after = MarkdownBlock.Paragraph(InlineText.plain("B"))
+        assertEquals(listOf(paragraph, after), MarkdownParser.parse("\t> A\n\nB"))
+        assertEquals(listOf(paragraph, after), MarkdownParser.parse("\u3000> A\n\nB"))
+        val quote = MarkdownBlock.Quote(listOf(MarkdownBlock.Paragraph(InlineText.plain("A"))))
+        assertEquals(listOf(quote, after), MarkdownParser.parse("   > A\n\nB"))
+        assertEquals(listOf("one\n> two"), MarkdownParser.parse("one\n\t> two").map { it.plainText })
+    }
+
     @Test
     fun htmlBreaksBelongToCellAndSurviveCopyRoundTrip() {
         val source = "| A<br>B | C |\n|---|---|\n| one<br/><BR />two | `<br>` |"
