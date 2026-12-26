@@ -60,6 +60,7 @@ import com.naituw.humaninloop.design.AttentionBell
 import com.naituw.humaninloop.design.BouncingAttentionDot
 import com.naituw.humaninloop.design.FlowChipRow
 import com.naituw.humaninloop.design.MarkLabelPill
+import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.design.SidebarRowSurface
@@ -68,7 +69,6 @@ import com.naituw.humaninloop.engine.InboxItem
 import com.naituw.humaninloop.engine.RequestPageRow
 import com.naituw.humaninloop.engine.RequestState
 import kotlinx.coroutines.launch
-import com.naituw.humaninloop.design.R as DesignR
 
 /**
  * Single projected Inbox row supporting Session Page Folding (`RequestPageRow`):
@@ -465,6 +465,11 @@ private fun InboxRowStatusAndChips(
     val colors = AskHumanTheme.colors
     val flags = buildRowFlags(displayed = displayed, hasDraft = row.hasDraft, escalated = escalated)
 
+    val failure = row.members.firstNotNullOfOrNull { it.rejection?.reason ?: (it.state as? RequestState.Failed)?.reason }
+    if (failure != null) {
+        AHChip(text = failure, icon = Icons.Rounded.Error, tint = colors.danger)
+        return
+    }
     if (row.isGroup) {
         val showChips = row.question == null || flags.isNotEmpty() || row.isSending || row.hasFailure
         if (!showChips) return
@@ -493,20 +498,13 @@ private fun InboxRowStatusAndChips(
             if (row.isSending) {
                 SendingInlineIndicator()
             }
-            if (row.hasFailure) {
-                AHChip(
-                    text = stringResource(DesignR.string.not_sent_tap_to_retry),
-                    icon = Icons.Rounded.Error,
-                    tint = colors.danger,
-                )
-            }
         }
     } else {
         val effectiveState = if (displayed.noteReplyRejection == null) displayed.state else RequestState.Pending
         when (effectiveState) {
             is RequestState.Sending -> SendingInlineIndicator()
             is RequestState.Failed -> AHChip(
-                text = stringResource(DesignR.string.not_sent_tap_to_retry),
+                text = effectiveState.reason,
                 icon = Icons.Rounded.Error,
                 tint = colors.danger,
             )

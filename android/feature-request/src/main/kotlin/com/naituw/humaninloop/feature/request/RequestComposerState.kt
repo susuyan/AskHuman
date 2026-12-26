@@ -3,8 +3,9 @@ package com.naituw.humaninloop.feature.request
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
 import com.naituw.humaninloop.engine.EndedRequestBanner
-import com.naituw.humaninloop.engine.InboxItem
 import com.naituw.humaninloop.engine.RequestPageRow
+import com.naituw.humaninloop.engine.TodosStore
+import com.naituw.humaninloop.engine.TodosUiState
 import com.naituw.humaninloop.protocol.AnnotationItem
 import com.naituw.humaninloop.protocol.AnswerItem
 import com.naituw.humaninloop.protocol.AnswerSubmit
@@ -21,9 +22,11 @@ import com.naituw.humaninloop.protocol.HtmlRect as ProtocolHtmlRect
 import com.naituw.humaninloop.protocol.HtmlViewport as ProtocolHtmlViewport
 import com.naituw.humaninloop.protocol.ImageMark as ProtocolImageMark
 import com.naituw.humaninloop.protocol.ImageMarkGeometry as ProtocolImageGeometry
+import com.naituw.humaninloop.protocol.InlineRef
+import com.naituw.humaninloop.protocol.NoteReplyMode
 import com.naituw.humaninloop.protocol.PreviewLimits
 import com.naituw.humaninloop.protocol.QuestionView
-import com.naituw.humaninloop.protocol.TextAttachmentEntry
+import com.naituw.humaninloop.protocol.TodoItem
 import com.naituw.humaninloop.protocol.TodoOperation
 import com.naituw.humaninloop.protocol.TodoProjectId
 import com.naituw.humaninloop.protocol.Wire
@@ -53,6 +56,8 @@ data class StagedReplyAttachment(
     val localFile: File? = null,
     val bytes: ByteArray? = null,
     val marks: List<ProtocolImageMark> = emptyList(),
+    val preparing: Boolean = false,
+    val error: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -63,6 +68,7 @@ data class StagedReplyAttachment(
             size == other.size &&
             isImage == other.isImage &&
             localFile == other.localFile &&
+            preparing == other.preparing && error == other.error &&
             marks == other.marks &&
             (bytes == null && other.bytes == null || bytes != null && other.bytes != null && bytes.contentEquals(other.bytes))
     }
@@ -76,9 +82,14 @@ data class StagedReplyAttachment(
         result = 31 * result + (localFile?.hashCode() ?: 0)
         result = 31 * result + (bytes?.contentHashCode() ?: 0)
         result = 31 * result + marks.hashCode()
+        result = 31 * result + preparing.hashCode()
+        result = 31 * result + (error?.hashCode() ?: 0)
         return result
     }
 }
+
+internal fun StagedReplyAttachment.readForSharing(): ByteArray =
+    bytes ?: checkNotNull(localFile).readBytes()
 
 /** Per-question draft state held by the composer. */
 data class QuestionComposerItem(
@@ -225,10 +236,10 @@ object RequestComposerLogic {
         attachmentAnnotations: Map<String, AttachmentAnnotationGroup>,
         macOnline: Boolean,
     ): Boolean {
-        if (!macOnline) return false
+        if (!macOnline || !items.attachmentsReady()) return false
         if (ask.isNote) return true
         if (ask.selectOnly) {
-            return firstUnansweredSelectOnly(ask, items) == null
+            return (ask.listsTodoQueue && selectedTodoIds.isNotEmpty()) || firstUnansweredSelectOnly(ask, items) == null
         }
         if (ask.questions.isEmpty()) {
             return selectedTodoIds.isNotEmpty() ||
@@ -441,7 +452,7 @@ object RequestComposerLogic {
             val images = mutableListOf<String>()
             val files = mutableListOf<String>()
             for (att in item.attachments) {
-                val uploaded = uploadedIdsByAttachmentId[att.id] ?: continue
+                val uploaded = checkNotNull(uploadedIdsByAttachmentId[att.id]) { "Missing upload for ${att.name}" }
                 if (uploaded.second) images.add(uploaded.first) else files.add(uploaded.first)
             }
             AnswerItem(
@@ -495,27 +506,19 @@ object RequestComposerLogic {
     ) {
         val filesDir = draftStore.draftFiles(requestKey)
         val draftAnswers = items.map { q ->
-            val persistedAtts = q.attachments.mapNotNull { att ->
+            // Keep missing files visible after recreation. A reply must not silently lose a slot.
+            val persistedAtts = q.attachments.map { att ->
                 val localName = "${att.id}_${att.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
                 val targetFile = File(filesDir, localName)
-                val savedOk = when {
-                    att.localFile != null && att.localFile.exists() -> {
-                        if (att.localFile.absolutePath != targetFile.absolutePath) {
-                            runCatching {
-                                filesDir.mkdirs()
-                                att.localFile.copyTo(targetFile, overwrite = true)
-                                true
-                            }.getOrDefault(false)
-                        } else true
+                if (!att.preparing && att.error == null && (!targetFile.isFile || targetFile.length() != att.size)) {
+                    filesDir.mkdirs()
+                    when {
+                        att.localFile != null -> att.localFile.copyTo(targetFile, overwrite = true)
+                        att.bytes != null -> targetFile.writeBytes(att.bytes)
+                        else -> error("Missing attachment file: ${att.name}")
                     }
-                    att.bytes != null -> runCatching {
-                        filesDir.mkdirs()
-                        targetFile.writeBytes(att.bytes)
-                        true
-                    }.getOrDefault(false)
-                    else -> targetFile.exists()
                 }
-                if (!savedOk) null else DraftAttachment(
+                DraftAttachment(
                     id = att.id,
                     name = att.name,
                     mime = att.mime,
@@ -534,9 +537,9 @@ object RequestComposerLogic {
             answers = draftAnswers,
             todoIds = selectedTodoIds.toList(),
             annotations = annotations.map { it.toDraftAnnotation() },
-            attachmentAnnotations = attachmentAnnotations.values.filter { it.itemCount > 0 },
+            attachmentAnnotations = buildAttachmentAnnotationGroups(attachmentAnnotations, items, emptyMap()),
         )
-        draftStore.saveDraftInBackground(draft, requestKey)
+        draftStore.saveDraftInBackground(draft.withStableUploadIds(), requestKey)
     }
 
     fun restoreDraftFromStore(
@@ -544,7 +547,9 @@ object RequestComposerLogic {
         requestKey: String,
         questionCount: Int,
     ): RestoredDraftState? {
-        val draft = draftStore.draft(requestKey) ?: return null
+        val stored = draftStore.draft(requestKey) ?: return null
+        val draft = stored.withStableUploadIds()
+        if (draft !== stored) draftStore.saveDraftInBackground(draft, requestKey)
         if (draft.isEmpty) return null
         val filesDir = draftStore.draftFiles(requestKey)
         val replyMarksByImageId = HashMap<String, List<ProtocolImageMark>>()
@@ -554,14 +559,15 @@ object RequestComposerLogic {
             if (group is AttachmentAnnotationGroup.Image && target is AttachmentAnnotationTarget.ReplyImage && target.imageId != null) {
                 replyMarksByImageId[target.imageId!!] = group.marks
             } else {
-                incomingGroups[target.stableKey] = group
+                incomingGroups[group.annotationKey] = group
             }
         }
         val items = (0 until questionCount.coerceAtLeast(draft.answers.size)).map { idx ->
             val ans = draft.answers.getOrNull(idx) ?: DraftAnswer()
-            val atts = ans.attachments.mapNotNull { att ->
+            val atts = ans.attachments.map { att ->
                 val file = File(filesDir, att.localName)
-                if (!file.isFile) null else StagedReplyAttachment(
+                StagedReplyAttachment(
+                    error = if (file.isFile && file.length() == att.size) null else "",
                     id = att.id,
                     name = att.name,
                     mime = att.mime,
@@ -694,3 +700,76 @@ internal const val MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET: Int = Wire.MAX_ATTACHM
 internal const val MAX_TOTAL_ANNOTATIONS: Int = Wire.MAX_TOTAL_ANNOTATIONS
 internal const val MAX_REPLY_ATTACHMENTS: Int = Wire.MAX_REPLY_ATTACHMENTS
 internal const val MAX_NOTE_CHARS: Int = Wire.MAX_NOTE_CHARS
+
+internal fun List<QuestionComposerItem>.remainingAttachmentSlots(): Int =
+    (MAX_REPLY_ATTACHMENTS - sumOf { it.attachments.size }).coerceAtLeast(0)
+
+internal fun List<QuestionComposerItem>.attachmentsReady(): Boolean =
+    sumOf { it.attachments.size } <= MAX_REPLY_ATTACHMENTS &&
+        all { item -> item.attachments.all { !it.preparing && it.error == null } }
+
+internal fun List<QuestionComposerItem>.afterTodoSelection(single: Boolean): List<QuestionComposerItem> =
+    if (single) map { it.copy(selected = emptySet()) } else this
+
+internal fun Set<String>.afterOptionSelection(single: Boolean): Set<String> = if (single) emptySet() else this
+
+internal fun TodosUiState.inlineTodos(macId: String, projectId: String): List<TodoItem> =
+    listsByKey[TodosStore.key(macId, projectId)]?.takeIf { it.found }?.pending.orEmpty()
+
+// The daemon deliberately clears the legacy annotatable flag on asynchronous notes.
+internal fun AskView.canAnnotate(caps: Caps?, mode: NoteReplyMode): Boolean =
+    if (isNote) mode != NoteReplyMode.OFF && caps?.notes == true && caps.annotations else annotatable
+
+private val documentScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+internal fun documentLinkKey(href: String, projectFileLinks: Boolean): String? {
+    val path = href.trim()
+    if (path.isEmpty() || path.first() in "~\\?#" || documentScheme.containsMatchIn(path)) return null
+    if (path.startsWith("/") && (!projectFileLinks || path.startsWith("//"))) return null
+    return InlineRef.normalize(path)?.refKey
+}
+
+internal fun AskView.availableReplies(items: List<QuestionComposerItem>, local: List<String>): List<String> {
+    if (selectOnly || isNote || questions.indices.none { items.getOrNull(it)?.isAnswered == false }) return emptyList()
+    return (quickReplies + local).map { it.trim() }.filter { it.isNotEmpty() && it.length <= Wire.MAX_ANSWER_TEXT_CHARS }.distinct()
+}
+
+internal val AttachmentAnnotationGroup.annotationKey: String
+    get() = when (this) {
+        is AttachmentAnnotationGroup.Html -> "html:${target.stableKey}"
+        is AttachmentAnnotationGroup.Text -> "text:${target.stableKey}"
+        is AttachmentAnnotationGroup.Image -> "image:${target.stableKey}"
+    }
+
+internal fun Map<String, AttachmentAnnotationGroup>.countForAsset(id: String): Int =
+    values.sumOf { if (it.target.stableKey == "att:asset:$id") it.itemCount else 0 }
+
+private fun Draft.withStableUploadIds(): Draft {
+    val ids = answers.flatMap { it.attachments }.filterNot { Bytes.isValidId(it.id) }.associate { it.id to Bytes.newId() }
+    if (ids.isEmpty()) return this
+    return copy(
+        answers = answers.map { answer ->
+            answer.copy(attachments = answer.attachments.map { it.copy(id = ids[it.id] ?: it.id) })
+        },
+        attachmentAnnotations = attachmentAnnotations.map { group ->
+            val target = group.target as? AttachmentAnnotationTarget.ReplyImage
+            if (group is AttachmentAnnotationGroup.Image && target != null && target.imageId in ids) {
+                group.copy(target = target.copy(imageId = ids[target.imageId]))
+            } else group
+        },
+    )
+}
+
+internal fun AttachmentAnnotationGroup.withNote(index: Int, note: String?): AttachmentAnnotationGroup = when (this) {
+    is AttachmentAnnotationGroup.Text -> copy(entries = entries.mapIndexedNotNull { i, entry ->
+        if (i != index) entry else note?.let { entry.copy(note = it) }
+    })
+    is AttachmentAnnotationGroup.Image -> copy(marks = marks.mapIndexedNotNull { i, mark ->
+        if (i != index) mark else note?.let { mark.copy(note = it) }
+    }.mapIndexed { i, mark -> mark.copy(number = i + 1) })
+    is AttachmentAnnotationGroup.Html -> copy(entries = entries.mapIndexedNotNull { i, entry ->
+        if (i != index) entry else note?.let { entry.copy(note = it) }
+    }.mapIndexed { i, entry -> entry.copy(number = i + 1) })
+}
+
+internal fun WebImageMark.toWireMark() = ProtocolImageMark(number, geometry.toProtocolGeometry(), note)

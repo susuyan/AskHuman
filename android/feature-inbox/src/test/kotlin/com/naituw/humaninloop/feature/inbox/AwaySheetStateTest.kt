@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.feature.inbox
 
 import com.naituw.humaninloop.engine.AwayOverview
+import com.naituw.humaninloop.engine.EndAwayResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -67,6 +68,24 @@ class AwaySheetStateTest {
     }
 
     @Test
+    fun soleMacReconnectsAndEndAllFailuresKeepMacNames() {
+        val offline = sampleOverview.macs[2]
+        val seeded = AwaySheetState().seedIfNeeded(AwayOverview(listOf(offline)))
+        val connected = seeded.seedIfNeeded(AwayOverview(listOf(offline.copy(online = true))))
+        assertEquals(setOf(offline.id), connected.selectedMacIds)
+        val results = mapOf(
+            "m-online-1" to EndAwayResult.PUBLISHED,
+            "m-offline" to EndAwayResult.OFFLINE,
+            "m-online-2" to EndAwayResult.FAILED,
+            "m-legacy" to EndAwayResult.UNSUPPORTED,
+        )
+        assertEquals(
+            listOf("Mini" to EndAwayResult.OFFLINE, "Laptop" to EndAwayResult.FAILED, "OldMac" to EndAwayResult.UNSUPPORTED),
+            endAwayFailures(sampleOverview, results),
+        )
+    }
+
+    @Test
     fun toggleMacIgnoresOfflineAndUnsupportedEntries() {
         val state = AwaySheetState().seedIfNeeded(sampleOverview)
         assertEquals(state.selectedMacIds, state.toggleMac("m-offline", sampleOverview).selectedMacIds)
@@ -93,6 +112,8 @@ class AwaySheetStateTest {
         val state = AwaySheetState().updateNote(longText)
         assertEquals(AWAY_NOTE_MAX_CHARS, state.note.length)
 
+        assertTrue(state.composeWireNote("Back in 1h.")!!.endsWith(" Back in 1h."))
+        assertEquals(488, awayNoteLimit("Back in 1h."))
         val preset = state.applyPreset("In a meeting; proceed safely")
         assertEquals("In a meeting; proceed safely", preset.note)
 

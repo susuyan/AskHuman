@@ -7,10 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -66,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHGlassIconButton
 import com.naituw.humaninloop.design.AHInsetDivider
@@ -78,28 +78,33 @@ import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.LocalIsSidebarOverlay
 import com.naituw.humaninloop.design.NoticeBanner
+import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.SkeletonRows
 import com.naituw.humaninloop.design.computeContentBottomClearanceDp
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AppStore
 import com.naituw.humaninloop.engine.AppUiSnapshot
-import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.InboxFilter
 import com.naituw.humaninloop.engine.InboxGroup
 import com.naituw.humaninloop.engine.InboxItem
 import com.naituw.humaninloop.engine.InboxTypeFilter
 import com.naituw.humaninloop.engine.ListReadiness
+import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RequestPageRow
+import com.naituw.humaninloop.engine.RequestState
+import com.naituw.humaninloop.engine.SubmissionKey
+import com.naituw.humaninloop.engine.SubmissionVerdict
 import com.naituw.humaninloop.engine.SyncStatus
 import com.naituw.humaninloop.protocol.AnswerItem
 import com.naituw.humaninloop.protocol.AnswerSubmit
 import com.naituw.humaninloop.store.ClosedTrafficReminder
 import com.naituw.humaninloop.store.TrafficReminderStep
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import com.naituw.humaninloop.design.R as DesignR
 
 /**
  * Primary Inbox screen owning:
@@ -142,6 +147,11 @@ fun InboxScreen(
     var showPairingSheet by remember { mutableStateOf(false) }
     var showAwaySheet by remember { mutableStateOf(false) }
     var localClosedTraffic by remember { mutableStateOf(closedTrafficReminder) }
+    val context = LocalContext.current
+    var batch by remember { mutableStateOf<RequestPageRow?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    var removalError by remember { mutableStateOf<String?>(null) }
     var leftoverDismissedLocally by remember { mutableStateOf(false) }
     val openPairing: () -> Unit = {
         if (onRequestPairMac != null) {
@@ -209,7 +219,15 @@ fun InboxScreen(
                     navBarBottomPadding = innerPadding.calculateBottomPadding(),
                     trafficReminderStep = trafficReminderStep,
                     closedTrafficReminder = effectiveClosedTraffic,
-                    onRefresh = { store.backend.refresh() },
+                    onRefresh = {
+                        try {
+                            store.backend.refresh()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            actionError = error.localizedMessage ?: context.getString(DesignR.string.failed)
+                        }
+                    },
                     onSelectRequest = onSelectRequest,
                     onClearFilter = { store.setFilter(InboxFilter()) },
                     onOpenMacs = onOpenMacs,
@@ -223,24 +241,14 @@ fun InboxScreen(
                             for (member in row.members) {
                                 runCatching {
                                     store.backend.removeRequestForNow(member.macId, member.requestId)
+                                }.onFailure {
+                                    if (it is CancellationException) throw it
+                                    actionError = it.message ?: context.getString(DesignR.string.failed)
                                 }
                             }
                         }
                     },
-                    onMarkAllReceived = { row ->
-                        scope.launch {
-                            for (member in row.members) {
-                                runCatching {
-                                    store.backend.submitAnswer(
-                                        macId = member.macId,
-                                        requestId = member.requestId,
-                                        action = AnswerSubmit.ACTION_SEND,
-                                        answers = listOf(AnswerItem(q = 0, sel = listOf(0))),
-                                    )
-                                }
-                            }
-                        }
-                    },
+                    onMarkAllReceived = { batch = it },
                     onEditSessionMark = onEditSessionMark,
                     onClearSessionMark = onClearSessionMark,
                 )
@@ -274,18 +282,61 @@ fun InboxScreen(
         )
     }
 
+    batch?.let { row ->
+        AlertDialog(
+            onDismissRequest = { batch = null },
+            title = { Text(stringResource(R.string.inbox_batch_confirm, row.count)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    batch = null
+                    scope.launch {
+                        try {
+                            receiveBatch(store, row, context.getString(R.string.inbox_batch_changed))
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            actionError = error.message ?: context.getString(DesignR.string.failed)
+                        }
+                    }
+                }) { Text(stringResource(DesignR.string.all_received)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { batch = null }) { Text(stringResource(DesignR.string.cancel)) }
+            },
+        )
+    }
+    actionError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { actionError = null },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { actionError = null }) { Text(stringResource(DesignR.string.ok)) } },
+        )
+    }
+
     if (reinstallLeftoverCount > 0 && !leftoverDismissedLocally) {
         LeftoverPairingsDialog(
             pairingCount = reinstallLeftoverCount,
+            removing = removing,
+            error = removalError,
             onKeep = {
                 leftoverDismissedLocally = true
                 onKeepLeftoverPairings?.invoke()
             },
             onRemove = {
-                leftoverDismissedLocally = true
+                removing = true
+                removalError = null
                 scope.launch {
-                    runCatching { store.backend.forgetAll() }
-                    onRemoveLeftoverPairings?.invoke()
+                    try {
+                        store.backend.forgetAll()
+                        leftoverDismissedLocally = true
+                        onRemoveLeftoverPairings?.invoke()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        removalError = error.message ?: context.getString(DesignR.string.failed)
+                    } finally {
+                        removing = false
+                    }
                 }
             },
         )
@@ -364,8 +415,11 @@ private fun InboxListContent(
             if (isRefreshing) return@PullToRefreshBox
             isRefreshing = true
             scope.launch {
-                runCatching { onRefresh() }
-                isRefreshing = false
+                try {
+                    onRefresh()
+                } finally {
+                    isRefreshing = false
+                }
             }
         },
         modifier = Modifier.fillMaxSize(),
@@ -432,7 +486,7 @@ private fun InboxListContent(
                         SwipeableInboxRow(
                             row = row,
                             mark = resolveSessionMark(engine, row.displayed),
-                            swipeAction = resolveSwipeAction(row, engine),
+                            swipeAction = snapshot.swipeActionFor(row),
                             onClick = { onSelectRequest(row.id) },
                             onRemoveForNow = onRemoveForNow,
                             onMarkAllReceived = onMarkAllReceived,
@@ -447,7 +501,7 @@ private fun InboxListContent(
                     item(key = "group-card-${group.id}") {
                         InboxGroupCard(
                             group = group,
-                            engine = engine,
+                            snapshot = snapshot,
                             onSelectRequest = onSelectRequest,
                             onRemoveForNow = onRemoveForNow,
                             onMarkAllReceived = onMarkAllReceived,
@@ -464,7 +518,7 @@ private fun InboxListContent(
                         readiness = readiness,
                         loadingTooLong = loadingTooLong,
                         filterActive = filterActive,
-                        totalUnfilteredRows = totalUnfilteredRowCount(engine),
+                        totalUnfilteredRows = snapshot.totalPendingPageCount,
                         onClearFilter = onClearFilter,
                         modifier = Modifier.fillParentMaxHeight(0.75f),
                     )
@@ -477,13 +531,14 @@ private fun InboxListContent(
 @Composable
 private fun InboxGroupCard(
     group: InboxGroup,
-    engine: EngineState,
+    snapshot: AppUiSnapshot,
     onSelectRequest: (String) -> Unit,
     onRemoveForNow: (RequestPageRow) -> Unit,
     onMarkAllReceived: (RequestPageRow) -> Unit,
     onEditSessionMark: ((InboxItem) -> Unit)?,
     onClearSessionMark: ((InboxItem) -> Unit)?,
 ) {
+    val engine = snapshot.engine
     AHCard(
         modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin),
         padding = 0.dp,
@@ -495,7 +550,7 @@ private fun InboxGroupCard(
             SwipeableInboxRow(
                 row = row,
                 mark = resolveSessionMark(engine, row.displayed),
-                swipeAction = resolveSwipeAction(row, engine),
+                swipeAction = snapshot.swipeActionFor(row),
                 onClick = { onSelectRequest(row.id) },
                 onRemoveForNow = onRemoveForNow,
                 onMarkAllReceived = onMarkAllReceived,
@@ -859,11 +914,7 @@ fun InboxDetailPlaceholder(
     val isOverlay = LocalIsSidebarOverlay.current
     val rows = snapshot.orderedRows
     val matchingCount = rows.size
-    val totalPending = if (snapshot.filter.isActive()) {
-        totalUnfilteredRowCount(snapshot.engine)
-    } else {
-        matchingCount
-    }
+    val totalPending = snapshot.totalPendingPageCount
     val readiness = snapshot.engine.listReadiness
 
     Box(
@@ -973,10 +1024,13 @@ fun LeftoverPairingsDialog(
     pairingCount: Int,
     onKeep: () -> Unit,
     onRemove: () -> Unit,
+    removing: Boolean = false,
+    error: String? = null,
 ) {
     val colors = AskHumanTheme.colors
     AlertDialog(
-        onDismissRequest = onKeep,
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = {
             Text(
                 text = stringResource(DesignR.string.pairings_from_a_previous_install),
@@ -986,7 +1040,7 @@ fun LeftoverPairingsDialog(
         },
         text = {
             Text(
-                text = pluralStringResource(
+                text = error ?: pluralStringResource(
                     DesignR.plurals.this_phone_still_holds_arg_pairing_s_from_before_a4be6c,
                     pairingCount,
                     pairingCount,
@@ -997,6 +1051,7 @@ fun LeftoverPairingsDialog(
         },
         confirmButton = {
             TextButton(
+                enabled = !removing,
                 onClick = onKeep,
                 modifier = Modifier.semantics { testTag = "leftover-keep" },
             ) {
@@ -1009,12 +1064,13 @@ fun LeftoverPairingsDialog(
         },
         dismissButton = {
             TextButton(
+                enabled = !removing,
                 onClick = onRemove,
                 colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
                 modifier = Modifier.semantics { testTag = "leftover-remove" },
             ) {
                 Text(
-                    text = stringResource(DesignR.string.remove_them),
+                    text = stringResource(if (error == null) DesignR.string.remove_them else DesignR.string.try_again),
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -1042,4 +1098,37 @@ private fun buildFilterSummary(filter: InboxFilter, macs: List<MacState>): Strin
 private fun isRowSelected(row: RequestPageRow, selectedRowId: String?): Boolean {
     if (selectedRowId == null) return false
     return row.id == selectedRowId || row.members.any { it.id == selectedRowId }
+}
+
+private suspend fun receiveBatch(store: AppStore, row: RequestPageRow, changed: String) {
+    check(store.snapshot.value.swipeActionFor(row) == InboxSwipeAction.MARK_ALL_RECEIVED) { changed }
+    val remaining = row.notes.mapTo(linkedSetOf()) { it.id }
+    for (member in row.notes) {
+        val live = store.snapshot.value.unfilteredRows.firstOrNull { it.notes.any { n -> n.id == member.id } }
+        val engine = store.backend.state.value
+        check(live != null && !live.hasDraft && live.question == null &&
+            store.snapshot.value.activeRow?.members?.none { it.id in remaining } != false &&
+            live.members.map { it.id }.toSet() == remaining &&
+            engine.macs.any { it.id == member.macId && it.link == MacLink.ONLINE } &&
+            remaining.all { id ->
+                engine.inbox.any { it.id == id && it.view?.ask?.isNote == true &&
+                    it.state == RequestState.Pending && it.rejection == null }
+            }
+        ) { changed }
+        val hasOption = member.view?.ask?.questions?.firstOrNull()?.options?.isNotEmpty() == true
+        val id = store.backend.submitAnswer(
+            member.macId, member.requestId, AnswerSubmit.ACTION_SEND,
+            if (hasOption) listOf(AnswerItem(q = 0, sel = listOf(0))) else emptyList(),
+        )
+        val key = SubmissionKey(member.macId, member.requestId, id)
+        val settled = store.backend.state.first { it.submissions[key] != SubmissionVerdict.Pending }
+        when (val verdict = settled.submissions[key]) {
+            SubmissionVerdict.Accepted -> Unit
+            is SubmissionVerdict.Rejected -> error(verdict.reason)
+            is SubmissionVerdict.Retryable -> error(verdict.reason)
+            else -> error(changed)
+        }
+        store.snapshot.first { snapshot -> snapshot.engine.inbox.none { it.id == member.id } }
+        remaining.remove(member.id)
+    }
 }

@@ -1,10 +1,13 @@
 package com.naituw.humaninloop.feature.inbox
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,6 +59,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +73,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.naituw.humaninloop.android.ClipboardHelper
 import com.naituw.humaninloop.android.QrCodeDecoder
 import com.naituw.humaninloop.android.QrScannerView
@@ -78,16 +85,18 @@ import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
+import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.engine.PairingFailure
 import com.naituw.humaninloop.engine.PairingStage
 import com.naituw.humaninloop.engine.PairingState
 import com.naituw.humaninloop.engine.RemoteBackend
+import com.naituw.humaninloop.protocol.PairCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.naituw.humaninloop.design.R as DesignR
 
 private enum class PairingInputMode {
     SCAN_QR,
@@ -99,7 +108,7 @@ private enum class PairingInputMode {
  * 1. Live CameraX + ZXing QR scanner (`ahpair1.` auto-detection, pinch-to-zoom, torch, gallery image picker)
  *    plus a manual `"Paste pairing code"` input mode.
  * 2. 6-digit `44sp` monospaced bold SAS verification screen with Mac/host summary, expiry countdown,
- *    Confirm match, and Cancel actions.
+ *    Mac-side approval, and a Cancel action.
  * 3. Exhaustive handling of all 8 [PairingFailure] states with localized recovery copy and Retry.
  * 4. Post-pair Android 13+ (`POST_NOTIFICATIONS`) permission prompt card explaining E2E local alerts.
  */
@@ -112,9 +121,27 @@ fun PairingSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenMacs: (() -> Unit)? = null,
+    onNotificationResult: () -> Unit = {},
+    onOpenInbox: (() -> Unit)? = null,
+    onNotificationPermissionChanged: (() -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val input = remember { PairingInput(context.hasRearCamera()) }
+    var operationError by remember { mutableStateOf<String?>(null) }
+    fun perform(operation: suspend () -> Unit) {
+        operationError = null
+        scope.launch {
+            try {
+                operation()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                operationError = error.message ?: context.getString(R.string.inbox_pairing_unknown_error)
+            }
+        }
+    }
     val active = isPairingActive(pairing?.stage)
     val isDone = pairing?.stage is PairingStage.Done
     val isTerminal = isDone || pairing?.stage is PairingStage.Failed
@@ -126,18 +153,14 @@ fun PairingSheet(
         },
     )
 
-    val handleClose: () -> Unit = {
-        scope.launch {
-            if (pairing != null) {
-                if (isTerminal) {
-                    runCatching { backend.finishPairing() }
-                } else {
-                    runCatching { backend.cancelPairing() }
-                }
-            }
+    fun close(after: (() -> Unit)? = null) {
+        perform {
+            if (isTerminal) backend.finishPairing() else if (pairing != null) backend.cancelPairing()
             onDismiss()
+            after?.invoke()
         }
     }
+    val handleClose: () -> Unit = { close() }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -199,35 +222,29 @@ fun PairingSheet(
                     }
                 }
 
+                operationError?.let { Text(it, color = colors.dangerInk) }
                 if (pairing == null) {
-                    PairingInputContent(
-                        onSubmitCode = { code ->
-                            val normalized = normalizePairingInput(code)
-                            if (normalized.isNotEmpty()) {
-                                scope.launch {
-                                    runCatching { backend.startPairing(normalized) }
-                                }
-                            }
-                        },
-                    )
+                    PairingInputContent(input) { code ->
+                        val normalized = normalizePairingInput(code)
+                        if (PairCode.decode(normalized) == null) {
+                            input.feedback = context.getString(DesignR.string.that_is_not_a_valid_pairing_code_copy_it_again_from_43e37e)
+                        } else {
+                            perform { backend.startPairing(normalized) }
+                        }
+                    }
                 } else {
                     PairingProgressContent(
                         pairing = pairing,
                         brokerHost = brokerHost,
                         onCancel = handleClose,
-                        onRetry = {
-                            scope.launch { runCatching { backend.finishPairing() } }
-                        },
+                        onRetry = { perform { backend.finishPairing() } },
                         onDone = handleClose,
-                        onOpenMacs = onOpenMacs?.let { openMacs ->
-                            {
-                                scope.launch {
-                                    runCatching { backend.finishPairing() }
-                                    onDismiss()
-                                    openMacs()
-                                }
-                            }
+                        onNotificationResult = {
+                            onNotificationResult()
+                            onNotificationPermissionChanged?.invoke()
                         },
+                        onOpenInbox = onOpenInbox?.let { open -> { close(open) } },
+                        onOpenMacs = onOpenMacs?.let { open -> { close(open) } },
                     )
                 }
             }
@@ -235,22 +252,26 @@ fun PairingSheet(
     }
 }
 
+private class PairingInput(val hasCamera: Boolean) {
+    val mode = mutableStateOf(if (hasCamera) PairingInputMode.SCAN_QR else PairingInputMode.PASTE_CODE)
+    val code = mutableStateOf("")
+    var feedback by mutableStateOf<String?>(null)
+}
+
 @Composable
 private fun PairingInputContent(
+    input: PairingInput,
     onSubmitCode: (String) -> Unit,
 ) {
     val colors = AskHumanTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val hasCamera = remember(context) { context.hasRearCamera() }
-
-    var mode by remember(hasCamera) {
-        mutableStateOf(if (hasCamera) PairingInputMode.SCAN_QR else PairingInputMode.PASTE_CODE)
-    }
-    var code by remember { mutableStateOf("") }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    val hasCamera = input.hasCamera
+    var mode by input.mode
+    var code by input.code
     var decodingImage by remember { mutableStateOf(false) }
 
+    val invalidCode = stringResource(DesignR.string.that_is_not_a_valid_pairing_code_copy_it_again_from_43e37e)
     val wrongQrMsg = stringResource(R.string.inbox_pairing_wrong_qr)
     val imageNoQrMsg = stringResource(R.string.inbox_pairing_image_no_qr)
     val imageUnreadableMsg = stringResource(R.string.inbox_pairing_image_unreadable)
@@ -261,7 +282,7 @@ private fun PairingInputContent(
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         decodingImage = true
-        feedbackMessage = null
+        input.feedback = null
         scope.launch {
             val decoded = withContext(Dispatchers.Default) {
                 decodeQrFromUri(context = context, uri = uri)
@@ -273,11 +294,11 @@ private fun PairingInputContent(
                     if (isValidPairingCode(normalized)) {
                         onSubmitCode(normalized)
                     } else {
-                        feedbackMessage = wrongQrMsg
+                        input.feedback = wrongQrMsg
                     }
                 }
-                QrImageDecodeResult.NoQrFound -> feedbackMessage = imageNoQrMsg
-                QrImageDecodeResult.Unreadable -> feedbackMessage = imageUnreadableMsg
+                QrImageDecodeResult.NoQrFound -> input.feedback = imageNoQrMsg
+                QrImageDecodeResult.Unreadable -> input.feedback = imageUnreadableMsg
             }
         }
     }
@@ -308,12 +329,15 @@ private fun PairingInputContent(
             )
         }
 
+        if (!hasCamera) {
+            Text(stringResource(R.string.inbox_pairing_no_camera), style = AskHumanTextStyles.footnote)
+        }
         if (hasCamera) {
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = mode == PairingInputMode.SCAN_QR,
                     onClick = {
-                        feedbackMessage = null
+                        input.feedback = null
                         mode = PairingInputMode.SCAN_QR
                     },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
@@ -331,7 +355,7 @@ private fun PairingInputContent(
                 SegmentedButton(
                     selected = mode == PairingInputMode.PASTE_CODE,
                     onClick = {
-                        feedbackMessage = null
+                        input.feedback = null
                         mode = PairingInputMode.PASTE_CODE
                     },
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
@@ -359,14 +383,18 @@ private fun PairingInputContent(
             ) {
                 QrScannerView(
                     onCodeScanned = { raw ->
-                        feedbackMessage = null
+                        input.feedback = null
                         onSubmitCode(raw)
                     },
                     acceptPredicate = { raw -> QrCodeDecoder.isPairingPayload(raw) },
                     onNonMatchingCode = {
-                        feedbackMessage = wrongQrMsg
+                        input.feedback = wrongQrMsg
                     },
                     onPickImageRequested = launchGalleryPicker,
+                    onCameraUnavailable = {
+                        mode = PairingInputMode.PASTE_CODE
+                        input.feedback = context.getString(R.string.inbox_pairing_no_camera)
+                    },
                     guidanceText = stringResource(R.string.inbox_pairing_camera_guidance),
                     permissionTitle = stringResource(R.string.inbox_pairing_camera_title),
                     permissionBody = stringResource(R.string.inbox_pairing_camera_body),
@@ -402,7 +430,7 @@ private fun PairingInputContent(
                         value = code,
                         onValueChange = {
                             code = it
-                            feedbackMessage = null
+                            input.feedback = null
                         },
                         placeholder = {
                             Text(
@@ -428,10 +456,10 @@ private fun PairingInputContent(
                             onClick = {
                                 val pasted = ClipboardHelper.readPlainText(context)
                                 if (pasted.isNullOrBlank()) {
-                                    feedbackMessage = clipboardEmptyMsg
+                                    input.feedback = clipboardEmptyMsg
                                 } else {
                                     code = normalizePairingInput(pasted)
-                                    feedbackMessage = null
+                                    input.feedback = null
                                 }
                             },
                             modifier = Modifier.semantics { testTag = "pairing-paste" },
@@ -452,7 +480,7 @@ private fun PairingInputContent(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.PhotoLibrary,
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.inbox_pairing_choose_image),
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -461,7 +489,10 @@ private fun PairingInputContent(
 
                         val trimmed = normalizePairingInput(code)
                         Button(
-                            onClick = { onSubmitCode(trimmed) },
+                            onClick = {
+                                if (isValidPairingCode(trimmed)) onSubmitCode(trimmed)
+                                else input.feedback = invalidCode
+                            },
                             enabled = trimmed.isNotEmpty(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.accent,
@@ -476,9 +507,9 @@ private fun PairingInputContent(
             }
         }
 
-        if (feedbackMessage != null) {
+        if (input.feedback != null) {
             Text(
-                text = feedbackMessage!!,
+                text = input.feedback!!,
                 color = colors.dangerInk,
                 style = AskHumanTextStyles.footnote,
                 modifier = Modifier
@@ -503,6 +534,8 @@ private fun PairingProgressContent(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDone: () -> Unit,
+    onNotificationResult: () -> Unit,
+    onOpenInbox: (() -> Unit)?,
     onOpenMacs: (() -> Unit)?,
 ) {
     Column(
@@ -526,6 +559,8 @@ private fun PairingProgressContent(
             is PairingStage.Done -> PairingDoneStage(
                 macName = pairing.macName,
                 onDone = onDone,
+                onNotificationResult = onNotificationResult,
+                onOpenInbox = onOpenInbox,
             )
             is PairingStage.Failed -> PairingFailedStage(
                 failure = stage.failure,
@@ -543,11 +578,11 @@ private fun PairingActiveStage(
     onCancel: () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
-    var sasConfirmedLocally by remember(pairing.sas) { mutableStateOf(false) }
+    val sas = pairing.sas?.takeIf { showsPairingSas(pairing.stage) }
     var nowMs by remember(pairing.expiresAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(pairing.expiresAtMs) {
-        if (pairing.expiresAtMs <= 0L) return@LaunchedEffect
+    LaunchedEffect(pairing.expiresAtMs, sas) {
+        if (sas == null || pairing.expiresAtMs <= 0L) return@LaunchedEffect
         while (true) {
             nowMs = System.currentTimeMillis()
             if (nowMs >= pairing.expiresAtMs) break
@@ -564,7 +599,6 @@ private fun PairingActiveStage(
             .size(56.dp),
     )
 
-    val sas = pairing.sas
     if (!sas.isNullOrBlank()) {
         AHCard {
             Column(
@@ -624,59 +658,20 @@ private fun PairingActiveStage(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                if (sasConfirmedLocally) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.semantics { testTag = "pairing-sas-confirmed" },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = colors.success,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.inbox_pairing_match_confirmed),
-                            color = colors.successInk,
-                            style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.semantics { testTag = "pairing-sas-cancel" },
                 ) {
-                    OutlinedButton(
-                        onClick = onCancel,
-                        modifier = Modifier
-                            .weight(1f)
-                            .semantics { testTag = "pairing-sas-cancel" },
-                    ) {
-                        Text(stringResource(DesignR.string.cancel))
-                    }
-                    Button(
-                        onClick = { sasConfirmedLocally = true },
-                        enabled = !sasConfirmedLocally,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .semantics { testTag = "pairing-sas-confirm" },
-                    ) {
-                        Text(stringResource(R.string.inbox_pairing_confirm_match))
-                    }
+                    Text(stringResource(DesignR.string.cancel))
                 }
             }
         }
     } else {
         Text(
             text = stringResource(
-                if (pairing.stage == PairingStage.Connecting) {
+                if (pairing.stage == PairingStage.Finishing) {
+                    R.string.inbox_pairing_sync
+                } else if (pairing.stage == PairingStage.Connecting) {
                     DesignR.string.connecting
                 } else {
                     DesignR.string.asking_your_mac
@@ -724,6 +719,8 @@ private fun PairingActiveStage(
 private fun PairingDoneStage(
     macName: String,
     onDone: () -> Unit,
+    onNotificationResult: () -> Unit,
+    onOpenInbox: (() -> Unit)?,
 ) {
     val colors = AskHumanTheme.colors
     val context = LocalContext.current
@@ -735,14 +732,26 @@ private fun PairingDoneStage(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
+    val activity = LocalActivity.current
     var notificationPromptDismissed by remember { mutableStateOf(false) }
+    var openSettings by rememberSaveable { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (openSettings && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationGranted = true
+            openSettings = false
+            onNotificationResult()
+        }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        onNotificationResult()
         notificationGranted = granted
-        notificationPromptDismissed = true
-        onDone()
+        openSettings = !granted && (activity == null ||
+            !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS))
     }
 
     Icon(
@@ -792,10 +801,12 @@ private fun PairingDoneStage(
                 )
                 Button(
                     onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (openSettings) {
+                            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            })
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            onDone()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -806,39 +817,34 @@ private fun PairingDoneStage(
                         .fillMaxWidth()
                         .semantics { testTag = "pairing-enable-notifications" },
                 ) {
-                    Text(stringResource(DesignR.string.turn_on_notifications))
+                    Text(stringResource(if (openSettings) DesignR.string.open_settings else DesignR.string.turn_on_notifications))
                 }
                 TextButton(
                     onClick = {
                         notificationPromptDismissed = true
-                        onDone()
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics { testTag = "pairing-notifications-not-now" },
                 ) {
                     Text(
-                        text = stringResource(DesignR.string.not_now),
+                        text = stringResource(R.string.inbox_pairing_later),
                         color = colors.secondaryForeground,
                     )
                 }
             }
         }
-    } else {
-        Button(
-            onClick = onDone,
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.accent,
-                contentColor = Color.White,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .semantics { testTag = "pairing-done" },
-        ) {
-            Text(stringResource(DesignR.string.done))
+    }
+    if (onOpenInbox != null) {
+        OutlinedButton(onClick = onOpenInbox, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.inbox_pairing_open_inbox))
         }
+    }
+    Button(
+        onClick = onDone,
+        modifier = Modifier.fillMaxWidth().height(48.dp).semantics { testTag = "pairing-done" },
+    ) {
+        Text(stringResource(DesignR.string.done))
     }
 }
 
@@ -856,7 +862,7 @@ private fun PairingFailedStage(
         PairingFailureKind.EXPIRED ->
             stringResource(DesignR.string.the_pairing_code_has_expired_create_a_new_one_on_f80b69)
         PairingFailureKind.DIFFERENT_BROKER ->
-            stringResource(DesignR.string.this_code_belongs_to_a_different_broker_account_f05aee)
+            stringResource(R.string.inbox_pairing_broker_import)
         PairingFailureKind.BROKER_UNREACHABLE ->
             stringResource(DesignR.string.the_broker_could_not_be_reached_check_your_network_9f2b40)
         PairingFailureKind.AUTH_FAILED ->

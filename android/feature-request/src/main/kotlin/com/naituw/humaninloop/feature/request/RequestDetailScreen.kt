@@ -2,6 +2,7 @@ package com.naituw.humaninloop.feature.request
 
 import android.net.Uri
 import android.util.Base64
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -9,6 +10,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +21,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,7 +28,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -35,12 +39,10 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -56,44 +58,56 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.naituw.humaninloop.android.ClipboardHelper
 import com.naituw.humaninloop.android.ExternalFileOpener
+import com.naituw.humaninloop.android.ImageDownscaler
 import com.naituw.humaninloop.android.MediaAttachmentHelper
 import com.naituw.humaninloop.android.MediaReadResult
-import com.naituw.humaninloop.android.VideoPreparationResult
+import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.design.AHDetailTopHeader
 import com.naituw.humaninloop.design.AHFrostedBottomBar
 import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.DestructiveConfirmDialog
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FindBar
-import com.naituw.humaninloop.design.LinkPromptDialog
-import com.naituw.humaninloop.design.LinkPromptTarget
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.SessionMarkDisplay
-import com.naituw.humaninloop.design.linkPromptTargetFor
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
 import com.naituw.humaninloop.engine.AppStore
@@ -103,9 +117,12 @@ import com.naituw.humaninloop.engine.NoteVisit
 import com.naituw.humaninloop.engine.RequestPageRow
 import com.naituw.humaninloop.engine.RequestState
 import com.naituw.humaninloop.engine.SentReceipt
-import com.naituw.humaninloop.engine.UploadSource
+import com.naituw.humaninloop.engine.SubmissionKey
+import com.naituw.humaninloop.engine.SubmissionVerdict
+import com.naituw.humaninloop.engine.TodosStore
+import com.naituw.humaninloop.engine.projectRequestPages
 import com.naituw.humaninloop.engine.sessionKey
-import com.naituw.humaninloop.protocol.AnswerSubmit
+import com.naituw.humaninloop.markdown.FindMatcher
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
@@ -116,6 +133,7 @@ import com.naituw.humaninloop.protocol.InlineAssetStatus
 import com.naituw.humaninloop.protocol.InlineRef
 import com.naituw.humaninloop.protocol.NoteReplyMode
 import com.naituw.humaninloop.protocol.TodoItem
+import com.naituw.humaninloop.protocol.TodoOperation
 import com.naituw.humaninloop.protocol.Wire
 import com.naituw.humaninloop.store.DraftStore
 import com.naituw.humaninloop.webview.GalleryImageItem
@@ -124,16 +142,18 @@ import com.naituw.humaninloop.webview.InlineAssetWebEntry
 import com.naituw.humaninloop.webview.OriginalDownloadState
 import com.naituw.humaninloop.webview.WebInlineFilesConfig
 import com.naituw.humaninloop.webview.WebLinkTarget
-import com.naituw.humaninloop.webview.WebMarkdownController
+import com.naituw.humaninloop.webview.WebMarkdownCallbacks
 import com.naituw.humaninloop.webview.WebNoteAnchor
 import com.naituw.humaninloop.webview.WebNoteSelection
-import com.naituw.humaninloop.webview.WideBlockContent
-import com.naituw.humaninloop.webview.WideBlockItem
 import com.naituw.humaninloop.webview.WideBlockViewerDialog
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -142,7 +162,7 @@ import kotlinx.coroutines.withContext
  * - Single Ask / Confirm / Note requests AND folded `RequestPageRow` (Notes + Away Reports + Question)
  * - Upward pull-to-load `SessionThreadView` (8 exchanges/page with scroll-anchor preservation)
  * - `EndedStateBanner` auto-advance countdown with Stay-on-typing / modal-open pause
- * - `SentReceiptPage` + horizontal slide transition + outbox Retry/Discard controls
+ * - `SentReceiptPage` + horizontal slide transition + outbox recovery controls
  * - `SessionInfoSheet`, `FindBar`, `WebMarkdownView` (5s fallback to `NativeMarkdownView`),
  *   4-surface annotations, incoming attachment viewers (`PreviewLimits`), reply attachments
  *   (EXIF/2048px JPEG downscaler + vector annotation), `SmartSendBar` (`Next ↓` -> `Send`),
@@ -162,6 +182,10 @@ fun RequestDetailScreen(
     showBackButton: Boolean = true,
     autoAdvance: Boolean = true,
     modifier: Modifier = Modifier,
+    isExposed: Boolean = true,
+    focusMemberId: String? = null,
+    focusEpoch: Long = 0L,
+    localQuickReplies: List<String> = emptyList(),
 ) {
     AnimatedContent(
         targetState = rowId,
@@ -173,6 +197,11 @@ fun RequestDetailScreen(
     ) { activeRowId ->
         RequestDetailPageContent(
             rowId = activeRowId,
+            isCurrent = activeRowId == rowId,
+            isExposed = isExposed && activeRowId == rowId,
+            focusMemberId = focusMemberId.takeIf { activeRowId == rowId },
+            focusEpoch = focusEpoch,
+            localQuickReplies = localQuickReplies,
             appStore = appStore,
             draftStore = draftStore,
             showBackButton = showBackButton,
@@ -190,6 +219,11 @@ fun RequestDetailScreen(
 @Composable
 private fun RequestDetailPageContent(
     rowId: String,
+    isCurrent: Boolean,
+    isExposed: Boolean,
+    focusMemberId: String?,
+    focusEpoch: Long,
+    localQuickReplies: List<String>,
     appStore: AppStore,
     draftStore: DraftStore?,
     showBackButton: Boolean,
@@ -208,35 +242,67 @@ private fun RequestDetailPageContent(
     val backend = appStore.backend
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val row: RequestPageRow? = remember(snapshot.orderedRows, rowId) {
-        snapshot.orderedRows.firstOrNull { r -> r.id == rowId || r.members.any { it.id == rowId } }
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val viewing = isCurrent && isExposed && resumed
+    val stillCurrent by rememberUpdatedState(isCurrent)
+    fun showError(message: String) {
+        scope.launch { snackbarHostState.showSnackbar(message) }
     }
-    val primaryItem: InboxItem? = row?.displayed
-    var lastPrimaryItem by remember(rowId) { mutableStateOf<InboxItem?>(null) }
-    if (primaryItem != null && lastPrimaryItem != primaryItem) {
-        lastPrimaryItem = primaryItem
+
+    suspend fun reportFailure(action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            showError(error.localizedMessage ?: context.getString(DesignR.string.failed))
+        }
     }
-    val effectivePrimaryItem = primaryItem ?: lastPrimaryItem
+
+    val submitted = remember(rowId) { mutableStateMapOf<String, SubmissionKey>() }
+    var visitIds by rememberSaveable(rowId) { mutableStateOf(listOf<String>()) }
+    val requested = snapshot.requestPage(rowId, focusMemberId)
+    val admitted = requested?.members?.map { it.id }.orEmpty() + visitIds
+    val liveRow = snapshot.unfilteredRows.firstOrNull { page -> page.members.any { it.id in admitted } }
+    var lastReadable by remember(rowId) { mutableStateOf<RequestPageRow?>(null) }
+    val row = if (liveRow == null) {
+        // A retained visit may include notes settled before the final member.
+        snapshot.activeRow?.takeIf { page -> page.members.any { it.id in admitted } }?.let { active ->
+            lastReadable?.takeIf { last -> active.members.any { it.id == last.displayed.id } } ?: active
+        } ?: requested
+    } else {
+        // Keep the last readable body when only the summary is available during reconnect.
+        snapshot.activeRow?.takeIf { page ->
+            page.members.map { it.id }.toSet() == liveRow.members.map { it.id }.toSet()
+        } ?: liveRow
+    }
+    if (liveRow != null && row != null) SideEffect { lastReadable = row }
+    val primaryItem = row?.displayed
+    val memberIds = row?.members.orEmpty().map { it.id }
+    var pagePosition by rememberSaveable(rowId) { mutableIntStateOf(0) }
+    val position = snapshot.unfilteredRows.indexOfFirst { it.id == liveRow?.id }
+    LaunchedEffect(memberIds, position) {
+        if (memberIds.isNotEmpty()) visitIds = (visitIds + memberIds).distinct()
+        if (position >= 0) pagePosition = position
+    }
+    val nextPage = snapshot.nextPendingPage(admitted.toSet() + memberIds, pagePosition)
+    val latestNextPage by rememberUpdatedState(nextPage)
     val view = primaryItem?.view
     val ask = view?.ask
     val confirm = view?.confirm
     val macState = remember(snapshot.engine.macs, primaryItem?.macId) {
         primaryItem?.let { p -> snapshot.engine.macs.firstOrNull { it.id == p.macId } }
     }
-    val isMacOffline = macState?.link == MacLink.MAC_OFFLINE || macState?.link == MacLink.BROKER_DOWN
-    val isMacOnline = !isMacOffline
+    val isMacOnline = macState?.link == MacLink.ONLINE
+    val isMacOffline = !isMacOnline
 
     val (prevNeighbor, nextNeighbor) = remember(snapshot.orderedRows, rowId) {
         snapshot.neighbors(rowId)
     }
-    var lastNextNeighbor by remember(rowId) { mutableStateOf<String?>(null) }
-    if (row != null) {
-        lastNextNeighbor = nextNeighbor
-    }
-
-    // Track active request viewing & mark seen / prioritized
-    DisposableEffect(primaryItem?.id, row?.id) {
-        if (primaryItem != null) {
+    // The outgoing page remains composed until its slide finishes.
+    DisposableEffect(appStore, isCurrent, primaryItem?.id) {
+        if (isCurrent && primaryItem != null) {
             appStore.setViewingRequest(primaryItem.id)
             row?.anchor?.sessionKey?.let { sKey ->
                 appStore.setOpenVisit(
@@ -249,93 +315,106 @@ private fun RequestDetailPageContent(
             }
         }
         onDispose {
-            appStore.setViewingRequest(null)
-            appStore.setOpenVisit(null)
+            if (isCurrent) {
+                appStore.setViewingRequest(null)
+                appStore.setOpenVisit(null)
+            }
         }
     }
 
-    LaunchedEffect(row?.members?.map { it.id }) {
+    LaunchedEffect(isCurrent, row?.members?.map { it.id }) {
+        if (!isCurrent) return@LaunchedEffect
         val currentRow = row ?: return@LaunchedEffect
         for (member in currentRow.members) {
-            if (member.unread) {
-                runCatching { backend.markSeen(member.macId, member.requestId) }
-            }
             if (member.view == null) {
-                runCatching { backend.prioritizeRequest(member.macId, member.requestId) }
+                reportFailure { backend.prioritizeRequest(member.macId, member.requestId) }
             }
         }
     }
 
-    // Composer state (restored from DraftStore when present)
     val questions = ask?.questions.orEmpty()
-    var questionItems by remember(primaryItem?.id, questions.size) {
-        mutableStateOf(List(questions.size) { QuestionComposerItem() })
+    val drafts = linkedMapOf<String, RequestDraftSession>()
+    val documents = linkedMapOf<String, RequestDocument>()
+    for (member in row?.members.orEmpty()) {
+        key(member.id) {
+            val memberAsk = member.view?.ask
+            val count = if (memberAsk?.isNote == true) 1 else memberAsk?.questions?.size ?: 0
+            val session = remember(draftStore, member.id, memberAsk != null, count) {
+                RequestDraftSession(draftStore.takeIf { memberAsk != null }, member.id, count)
+            }
+            drafts[member.id] = session
+            documents[member.id] = remember { RequestDocument() }
+            LaunchedEffect(session) { session.restoreAndObserve() }
+            val pendingId = member.state.submissionId
+            LaunchedEffect(session, session.ready, pendingId) {
+                if (session.ready && pendingId != null) {
+                    val key = SubmissionKey(member.macId, member.requestId, pendingId)
+                    submitted[member.id] = key
+                    session.track(backend.state, key, session.captureRevision())
+                }
+            }
+        }
     }
-    var selectedTodoIds by remember(primaryItem?.id) { mutableStateOf(emptySet<String>()) }
-    var annotations by remember(primaryItem?.id) { mutableStateOf(emptyList<MessageAnnotationDraft>()) }
-    val attachmentAnnotations = remember(primaryItem?.id) {
-        mutableStateMapOf<String, AttachmentAnnotationGroup>()
-    }
-    val noteReplies = remember(row?.id) { mutableStateMapOf<String, String>() }
-    var editingNoteId by remember(row?.id) { mutableStateOf<String?>(null) }
+    val draft = drafts[primaryItem?.id] ?: remember { RequestDraftSession(null, "", 0) }
+    var questionItems by draft.items
+    var selectedTodoIds by draft.selectedTodoIds
+    val annotations by draft.annotations
+    val attachmentAnnotations = draft.attachmentAnnotations
+    val allReady = drafts.values.all { it.ready } && row?.members?.all { it.view != null } == true
+    val attachmentsReady = drafts.values.all { it.items.value.attachmentsReady() }
+    var editingNoteId by rememberSaveable(rowId) { mutableStateOf<String?>(null) }
 
-    var confirmSelectedIndex by remember(primaryItem?.id, confirm?.defaultIndex) {
+    var confirmSelectedIndex by rememberSaveable(primaryItem?.id, confirm?.defaultIndex) {
         mutableStateOf(confirm?.defaultIndex)
     }
-    var confirmInputText by remember(primaryItem?.id) { mutableStateOf("") }
+    var confirmInputText by rememberSaveable(primaryItem?.id) { mutableStateOf("") }
     var directive by remember(primaryItem?.id) { mutableStateOf<AnswerDirectiveChoice?>(null) }
-
-    // DraftStore restore once on request open
-    LaunchedEffect(primaryItem?.id, questions.size) {
-        val item = primaryItem ?: return@LaunchedEffect
-        if (draftStore == null || ask == null) return@LaunchedEffect
-        val restored = withContext(Dispatchers.IO) {
-            RequestComposerLogic.restoreDraftFromStore(draftStore, item.id, questions.size)
-        } ?: return@LaunchedEffect
-        questionItems = restored.items.take(questions.size).let { list ->
-            if (list.size < questions.size) list + List(questions.size - list.size) { QuestionComposerItem() }
-            else list
-        }
-        selectedTodoIds = restored.selectedTodoIds
-        annotations = restored.annotations
-        attachmentAnnotations.clear()
-        attachmentAnnotations.putAll(restored.attachmentAnnotations)
-    }
-
-    // DraftStore auto-save when composer state mutates
-    LaunchedEffect(primaryItem?.id, questionItems, selectedTodoIds, annotations, attachmentAnnotations.toMap()) {
-        val item = primaryItem ?: return@LaunchedEffect
-        if (draftStore == null || ask == null || ask.isNote) return@LaunchedEffect
-        RequestComposerLogic.saveDraftToStore(
-            draftStore = draftStore,
-            requestKey = item.id,
-            items = questionItems,
-            selectedTodoIds = selectedTodoIds,
-            annotations = annotations,
-            attachmentAnnotations = attachmentAnnotations.toMap(),
-        )
-    }
 
     // UI state & modals
     val lazyListState = rememberLazyListState()
-    val webController = remember(primaryItem?.id) { WebMarkdownController() }
-    val webFindState by webController.findController.state.collectAsState()
     var showFind by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var findCaseSensitive by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
     var showSessionInfo by remember { mutableStateOf(false) }
     var showAnnotationList by remember { mutableStateOf(false) }
-    var pendingAnnotationSelection by remember { mutableStateOf<WebNoteSelection?>(null) }
-    var editingMessageAnnotation by remember { mutableStateOf<MessageAnnotationDraft?>(null) }
-    var activeWideBlock by remember { mutableStateOf<WideBlockItem?>(null) }
-    var activeLinkPrompt by remember { mutableStateOf<LinkPromptTarget?>(null) }
-    var activeGalleryStartAssetId by remember { mutableStateOf<String?>(null) }
+    var pendingAnnotationSelection by remember { mutableStateOf<Pair<String, WebNoteSelection>?>(null) }
+    var editingMessageAnnotation by remember { mutableStateOf<Pair<String, MessageAnnotationDraft>?>(null) }
+    val viewer: RequestViewerModel = viewModel()
+    val activity = LocalActivity.current
+    val activeWideBlock = viewer.expandedFor(rowId)
+    DisposableEffect(activity, viewer, rowId) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) viewer.close(rowId)
+        }
+    }
+    var activeGalleryStartAssetId by rememberSaveable(rowId) { mutableStateOf<String?>(null) }
+    var gallerySource by rememberSaveable(rowId) { mutableStateOf<String?>(null) }
+    var fileSource by rememberSaveable(rowId) { mutableStateOf<String?>(null) }
+    var replySource by rememberSaveable(rowId) { mutableStateOf<String?>(null) }
+    var galleryImages by remember { mutableStateOf(emptyList<AssetRef>()) }
+    fun openImage(source: String, image: AssetRef, images: List<AssetRef> = emptyList()) {
+        gallerySource = source
+        galleryImages = images
+        activeGalleryStartAssetId = image.assetId
+    }
     var activeReplyGalleryTarget by remember { mutableStateOf<Pair<Int, String>?>(null) }
-    var activeFileViewer by remember { mutableStateOf<Pair<AssetRef, Int>?>(null) }
+    var fileStack by remember(rowId) { mutableStateOf(emptyList<Pair<AssetRef, Int?>>()) }
     var showCancelConfirm by remember { mutableStateOf(false) }
     var showRemoveOfflineConfirm by remember { mutableStateOf(false) }
-    var showWakeConfirmForNoteId by remember { mutableStateOf<String?>(null) }
+    var wakeAction by remember { mutableStateOf<Pair<PageAction, Set<String>>?>(null) }
+    var showDismiss by remember { mutableStateOf(false) }
+    var deleteTodo by remember { mutableStateOf<TodoItem?>(null) }
+    var directiveMenuOpen by remember { mutableStateOf(false) }
+    var nowMs by remember(confirm?.expiresAt) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(confirm?.expiresAt) {
+        val deadline = confirm?.expiresAt ?: return@LaunchedEffect
+        while (deadline > nowMs) {
+            delay(minOf(1_000L, deadline - nowMs))
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val expired = confirm != null && confirm.expiresAt > 0L && nowMs >= confirm.expiresAt
     var isTyping by remember { mutableStateOf(false) }
     var focusedQuestionIndex by remember(primaryItem?.id) { mutableIntStateOf(0) }
     var reachedLastQuestion by remember(primaryItem?.id) { mutableStateOf(questions.size <= 1) }
@@ -343,15 +422,39 @@ private fun RequestDetailPageContent(
     var uploadProgress by remember { mutableStateOf<Float?>(null) }
     var submittingLocal by remember { mutableStateOf(false) }
 
+    val pending = row?.members.orEmpty().mapNotNull { member ->
+        val id = member.state.submissionId ?: return@mapNotNull null
+        val key = SubmissionKey(member.macId, member.requestId, id)
+        key to (snapshot.activeSubmissions[key] ?: backend.submissionVerdict(member.macId, member.requestId, id))
+    }
+    val retryable = pending.firstOrNull { it.second is SubmissionVerdict.Retryable }
+    val isSendingAny = submittingLocal || pending.any { it.second == SubmissionVerdict.Pending } || liveRow?.isSending == true
+    val busy = isSendingAny || retryable != null
+    val requestActions = RequestActions(
+        current = isCurrent,
+        resumed = resumed,
+        exposed = isExposed,
+        ready = allReady && isMacOnline && !busy && liveRow != null && !expired,
+    )
+    val supportsHistory = view?.agentKey != null && macState?.caps?.sessionHistory == true
+    val todoStore = remember(backend) { TodosStore(backend, scope) }
+
     // Incoming image download caches for ImageGalleryDialog (preview-first + Original)
     val imagePreviewFiles = remember(primaryItem?.id) { mutableStateMapOf<String, File>() }
     val imageOriginalFiles = remember(primaryItem?.id) { mutableStateMapOf<String, File>() }
     val imageDownloadStates = remember(primaryItem?.id) { mutableStateMapOf<String, OriginalDownloadState>() }
 
     // Inline project todos
-    var projectTodos by remember(primaryItem?.id) { mutableStateOf<List<TodoItem>>(emptyList()) }
+    val todoState by todoStore.uiState.collectAsState()
+    val todoProjectId = remember(primaryItem?.summary?.project?.key) {
+        primaryItem?.summary?.project?.key?.let(RequestComposerLogic::inlineTodoProjectId)
+    }
+    val projectTodos = if (primaryItem != null && todoProjectId != null) {
+        todoState.inlineTodos(primaryItem.macId, todoProjectId)
+    } else emptyList()
     LaunchedEffect(
         primaryItem?.id,
+        todoProjectId,
         macState?.caps?.todos,
         macState?.caps?.answerTodos,
         ask?.selectOnly,
@@ -360,10 +463,7 @@ private fun RequestDetailPageContent(
         val item = primaryItem ?: return@LaunchedEffect
         val curAsk = item.view?.ask ?: return@LaunchedEffect
         if (!RequestComposerLogic.shouldLoadInlineTodos(macState?.caps, item.hasProject, curAsk)) return@LaunchedEffect
-        runCatching {
-            val loaded = backend.todoList(item.macId, RequestComposerLogic.inlineTodoProjectId(item.summary.project.key))
-            if (loaded.found) projectTodos = loaded.pending
-        }
+        if (todoProjectId != null) reportFailure { todoStore.loadList(item.macId, todoProjectId) }
     }
 
     // Upward Session History state
@@ -371,12 +471,10 @@ private fun RequestDetailPageContent(
     fun loadMoreSessionHistory() {
         val item = primaryItem ?: return
         val agentKey = item.view?.agentKey ?: return
-        if (historyState.loading || (!historyState.hasMore && historyState.loadedOnce)) return
+        if (!supportsHistory || historyState.loading || (!historyState.hasMore && historyState.loadedOnce)) return
         scope.launch {
             val beforeMs = historyState.exchanges.firstOrNull()?.at ?: item.createdAtMs
             val beforeId = historyState.exchanges.firstOrNull()?.id
-            val prevFirstIndex = lazyListState.firstVisibleItemIndex
-            val prevFirstOffset = lazyListState.firstVisibleItemScrollOffset
             historyState = historyState.copy(loading = true, error = null)
             try {
                 val page = backend.sessionHistory(
@@ -388,6 +486,8 @@ private fun RequestDetailPageContent(
                 )
                 val existingIds = historyState.exchanges.map { it.id }.toSet()
                 val newlyPrepended = page.items.filterNot { it.id in existingIds }.sortedBy { it.at }
+                val anchor = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key != "session-history-pull" }
+                val divider = if (historyState.exchanges.isEmpty()) 1 else 0
                 historyState = historyState.copy(
                     exchanges = newlyPrepended + historyState.exchanges,
                     loading = false,
@@ -396,10 +496,12 @@ private fun RequestDetailPageContent(
                     error = null,
                 )
                 // Preserve scroll offset so the current request never jumps when older items prepend.
-                if (newlyPrepended.isNotEmpty() && prevFirstIndex > 0) {
-                    lazyListState.scrollToItem(prevFirstIndex + newlyPrepended.size, prevFirstOffset)
+                if (newlyPrepended.isNotEmpty() && anchor != null) {
+                    lazyListState.requestScrollToItem(anchor.index + newlyPrepended.size + divider, -anchor.offset)
                 }
-            } catch (t: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Exception) {
                 historyState = historyState.copy(
                     loading = false,
                     error = t.message ?: context.getString(R.string.req_history_load_failed),
@@ -409,7 +511,7 @@ private fun RequestDetailPageContent(
     }
 
     // Track whether the user has scrolled above the CurrentRequestDivider
-    val currentRequestItemIndex = historyState.exchanges.size + (if (view?.agentKey != null) 1 else 0)
+    val currentRequestItemIndex = historyState.exchanges.size + (if (supportsHistory) 1 else 0) + (if (historyState.exchanges.isNotEmpty()) 1 else 0)
     val showReturnCapsule by remember(currentRequestItemIndex, historyState.exchanges.size) {
         derivedStateOf {
             historyState.exchanges.isNotEmpty() &&
@@ -435,16 +537,16 @@ private fun RequestDetailPageContent(
         pendingAnnotationSelection != null ||
         editingMessageAnnotation != null ||
         activeWideBlock != null ||
-        activeLinkPrompt != null ||
+        showDismiss || deleteTodo != null || directiveMenuOpen || overflowOpen || showFind ||
         activeGalleryStartAssetId != null ||
         activeReplyGalleryTarget != null ||
-        activeFileViewer != null ||
+        fileStack.isNotEmpty() ||
         showCancelConfirm ||
         showRemoveOfflineConfirm ||
-        showWakeConfirmForNoteId != null
+        wakeAction != null
 
     val endedBanner = snapshot.endedBanner?.takeIf { b ->
-        row?.members?.any { it.macId == b.macId && it.requestId == b.requestId } == true
+        liveRow == null && InboxItem.key(b.macId, b.requestId) in memberIds
     }
 
     LaunchedEffect(isTyping, hasAnyModalOpen, endedBanner) {
@@ -453,114 +555,81 @@ private fun RequestDetailPageContent(
         }
     }
 
-    // Auto-advance when EndedStateBanner countdown hits 0
-    LaunchedEffect(endedBanner?.remainingSecs, endedBanner?.staying, autoAdvance) {
-        val b = endedBanner ?: return@LaunchedEffect
-        if (autoAdvance && !b.staying && b.remainingSecs <= 0) {
-            if (nextNeighbor != null) onSelectNeighbor(nextNeighbor) else onBack()
+    LaunchedEffect(endedBanner, autoAdvance, viewing, isTyping, hasAnyModalOpen) {
+        val banner = endedBanner ?: return@LaunchedEffect
+        if (viewing && autoAdvance && !banner.staying && banner.remainingSecs <= 0 && !isTyping && !hasAnyModalOpen) {
+            latestNextPage?.let(onSelectNeighbor) ?: onBack()
         }
     }
 
-    // SentReceipt overlay & automatic advance after brief confirmation.
-    // Matches via rowId or remembered lastPrimaryItem because submitting removes the item from inbox
-    // before SentReceiptPage renders.
-    val sentReceipt = snapshot.sentReceipt?.takeIf { r ->
-        matchesSentReceiptForRow(rowId = rowId, primaryItem = effectivePrimaryItem, receipt = r)
+    val sentReceipt = snapshot.sentReceipt?.takeIf {
+        viewing && liveRow == null && endedBanner == null && snapshot.acceptedPageReceipt(memberIds, submitted.values)
     }
-    LaunchedEffect(sentReceipt) {
-        if (sentReceipt != null) {
-            delay(750L)
-            appStore.clearSentReceipt()
-            val advanceTarget = nextNeighbor
-                ?: lastNextNeighbor?.takeIf { id -> snapshot.orderedRows.any { it.id == id } }
-            if (autoAdvance && advanceTarget != null) {
-                onSelectNeighbor(advanceTarget)
-            } else {
-                onBack()
-            }
-        }
+    LaunchedEffect(sentReceipt, viewing, autoAdvance) {
+        if (sentReceipt == null || !viewing) return@LaunchedEffect
+        delay(750L)
+        val latest = appStore.snapshot.value
+        if (latest.sentReceipt != sentReceipt || !latest.acceptedPageReceipt(memberIds, submitted.values) ||
+            latest.unfilteredRows.any { page -> page.members.any { it.id in admitted } }
+        ) return@LaunchedEffect
+        appStore.clearSentReceipt()
+        if (autoAdvance) latestNextPage?.let(onSelectNeighbor) ?: onBack() else onBack()
     }
 
     // Photo, video, camera & file pickers targeting a specific question index
-    var activePickerQuestionIndex by remember { mutableIntStateOf(0) }
-    var pendingCameraCapture by remember { mutableStateOf<Pair<File, Uri>?>(null) }
+    var activePickerQuestionIndex by rememberSaveable(rowId) { mutableIntStateOf(0) }
+    var pickerMember by rememberSaveable(rowId) { mutableStateOf<String?>(null) }
+    var pendingCameraCapture by rememberSaveable(rowId) { mutableStateOf<File?>(null) }
 
-    fun stagePickedUris(uris: List<Uri>, isVisualMedia: Boolean) {
-        if (uris.isEmpty()) return
-        val qIdx = activePickerQuestionIndex.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
-        scope.launch {
-            val currentList = questionItems.getOrNull(qIdx)?.attachments.orEmpty().toMutableList()
-            for (uri in uris) {
-                if (currentList.size >= MAX_REPLY_ATTACHMENTS) break
-                val resolvedName = withContext(Dispatchers.IO) {
-                    MediaAttachmentHelper.resolveDisplayName(context, uri)
-                }
-                val resolvedMime = withContext(Dispatchers.IO) {
-                    MediaAttachmentHelper.resolveMimeType(context, uri, resolvedName)
-                }
-                val isVideo = resolvedMime.startsWith("video/", ignoreCase = true)
-                val isImage = !isVideo && (isVisualMedia || resolvedMime.startsWith("image/", ignoreCase = true))
-
-                if (isVideo) {
-                    when (val res = withContext(Dispatchers.IO) { MediaAttachmentHelper.prepareVideoAttachment(context, uri) }) {
-                        is VideoPreparationResult.Ready -> {
-                            val prep = res.attachment
-                            currentList.add(
-                                StagedReplyAttachment(
-                                    id = UUID.randomUUID().toString(),
-                                    name = prep.name,
-                                    mime = prep.mimeType,
-                                    size = prep.data.size.toLong(),
-                                    isImage = false,
-                                    bytes = prep.data,
-                                ),
-                            )
-                        }
-                        is VideoPreparationResult.ExceedsBudget -> {
-                            snackbarHostState.showSnackbar(
-                                context.getString(DesignR.string.this_video_may_exceed_10_mb_after_compression_trim_a60c78),
-                            )
-                        }
-                        is VideoPreparationResult.Unreadable -> {
-                            snackbarHostState.showSnackbar(
-                                context.getString(DesignR.string.this_video_could_not_be_read_or_prepared_choose_a9cf81),
-                            )
-                        }
+    fun stagePickedUris(uris: List<Uri>, isVisualMedia: Boolean, cameraFile: File? = null) {
+        val target = drafts[pickerMember]
+        val qIdx = activePickerQuestionIndex
+        if (target == null || qIdx !in target.items.value.indices || busy) {
+            cameraFile?.delete()
+            if (uris.isNotEmpty()) showError(context.getString(R.string.req_changed))
+            return
+        }
+        val slots = target.items.value.remainingAttachmentSlots()
+        val accepted = uris.take(slots).map { uri ->
+            uri to StagedReplyAttachment(
+                Bytes.newId(), uri.lastPathSegment.orEmpty(), "", 0L, false, preparing = true,
+            )
+        }
+        target.changeItem(qIdx) { it.copy(attachments = it.attachments + accepted.map { pair -> pair.second }) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                if (uris.size > slots) {
+                    val overflow = withContext(Dispatchers.IO) {
+                        uris.drop(slots).joinToString(", ") { MediaAttachmentHelper.resolveDisplayName(context, it) }
                     }
-                } else {
-                    val res = withContext(Dispatchers.IO) {
-                        if (isImage) MediaAttachmentHelper.prepareImageAttachment(context, uri)
-                        else MediaAttachmentHelper.readBoundedFile(context, uri)
-                    }
-                    when (res) {
-                        is MediaReadResult.Success -> {
-                            val prep = res.attachment
-                            currentList.add(
-                                StagedReplyAttachment(
-                                    id = UUID.randomUUID().toString(),
-                                    name = prep.name,
-                                    mime = prep.mimeType,
-                                    size = prep.data.size.toLong(),
-                                    isImage = isImage || prep.mimeType.startsWith("image/", ignoreCase = true),
-                                    bytes = prep.data,
-                                ),
-                            )
-                        }
-                        is MediaReadResult.TooLarge -> {
-                            snackbarHostState.showSnackbar(
-                                context.getString(DesignR.string.that_file_is_too_large_limit_10_mb),
-                            )
-                        }
-                        is MediaReadResult.Unreadable -> {
-                            snackbarHostState.showSnackbar(res.reason)
-                        }
-                    }
+                    showError(context.getString(R.string.req_limit, overflow))
                 }
-            }
-            if (qIdx in questionItems.indices) {
-                questionItems = questionItems.toMutableList().also { list ->
-                    list[qIdx] = list[qIdx].copy(attachments = currentList)
+                for ((uri, placeholder) in accepted) {
+                    val prepared = try {
+                        withContext(Dispatchers.IO) {
+                            val name = MediaAttachmentHelper.resolveDisplayName(context, uri)
+                            when (val result = MediaAttachmentHelper.prepareReplyAttachment(context, uri, isVisualMedia)) {
+                                is MediaReadResult.Success -> result.attachment.let { file ->
+                                    StagedReplyAttachment(
+                                        placeholder.id, file.name, file.mimeType, file.data.size.toLong(),
+                                        file.mimeType.startsWith("image/", true), bytes = file.data,
+                                    )
+                                }
+                                is MediaReadResult.TooLarge -> placeholder.copy(
+                                    name = name, preparing = false, error = context.getString(R.string.req_too_large),
+                                )
+                                is MediaReadResult.Unreadable -> placeholder.copy(name = name, preparing = false, error = result.reason)
+                            }
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        placeholder.copy(preparing = false, error = error.localizedMessage ?: context.getString(R.string.req_file_failed))
+                    }
+                    target.changeAttachment(placeholder.id) { prepared }
                 }
+            } finally {
+                cameraFile?.delete()
             }
         }
     }
@@ -575,15 +644,9 @@ private fun RequestDetailPageContent(
         val pending = pendingCameraCapture
         pendingCameraCapture = null
         if (captured && pending != null) {
-            val (file, uri) = pending
-            stagePickedUris(listOf(uri), isVisualMedia = true)
-            scope.launch(Dispatchers.IO) {
-                // Allow staging to read the captured image before cleaning up temp storage.
-                delay(2_000L)
-                runCatching { file.delete() }
-            }
+            stagePickedUris(listOf(ExternalFileOpener.contentUriForFile(context, pending)), true, pending)
         } else {
-            pending?.first?.let { runCatching { it.delete() } }
+            pending?.delete()
         }
     }
 
@@ -605,111 +668,140 @@ private fun RequestDetailPageContent(
             }
             return
         }
-        pendingCameraCapture = captureTarget
+        pendingCameraCapture = captureTarget.first
         runCatching {
             cameraLauncher.launch(captureTarget.second)
         }.onFailure {
             pendingCameraCapture = null
-            runCatching { captureTarget.first.delete() }
+            captureTarget.first.delete()
             scope.launch {
                 snackbarHostState.showSnackbar(context.getString(R.string.req_camera_unavailable))
             }
         }
     }
 
-    // Unified link handler (WebView & Native)
+    fun attachmentActions(member: InboxItem, qIdx: Int): ReplyAttachmentActions {
+        val target = drafts.getValue(member.id)
+        fun select() {
+            pickerMember = member.id
+            activePickerQuestionIndex = qIdx
+        }
+        return ReplyAttachmentActions(
+            enabled = !busy && liveRow != null,
+            canAdd = target.items.value.remainingAttachmentSlots() > 0 &&
+                (member.view?.ask?.isNote != true || member.replyMode != NoteReplyMode.OFF),
+            onCamera = { select(); launchCameraForQuestion(qIdx) },
+            onPhotos = {
+                select()
+                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            },
+            onFiles = { select(); filePickerLauncher.launch(arrayOf("*/*")) },
+            onOpen = { att ->
+                if (att.isImage) {
+                    replySource = member.id
+                    activeReplyGalleryTarget = qIdx to att.id
+                } else {
+                    scope.launch {
+                        try {
+                            val file = withContext(Dispatchers.IO) {
+                                ExternalFileOpener.stageForSharing(context, att.name, att.readForSharing())
+                            }
+                            if (!ExternalFileOpener.openFileWithSystemViewer(context, file, att.mime)) {
+                                showError(context.getString(R.string.req_file_failed))
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            showError(error.localizedMessage ?: context.getString(R.string.req_file_failed))
+                        }
+                    }
+                }
+            },
+            onRemove = { id ->
+                val uploaded = target.wasUploaded(id)
+                target.changeAttachment(id) { null }
+                if (uploaded) {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            withContext(NonCancellable) { backend.cancelUpload(member.macId, id) }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            showError(error.message ?: context.getString(DesignR.string.failed))
+                        }
+                    }
+                }
+            },
+        )
+    }
+
     val handleLinkClick: (String, WebLinkTarget) -> Unit = { rawUrl, target ->
         when (target) {
             is WebLinkTarget.Todo -> primaryItem?.let { onOpenTodoRef(it.macId, target.todoId) }
             WebLinkTarget.Ignored -> Unit
-            is WebLinkTarget.System -> {
-                ExternalFileOpener.openExternalUrl(context, rawUrl)
-            }
-            is WebLinkTarget.ExternalBrowser, is WebLinkTarget.ExternalApp -> {
-                activeLinkPrompt = linkPromptTargetFor(rawUrl)
-            }
+            else -> onOpenLink(rawUrl)
         }
     }
 
-    // Submit answer / quick-reply / confirm / note
-    fun submitAsk(overrideQuickReply: String? = null) {
-        val item = primaryItem ?: return
-        val curAsk = item.view?.ask ?: return
-        if (submittingLocal) return
+    val quickReplies = ask?.availableReplies(questionItems, localQuickReplies).orEmpty()
+    val unavailableReply = row?.notes.orEmpty().any { it.replyMode == NoteReplyMode.OFF && drafts.getValue(it.id).hasReply }
+    val needsNoteContent = row?.notes.orEmpty().any { drafts.getValue(it.id).hasOnlyAttachmentAnnotations }
+    val contentReady = attachmentsReady && !unavailableReply && !needsNoteContent
+    val canConfirmSend = requestActions.confirm && contentReady
+    val canSend = requestActions.surface && contentReady
+
+    fun submit(action: PageAction = PageAction(), confirmedWakeIds: Set<String> = emptySet()) {
+        val page = liveRow ?: return
+        if (!requestActions.confirm || submittingLocal || drafts.values.any { !it.items.value.attachmentsReady() }) return
+        if (!action.cancel && !canConfirmSend) return
+        if (confirm != null && confirm.expiresAt > 0 && System.currentTimeMillis() >= confirm.expiresAt) {
+            nowMs = System.currentTimeMillis()
+            return
+        }
+        val notes = page.notes.filter { action.onlyNote == null || it.id == action.onlyNote }
+        if (action.onlyNote != null && (notes.size != 1 || drafts.getValue(action.onlyNote).hasReply)) return
+        val wakeNotes = notes.filter { !action.cancel && it.replyMode == NoteReplyMode.WAKE && drafts.getValue(it.id).hasReply }
+        val wakeIds = wakeNotes.mapTo(mutableSetOf()) { it.id }
+        if (!confirmedWakeIds.containsAll(wakeIds)) {
+            wakeAction = action to wakeIds
+            return
+        }
+        if (confirm != null && !action.dismiss && !RequestComposerLogic.canSubmitConfirm(
+                confirm, confirmSelectedIndex, confirmInputText, isMacOnline, expired,
+            )
+        ) return
+        val reply = action.quickReply
+        if (reply != null) {
+            if (reply !in ask?.availableReplies(questionItems, localQuickReplies).orEmpty()) return
+            questionItems = questionItems.map { if (it.isAnswered) it else it.copy(text = reply) }
+        }
+        val targets = notes + page.members.filter { action.onlyNote == null && it !in page.notes }
+        submittingLocal = true
         scope.launch {
-            submittingLocal = true
             try {
-                val effectiveItems = if (overrideQuickReply != null) {
-                    questions.indices.map { idx ->
-                        val cur = questionItems.getOrNull(idx) ?: QuestionComposerItem()
-                        if (RequestComposerLogic.isQuestionAnswered(questions[idx], cur)) cur
-                        else cur.copy(text = overrideQuickReply)
-                    }
-                } else {
-                    questionItems
-                }
-
-                // Upload all staged attachments sequentially with progress reporting
-                val allAttachments = effectiveItems.flatMap { it.attachments }
-                val uploadedMap = LinkedHashMap<String, Pair<String, Boolean>>()
-                if (allAttachments.isNotEmpty()) {
-                    allAttachments.forEachIndexed { idx, att ->
-                        val bytes = att.bytes ?: att.localFile?.readBytes() ?: return@forEachIndexed
-                        val uploadId = backend.upload(
-                            macId = item.macId,
-                            requestId = item.requestId,
-                            source = UploadSource(
-                                name = att.name,
-                                mime = att.mime,
-                                data = bytes,
-                                isImage = att.isImage,
-                                draftAttachmentId = att.id,
-                            ),
-                        ) { p ->
-                            uploadProgress = ((idx + p) / allAttachments.size).toFloat()
+                for (member in targets) {
+                    if (!backend.submitMember(
+                            member, drafts.getValue(member.id), action, directive, confirmSelectedIndex, confirmInputText,
+                            member.id in wakeIds,
+                            canSubmit = {
+                                if (!stillCurrent) false else if (member != page.question) true else {
+                                    val current = projectRequestPages(backend.state.value.inbox, appStore.snapshot.value.activeVisit)
+                                    current.rowByMemberId[member.id]?.notes?.isEmpty() == true
+                                }
+                            },
+                            onSubmitted = { submitted[it.memberId] = it },
+                        ) { uploadProgress = it }
+                    ) {
+                        if (backend.state.value.inbox.any { it.id == member.id && it.rejection == null && it.state == RequestState.Pending }) {
+                            showError(context.getString(R.string.req_changed))
                         }
-                        uploadedMap[att.id] = uploadId to att.isImage
-                    }
-                    uploadProgress = null
-                }
-
-                val wireAnswers = RequestComposerLogic.buildAnswerItems(questions, effectiveItems, uploadedMap)
-                val wireAnnotations = annotations.map { it.toWireItem() }
-                val wireAttAnnotations = RequestComposerLogic.buildAttachmentAnnotationGroups(
-                    incomingGroups = attachmentAnnotations,
-                    questionItems = effectiveItems,
-                    uploadedIdsByAttachmentId = uploadedMap,
-                )
-
-                // Also acknowledge any folded notes on the same session page
-                if (row.notes.isNotEmpty() && row.question != null) {
-                    for (note in row.notes) {
-                        val replyText = noteReplies[note.id].orEmpty()
-                        runCatching {
-                            backend.submitAnswer(
-                                macId = note.macId,
-                                requestId = note.requestId,
-                                action = AnswerSubmit.ACTION_SEND,
-                                answers = RequestComposerLogic.noteSubmitAnswers(note.view?.ask, replyText),
-                            )
-                        }
+                        break
                     }
                 }
-
-                backend.submitAnswer(
-                    macId = item.macId,
-                    requestId = item.requestId,
-                    action = AnswerSubmit.ACTION_SEND,
-                    answers = wireAnswers,
-                    todoIds = selectedTodoIds.toList(),
-                    directive = directive?.wire,
-                    annotations = wireAnnotations,
-                    attachmentAnnotations = wireAttAnnotations,
-                )
-                draftStore?.removeDraftInBackground(item.id)
-                appStore.recordSentReceipt(item.macId, item.requestId, item.displayTitle)
-            } catch (t: Throwable) {
-                snackbarHostState.showSnackbar(t.message ?: context.getString(R.string.req_submit_answer_failed))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showError(error.message ?: context.getString(R.string.req_submit_answer_failed))
             } finally {
                 uploadProgress = null
                 submittingLocal = false
@@ -717,61 +809,27 @@ private fun RequestDetailPageContent(
         }
     }
 
-    fun submitNotesOnly(wakeConfirmed: Boolean = false) {
-        val currentRow = row ?: return
-        val primary = primaryItem ?: return
-        val needsWake = currentRow.notes.any { n ->
-            val hasText = !noteReplies[n.id].isNullOrBlank() || (n.id == primary.id && annotations.isNotEmpty())
-            hasText && n.view?.ask?.noteReplyMode == NoteReplyMode.WAKE
-        }
-        if (needsWake && !wakeConfirmed) {
-            showWakeConfirmForNoteId = primary.id
-            return
-        }
+    fun recover(key: SubmissionKey, retry: Boolean) {
+        if (submittingLocal || retry && (!isMacOnline || expired || !attachmentsReady)) return
+        submittingLocal = true
         scope.launch {
-            submittingLocal = true
             try {
-                for (note in currentRow.notes) {
-                    val replyText = noteReplies[note.id].orEmpty()
-                    val noteAnns = if (note.id == primary.id) annotations.map { it.toWireItem() } else emptyList()
-                    backend.submitAnswer(
-                        macId = note.macId,
-                        requestId = note.requestId,
-                        action = AnswerSubmit.ACTION_SEND,
-                        answers = RequestComposerLogic.noteSubmitAnswers(note.view?.ask, replyText),
-                        annotations = noteAnns,
-                        wake = wakeConfirmed,
-                    )
+                if (backend.submissionVerdict(key.macId, key.requestId, key.clientMsgId) is SubmissionVerdict.Retryable) {
+                    if (retry) {
+                        if (confirm != null && confirm.expiresAt > 0 && System.currentTimeMillis() >= confirm.expiresAt) {
+                            nowMs = System.currentTimeMillis()
+                            return@launch
+                        }
+                        backend.retrySubmission(key.clientMsgId)
+                    } else {
+                        backend.discardSubmission(key.clientMsgId)
+                        submitted.remove(key.memberId)
+                    }
                 }
-                appStore.recordSentReceipt(primary.macId, primary.requestId, primary.displayTitle)
-            } catch (t: Throwable) {
-                snackbarHostState.showSnackbar(t.message ?: context.getString(R.string.req_ack_note_failed))
-            } finally {
-                submittingLocal = false
-            }
-        }
-    }
-
-    fun submitConfirm() {
-        val item = primaryItem ?: return
-        val curConfirm = confirm ?: return
-        val choiceIdx = confirmSelectedIndex ?: return
-        scope.launch {
-            submittingLocal = true
-            try {
-                val inputPayload = if (RequestComposerLogic.isConfirmInputVisible(curConfirm, choiceIdx)) {
-                    confirmInputText.trim().takeIf { it.isNotEmpty() }
-                } else null
-                backend.submitConfirm(
-                    macId = item.macId,
-                    requestId = item.requestId,
-                    wireIndex = choiceIdx,
-                    dismiss = false,
-                    input = inputPayload,
-                )
-                appStore.recordSentReceipt(item.macId, item.requestId, item.displayTitle)
-            } catch (t: Throwable) {
-                snackbarHostState.showSnackbar(t.message ?: context.getString(R.string.req_submit_confirm_failed))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showError(error.message ?: context.getString(DesignR.string.failed))
             } finally {
                 submittingLocal = false
             }
@@ -782,8 +840,8 @@ private fun RequestDetailPageContent(
     if (sentReceipt != null) {
         SentReceiptPage(
             receipt = sentReceipt,
-            agentKind = effectivePrimaryItem?.summary?.agent?.kind.orEmpty(),
-            projectName = effectivePrimaryItem?.summary?.project?.name.orEmpty(),
+            agentKind = primaryItem?.summary?.agent?.kind.orEmpty(),
+            projectName = primaryItem?.summary?.project?.name.orEmpty(),
         )
         return
     }
@@ -819,14 +877,32 @@ private fun RequestDetailPageContent(
         agentKey?.let { snapshot.titleTimelines["${primaryItem.macId}|$it"] }
     }
     val canEditMark = agentKey != null && macState?.caps?.sessionMarks == true && isMacOnline
-    val totalAnnotationCount = RequestComposerLogic.totalAnnotationCount(
-        messageAnnotations = annotations,
-        attachmentAnnotations = attachmentAnnotations,
-        stagedReplyAttachments = questionItems.flatMap { it.attachments },
-    )
+    val annotationGroups = drafts.mapValues { it.value.annotationGroups() }
+    val totalAnnotationCount = drafts.values.sumOf { it.annotations.value.size } +
+        annotationGroups.values.flatten().sumOf { it.itemCount }
+    val projectKey = primaryItem.summary.project.key
+    fun writeTodo(op: TodoOperation, completed: TodoItem? = null, done: (Boolean) -> Unit = {}) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val result = withContext(NonCancellable) { todoStore.writeDetail(primaryItem.macId, op) }
+            done(result.accepted)
+            if (!result.accepted) {
+                showError(result.ack?.reason ?: context.getString(R.string.req_todo_failed))
+                return@launch
+            }
+            op.todoId?.let { selectedTodoIds = selectedTodoIds - it }
+            if (completed != null && result.canRestore(completed.id)) {
+                val response = snackbarHostState.showSnackbar(
+                    context.getString(DesignR.string.completed_arg, completed.text.take(40)),
+                    actionLabel = context.getString(DesignR.string.undo),
+                    duration = SnackbarDuration.Short,
+                )
+                if (response == SnackbarResult.ActionPerformed) {
+                    writeTodo(op.copy(clientMsgId = Bytes.newMsgId(), op = TodoOperation.OP_RESTORE))
+                }
+            }
+        }
+    }
 
-    val failedState = row.members.firstNotNullOfOrNull { it.state as? RequestState.Failed }
-    val isSendingAny = submittingLocal || row.isSending
     val isNotesOnlyPage = row.question == null && confirm == null && row.notes.isNotEmpty()
     val isDirectAsk = ask != null && !ask.isNote && ask.questions.size == 1 && ask.message.text.isBlank()
     val messageBodyText = when {
@@ -835,7 +911,186 @@ private fun RequestDetailPageContent(
         else -> ask.message.text
     }
 
+    val canRead = viewing &&
+        draft.ready && view != null && !hasAnyModalOpen && !overflowOpen
+    val latestRow by rememberUpdatedState(row)
+    var lastFocusEpoch by rememberSaveable(rowId) { mutableStateOf<Long?>(null) }
+    val focusedNoteId = focusMemberId?.takeIf { id -> row.foldedNotes.any { it.id == id } }
+    LaunchedEffect(canRead, lazyListState, row.id, focusMemberId, focusEpoch, backend) {
+        if (!canRead) return@LaunchedEffect
+        if (focusMemberId != null && lastFocusEpoch != focusEpoch) {
+            val index = row.focusIndex(focusMemberId, historyState.exchanges.size, supportsHistory)
+            if (index != null) lazyListState.scrollToItem(index)
+            lastFocusEpoch = focusEpoch
+        }
+        snapshotFlow {
+            val layout = lazyListState.layoutInfo
+            val visible = layout.visibleItemsInfo.mapNotNullTo(mutableSetOf()) { item ->
+                if (item.offset < layout.viewportEndOffset && item.offset + item.size > layout.viewportStartOffset) {
+                    item.key as? String
+                } else null
+            }
+            latestRow.visibleUnreadMembers(visible)
+        }.collect { members ->
+            for (member in members) {
+                reportFailure { backend.markSeen(member.macId, member.requestId) }
+            }
+        }
+    }
+
     val isHeaderScrolled = rememberIsHeaderScrolled(lazyListState)
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusRequesters = remember(primaryItem.id, questions.size) { List(questions.size) { FocusRequester() } }
+    val hasBody = messageBodyText.isNotBlank() || ask?.message?.files?.isNotEmpty() == true
+    val bodyIndex = currentRequestItemIndex + 1 + row.foldedNotes.size
+    fun jumpToQuestion(index: Int) {
+        focusedQuestionIndex = index
+        focusManager.clearFocus()
+        keyboard?.hide()
+        scope.launch {
+            lazyListState.animateScrollToItem(bodyIndex + (if (hasBody) 1 else 0) + index)
+            if (ask?.selectOnly == false && questions[index].options.isEmpty()) {
+                focusRequesters[index].requestFocus()
+                keyboard?.show()
+            }
+            flashingQuestionIndex = index
+            delay(700L)
+            if (flashingQuestionIndex == index) flashingQuestionIndex = null
+        }
+    }
+    val density = LocalDensity.current.density
+    fun revealBody(document: RequestDocument, top: Float, bottom: Float) {
+        document.viewport.scrollDelta(top, bottom, density)?.let { delta ->
+            scope.launch { lazyListState.animateScrollBy(delta) }
+        }
+    }
+
+    val counts = linkedMapOf<String, Int>()
+    val nativeHits = mutableMapOf<String, List<IntRange>>()
+    var selectedMatch by remember(findQuery, findCaseSensitive) { mutableStateOf<RequestMatch?>(null) }
+    for (member in row.members) {
+        key(member.id) {
+            val find = documents.getValue(member.id).controller.findController
+            val memberAsk = member.view?.ask
+            val plainText = when {
+                memberAsk?.isMarkdown == false -> if (member.id == primaryItem.id) messageBodyText else memberAsk.message.text
+                else -> null
+            }
+            if (plainText != null) {
+                val hits = remember(plainText, findQuery, findCaseSensitive) {
+                    if (findQuery.isEmpty()) emptyList() else FindMatcher.utf16Ranges(findQuery, plainText, findCaseSensitive)
+                }
+                nativeHits[member.id] = hits
+                counts[member.id] = hits.size
+            } else {
+                val state by find.state.collectAsState()
+                LaunchedEffect(find, findQuery, findCaseSensitive) { find.start(findQuery, findCaseSensitive) }
+                counts[member.id] = if (state.query == findQuery && state.caseSensitive == findCaseSensitive) state.totalMatches else 0
+            }
+        }
+    }
+    val matches = RequestMatches(counts)
+    fun documentIndex(id: String): Int {
+        val folded = row.foldedNotes.indexOfFirst { it.id == id }
+        return if (folded >= 0) currentRequestItemIndex + 1 + folded else bodyIndex
+    }
+    fun stepFind(direction: Int) {
+        val hit = matches.step(selectedMatch, direction) ?: return
+        selectedMatch?.takeIf { it.member != hit.member }?.let {
+            documents[it.member]?.controller?.findController?.select(null, navigate = false)
+        }
+        selectedMatch = hit
+        scope.launch {
+            val index = documentIndex(hit.member)
+            if (lazyListState.layoutInfo.visibleItemsInfo.none { it.index == index } || hit.member in nativeHits) {
+                lazyListState.scrollToItem(index)
+            }
+            if (hit.member !in nativeHits) documents.getValue(hit.member).controller.findController.select(hit.index)
+        }
+    }
+
+    fun openFile(source: String, file: AssetRef, index: Int?) {
+        fileSource = source
+        fileStack = listOf(file to index)
+    }
+    fun inlineConfig(member: InboxItem, groups: Map<String, AttachmentAnnotationGroup>): WebInlineFilesConfig {
+        val document = documents.getValue(member.id)
+        val config = buildRequestInlineFilesConfig(
+            inlineAssets = member.view?.inlineAssets.orEmpty(),
+            fallbackAssets = member.view?.ask?.message?.files.orEmpty(),
+            attachmentAnnotations = groups,
+            previewFiles = imagePreviewFiles,
+            originalFiles = imageOriginalFiles,
+            onOpenImage = { openImage(member.id, it) },
+            onOpenFile = { openFile(member.id, it, null) },
+            onUpgradeImage = { asset ->
+                scope.launch {
+                    try {
+                        val loaded = backend.downloadForViewing(member.macId, asset)
+                        if (loaded.isPreview) imagePreviewFiles[asset.assetId] = loaded.file
+                        else imageOriginalFiles[asset.assetId] = loaded.file
+                        document.controller.refreshInlineImage(asset.assetId)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        showError(error.message ?: context.getString(R.string.req_download_failed))
+                    }
+                }
+            },
+        )
+        return config.copy(onImageViewportChanged = document.viewport::update)
+    }
+
+    fun canAnnotate(member: InboxItem?): Boolean = member != null && drafts[member.id]?.ready == true &&
+        !busy && liveRow != null && member.view?.ask?.canAnnotate(macState?.caps, member.replyMode) == true
+
+    fun canAnnotateFiles(member: InboxItem?): Boolean =
+        canAnnotate(member) && macState?.caps?.attachmentAnnotations == true
+
+    fun requestBody(member: InboxItem, origin: BlockOrigin): RequestBody {
+        val owner = drafts.getValue(member.id)
+        val doc = documents.getValue(member.id)
+        val editable = canAnnotate(member)
+        val selected = selectedMatch?.takeIf { it.member == member.id }?.index
+        val pending = pendingAnnotationSelection?.takeIf { it.first == member.id }?.second
+        return RequestBody(
+            document = doc,
+            annotatable = editable,
+            allowsHtml = origin == BlockOrigin.MESSAGE && canAnnotateFiles(member) && macState?.caps?.htmlAnnotations == true,
+            annotations = owner.annotations.value,
+            remaining = owner.remainingMessages,
+            pendingAnchor = pending?.let { WebNoteAnchor(it.start, it.end) },
+            inlineFiles = inlineConfig(member, owner.attachmentAnnotations),
+            nativeHits = nativeHits[member.id].orEmpty(),
+            selectedHit = selected,
+            callbacks = WebMarkdownCallbacks(
+                onLinkClick = handleLinkClick,
+                onOpenWideBlock = { viewer.open(rowId, it, member.id, origin) },
+                onSettled = { if (selected != null) doc.controller.findController.select(selected) },
+                onAddAnnotation = { selection ->
+                    if (editable && owner.remainingMessages > 0) pendingAnnotationSelection = member.id to selection
+                },
+                onEditAnnotation = { id ->
+                    if (editable) editingMessageAnnotation = owner.annotations.value.firstOrNull { it.id == id }
+                        ?.let { member.id to it }
+                },
+                onNotesRelocated = { positions ->
+                    doc.pendingReveal?.let { id ->
+                        doc.pendingReveal = null
+                        scope.launch { doc.controller.revealNote(id) }
+                    }
+                    if (editable) {
+                        val offsets = positions.filter { it.located }.associateBy { it.id }
+                        owner.annotations.value = owner.annotations.value.map { note ->
+                            offsets[note.id]?.let { note.copy(start = it.start, end = it.end) } ?: note
+                        }
+                    }
+                },
+                onRevealRect = { top, bottom -> revealBody(doc, top, bottom) },
+            ),
+        )
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -872,7 +1127,11 @@ private fun RequestDetailPageContent(
                             showFind = !showFind
                             if (!showFind) {
                                 findQuery = ""
-                                webController.findController.stop()
+                            } else if (hasBody || confirm != null || row.foldedNotes.isNotEmpty()) {
+                                val first = currentRequestItemIndex + 1
+                                if (lazyListState.layoutInfo.visibleItemsInfo.none { it.index in first..bodyIndex }) {
+                                    scope.launch { lazyListState.scrollToItem(first) }
+                                }
                             }
                         },
                         modifier = Modifier.semantics { testTag = "request-find-toggle" },
@@ -898,6 +1157,7 @@ private fun RequestDetailPageContent(
                             )
                             if (agentKey != null) {
                                 DropdownMenuItem(
+                                    enabled = supportsHistory,
                                     text = { Text(stringResource(DesignR.string.session_history)) },
                                     leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null) },
                                     onClick = {
@@ -938,7 +1198,7 @@ private fun RequestDetailPageContent(
                                 }
                             }
                             HorizontalDivider()
-                            if (isMacOffline) {
+                            if (isMacOffline && liveRow != null) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(DesignR.string.remove_for_now)) },
                                     leadingIcon = { Icon(Icons.Rounded.RemoveCircleOutline, contentDescription = null) },
@@ -947,24 +1207,19 @@ private fun RequestDetailPageContent(
                                         showRemoveOfflineConfirm = true
                                     },
                                 )
-                            } else if (confirm != null && confirm.dismissIndex != null) {
+                            } else if (confirm?.dismissIndex != null) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(DesignR.string.dismiss)) },
                                     leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.danger) },
+                                    enabled = requestActions.confirm,
                                     onClick = {
                                         overflowOpen = false
-                                        scope.launch {
-                                            backend.submitConfirm(
-                                                macId = primaryItem.macId,
-                                                requestId = primaryItem.requestId,
-                                                dismiss = true,
-                                            )
-                                            appStore.recordSentReceipt(primaryItem.macId, primaryItem.requestId, primaryItem.displayTitle)
-                                        }
+                                        showDismiss = true
                                     },
                                 )
-                            } else {
+                            } else if (confirm == null && liveRow != null) {
                                 DropdownMenuItem(
+                                    enabled = requestActions.confirm && attachmentsReady,
                                     text = { Text(stringResource(DesignR.string.cancel_request), color = colors.danger) },
                                     leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.danger) },
                                     onClick = {
@@ -980,15 +1235,20 @@ private fun RequestDetailPageContent(
         },
         bottomBar = {
             when {
-                view == null -> Unit
+                view == null || !draft.ready || liveRow == null -> Unit
+                retryable != null -> SubmissionRecovery(
+                    reason = (retryable.second as SubmissionVerdict.Retryable).reason,
+                    canRetry = isMacOnline && !expired && attachmentsReady && !submittingLocal,
+                    onRetry = { recover(retryable.first, true) },
+                    onStop = { recover(retryable.first, false) },
+                )
                 confirm != null -> {
-                    val isExpired = confirm.expiresAt > 0L && System.currentTimeMillis() >= confirm.expiresAt
                     val canSubmitConfirm = RequestComposerLogic.canSubmitConfirm(
                         confirm = confirm,
                         selectedWireIndex = confirmSelectedIndex,
                         inputText = confirmInputText,
                         macOnline = isMacOnline,
-                        isExpired = isExpired,
+                        isExpired = expired,
                     )
                     val selectedChoiceRole = confirm.choices
                         .firstOrNull { it.wireIndex == confirmSelectedIndex }
@@ -1007,8 +1267,8 @@ private fun RequestDetailPageContent(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Button(
-                                onClick = { submitConfirm() },
-                                enabled = canSubmitConfirm && !isSendingAny && endedBanner == null,
+                                onClick = { submit() },
+                                enabled = canSubmitConfirm && canSend,
                                 shape = CircleShape,
                                 colors = requestPrimaryPillButtonColors(confirmTint, colors),
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
@@ -1030,8 +1290,8 @@ private fun RequestDetailPageContent(
                     }
                 }
                 isNotesOnlyPage -> {
-                    val hasAnyNoteDraft = row.notes.any { !noteReplies[it.id].isNullOrBlank() } || totalAnnotationCount > 0
-                    val willWake = row.notes.any { it.view?.ask?.noteReplyMode == NoteReplyMode.WAKE }
+                    val hasAnyNoteDraft = row.notes.any { drafts.getValue(it.id).hasReply }
+                    val willWake = row.notes.any { it.replyMode == NoteReplyMode.WAKE && drafts.getValue(it.id).hasReply }
                     NoteActionBar(
                         isGroup = row.notes.size > 1,
                         hasReplyOrAnnotations = hasAnyNoteDraft,
@@ -1039,7 +1299,10 @@ private fun RequestDetailPageContent(
                         isSending = isSendingAny,
                         isOffline = isMacOffline,
                         isEnded = endedBanner != null,
-                        onAction = { submitNotesOnly(wakeConfirmed = false) },
+                        canSend = canSend,
+                        annotationCount = totalAnnotationCount,
+                        onAnnotations = { showAnnotationList = true },
+                        onAction = { submit() },
                     )
                 }
                 ask != null -> {
@@ -1065,54 +1328,28 @@ private fun RequestDetailPageContent(
                         answeredCount = answeredCount,
                         totalQuestions = questions.size,
                         annotationCount = totalAnnotationCount,
-                        canSubmit = canSubmit,
+                        canSubmit = canSubmit && canSend,
                         isSending = isSendingAny,
-                        failedReason = failedState?.reason,
-                        failedSubmissionId = failedState?.clientMsgId,
+                        canUseMenu = canConfirmSend && (isExposed || directiveMenuOpen),
+                        onMenuChanged = { directiveMenuOpen = it },
                         isOffline = isMacOffline,
                         offlineMacName = primaryItem.macName,
                         isEnded = endedBanner != null,
-                        selectOnlyMissingIndex = selectOnlyMissing,
-                        quickReplies = ask.quickReplies,
+                        selectOnlyMissingIndex = selectOnlyMissing.takeIf { selectedTodoIds.isEmpty() },
+                        quickReplies = quickReplies,
                         directive = directive,
                         supportsAwayDirective = macState?.caps?.away == true,
                         onPrimaryClick = {
                             when (primaryAction) {
-                                is SendBarPrimaryAction.NextQuestion -> {
-                                    val targetIdx = primaryAction.targetIndex
-                                    focusedQuestionIndex = targetIdx
-                                    if (targetIdx == questions.lastIndex) reachedLastQuestion = true
-                                    scope.launch {
-                                        val listIdx = lazyListState.layoutInfo.totalItemsCount - 1
-                                        // Scroll to the target question key and trigger brief LandingFlash
-                                        val targetItemOffset = (currentRequestItemIndex + 2 + row.notes.size + targetIdx)
-                                            .coerceAtMost(listIdx.coerceAtLeast(0))
-                                        lazyListState.animateScrollToItem(targetItemOffset)
-                                        flashingQuestionIndex = targetIdx
-                                        delay(700L)
-                                        if (flashingQuestionIndex == targetIdx) flashingQuestionIndex = null
-                                    }
-                                }
-                                is SendBarPrimaryAction.Send -> submitAsk()
+                                is SendBarPrimaryAction.NextQuestion -> jumpToQuestion(primaryAction.targetIndex)
+                                is SendBarPrimaryAction.Send -> submit()
                             }
                         },
-                        onQuickReply = { replyText -> submitAsk(overrideQuickReply = replyText) },
-                        onSelectDirective = { directive = it },
-                        onOpenAnnotations = { showAnnotationList = true },
-                        onJumpToQuestion = { targetIdx ->
-                            focusedQuestionIndex = targetIdx
-                            scope.launch {
-                                val targetItemOffset = (currentRequestItemIndex + 2 + row.notes.size + targetIdx)
-                                    .coerceAtMost((lazyListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
-                                lazyListState.animateScrollToItem(targetItemOffset)
-                                flashingQuestionIndex = targetIdx
-                                delay(700L)
-                                if (flashingQuestionIndex == targetIdx) flashingQuestionIndex = null
-                            }
-                        },
+                        onQuickReply = { submit(PageAction(quickReply = it)) },
+                        onSelectDirective = { if (!busy) directive = it },
+                        onOpenAnnotations = { if (!busy) showAnnotationList = true },
+                        onJumpToQuestion = ::jumpToQuestion,
                         onRemoveForNow = { showRemoveOfflineConfirm = true },
-                        onRetrySubmission = { id -> scope.launch { runCatching { backend.retrySubmission(id) } } },
-                        onDiscardSubmission = { id -> scope.launch { runCatching { backend.discardSubmission(id) } } },
                         onTypingChanged = { isTyping = it },
                     )
                 }
@@ -1128,23 +1365,16 @@ private fun RequestDetailPageContent(
                 if (showFind) {
                     FindBar(
                         query = findQuery,
-                        onQueryChange = { q ->
-                            findQuery = q
-                            webController.findController.start(q, findCaseSensitive)
-                        },
+                        onQueryChange = { findQuery = it },
                         caseSensitive = findCaseSensitive,
-                        onCaseSensitiveChange = { cs ->
-                            findCaseSensitive = cs
-                            webController.findController.start(findQuery, cs)
-                        },
-                        total = webFindState.totalMatches,
-                        position = webFindState.currentIndex?.plus(1),
-                        onPrevious = { webController.findController.previous() },
-                        onNext = { webController.findController.next() },
+                        onCaseSensitiveChange = { findCaseSensitive = it },
+                        total = matches.total,
+                        position = matches.position(selectedMatch),
+                        onPrevious = { stepFind(-1) },
+                        onNext = { stepFind(1) },
                         onDismiss = {
                             showFind = false
                             findQuery = ""
-                            webController.findController.stop()
                         },
                     )
                 }
@@ -1152,347 +1382,237 @@ private fun RequestDetailPageContent(
                 if (endedBanner != null) {
                     EndedStateBanner(
                         banner = endedBanner,
-                        hasNextRequest = nextNeighbor != null,
+                        hasNextRequest = nextPage != null,
                         autoAdvance = autoAdvance,
                         onStay = { appStore.pauseEndedCountdownToStay() },
-                        onAdvanceOrClose = {
-                            if (nextNeighbor != null) onSelectNeighbor(nextNeighbor) else onBack()
-                        },
+                        onClose = onBack,
+                        onAdvanceOrClose = { nextPage?.let(onSelectNeighbor) ?: onBack() },
                     )
                 }
 
-                if (view == null) {
+                if (liveRow != null) {
+                    val issues = liveRow.members.mapNotNull { it.rejection?.reason } + drafts.values.mapNotNull { it.saveError }
+                    for (issue in issues.distinct()) {
+                        Text(issue, color = colors.danger, modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin))
+                    }
+                    if (unavailableReply) Text(stringResource(R.string.req_unavailable), color = colors.danger)
+                    else if (needsNoteContent) Text(stringResource(R.string.req_note_content), color = colors.danger)
+                    if (liveRow.members.any { it.view?.escalated == true || it.summary.escalated }) {
+                        EscalatedAwayStatus(snapshot.engine.awayOverview, macState, agentKey, backend)
+                    }
+                }
+                if (view == null || !draft.ready) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 } else {
                     ReadableWidthContainer(modifier = Modifier.weight(1f)) {
-                        LazyColumn(
-                            state = lazyListState,
-                            contentPadding = PaddingValues(
-                                horizontal = AskHumanSpacing.pageMargin,
-                                vertical = 12.dp,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .alpha(if (endedBanner != null) 0.6f else 1f),
-                        ) {
-                            // 1. Upward pull-for-history header & earlier exchanges
-                            if (agentKey != null) {
-                                item(key = "session-history-pull") {
-                                    SessionHistoryPullRow(
-                                        state = historyState,
-                                        onLoadMore = { loadMoreSessionHistory() },
-                                    )
-                                }
-                                items(historyState.exchanges, key = { "hist-${it.id}" }) { exchange ->
-                                    SessionExchangeCard(
-                                        exchange = exchange,
-                                        onOpenPicture = { pic -> activeGalleryStartAssetId = pic.assetId },
-                                        onOpenTodoRef = { tid -> onOpenTodoRef(primaryItem.macId, tid) },
-                                        onOpenLink = { url -> activeLinkPrompt = linkPromptTargetFor(url) },
-                                    )
-                                }
-                                if (historyState.exchanges.isNotEmpty()) {
-                                    item(key = "current-request-divider") {
-                                        CurrentRequestDivider()
+                        SessionThreadView(supportsHistory, historyState, ::loadMoreSessionHistory) {
+                            LazyColumn(
+                                state = lazyListState,
+                                contentPadding = PaddingValues(
+                                    horizontal = AskHumanSpacing.pageMargin,
+                                    vertical = 12.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .alpha(if (endedBanner != null) 0.6f else 1f),
+                            ) {
+                                // 1. Upward pull-for-history header & earlier exchanges
+                                if (supportsHistory) {
+                                    item(key = "session-history-pull") {
+                                        SessionHistoryPullRow(
+                                            state = historyState,
+                                            onLoadMore = { loadMoreSessionHistory() },
+                                        )
+                                    }
+                                    items(historyState.exchanges, key = { "hist-${it.id}" }) { exchange ->
+                                        SessionExchangeCard(
+                                            exchange = exchange,
+                                            onOpenPicture = { pic -> openImage("history", pic, exchange.pictures) },
+                                            onOpenTodoRef = { tid -> onOpenTodoRef(primaryItem.macId, tid) },
+                                            onOpenLink = onOpenLink,
+                                        )
+                                    }
+                                    if (historyState.exchanges.isNotEmpty()) {
+                                        item(key = "current-request-divider") {
+                                            CurrentRequestDivider()
+                                        }
                                     }
                                 }
-                            }
 
-                            // 2. Request Header Card
-                            item(key = "request-header") {
-                                RequestHeaderCard(
-                                    item = primaryItem,
-                                    mark = sessionMark,
-                                    onOpenSessionInfo = { showSessionInfo = true },
-                                )
-                            }
+                                // 2. Request Header Card
+                                item(key = "request-header") {
+                                    RequestHeaderCard(
+                                        item = primaryItem,
+                                        mark = sessionMark,
+                                        onOpenSessionInfo = { showSessionInfo = true },
+                                    )
+                                }
 
-                            // 3. Folded Notes / Away Reports (when folded with a Question or multiple Notes)
-                            val foldedNotes = if (row.question != null || row.notes.size > 1) row.notes else emptyList()
-                            items(foldedNotes, key = { "note-${it.id}" }) { noteItem ->
-                                val noteInlineConfig = remember(
-                                    noteItem.view?.inlineAssets,
-                                    imagePreviewFiles.size,
-                                    imageOriginalFiles.size,
-                                ) {
-                                    buildRequestInlineFilesConfig(
-                                        inlineAssets = noteItem.view?.inlineAssets.orEmpty(),
-                                        fallbackAssets = noteItem.view?.ask?.message?.files.orEmpty(),
-                                        attachmentAnnotations = emptyMap(),
-                                        previewFiles = imagePreviewFiles,
-                                        originalFiles = imageOriginalFiles,
-                                        onOpenImage = { img -> activeGalleryStartAssetId = img.assetId },
-                                        onOpenFile = { asset -> activeFileViewer = asset to 0 },
-                                        onUpgradeImage = { asset ->
-                                            scope.launch {
-                                                runCatching {
-                                                    val viewable = backend.downloadForViewing(noteItem.macId, asset)
-                                                    if (viewable.isPreview) {
-                                                        imagePreviewFiles[asset.assetId] = viewable.file
-                                                        imageDownloadStates.putIfAbsent(asset.assetId, OriginalDownloadState.Idle)
-                                                    } else {
-                                                        imageOriginalFiles[asset.assetId] = viewable.file
-                                                        imageDownloadStates[asset.assetId] = OriginalDownloadState.NotNeeded
-                                                    }
-                                                }
-                                            }
+                                // 3. Folded Notes / Away Reports (when folded with a Question or multiple Notes)
+                                items(row.foldedNotes, key = { "note-${it.id}" }) { noteItem ->
+                                    val session = drafts.getValue(noteItem.id)
+                                    val reply = session.items.value.firstOrNull() ?: QuestionComposerItem()
+                                    NoteVisitCard(
+                                        modifier = if (noteItem.id == focusedNoteId) {
+                                            Modifier.border(2.dp, colors.accent, RoundedCornerShape(AskHumanRadii.card))
+                                        } else Modifier,
+                                        noteItem = noteItem,
+                                        isGrouped = row.isGroup,
+                                        item = reply,
+                                        actions = attachmentActions(noteItem, 0),
+                                        canReceive = canSend && !session.hasReply,
+                                        attachmentAnnotations = session.attachmentAnnotations,
+                                        isEditingReply = editingNoteId == noteItem.id,
+                                        onStartEditReply = { editingNoteId = noteItem.id },
+                                        onReplyTextChange = { text ->
+                                            if (text.length <= Wire.MAX_ANSWER_TEXT_CHARS) session.changeItem(0) { it.copy(text = text) }
                                         },
+                                        onClearReply = { session.changeItem(0) { it.copy(text = "") } },
+                                        onMarkReceived = { submit(PageAction(onlyNote = noteItem.id)) },
+                                        onOpenImageAttachment = { openImage(noteItem.id, it) },
+                                        onOpenFileAttachment = { file, idx -> openFile(noteItem.id, file, idx) },
+                                        body = requestBody(noteItem, BlockOrigin.FOLDED_NOTE),
+                                        onTypingChanged = { isTyping = it },
                                     )
                                 }
-                                NoteVisitCard(
-                                    noteItem = noteItem,
-                                    isGrouped = row.isGroup,
-                                    replyText = noteReplies[noteItem.id].orEmpty(),
-                                    isEditingReply = editingNoteId == noteItem.id,
-                                    onStartEditReply = { editingNoteId = noteItem.id },
-                                    onReplyTextChange = { noteReplies[noteItem.id] = it },
-                                    onClearReply = { noteReplies.remove(noteItem.id) },
-                                    onMarkReceived = {
-                                        scope.launch {
-                                            runCatching {
-                                                backend.submitAnswer(
-                                                    macId = noteItem.macId,
-                                                    requestId = noteItem.requestId,
-                                                    action = AnswerSubmit.ACTION_SEND,
-                                                    answers = RequestComposerLogic.noteSubmitAnswers(noteItem.view?.ask, ""),
+
+                                // 4. Main Confirm OR Ask Body & Questions
+                                if (confirm != null) {
+                                    item(key = "confirm-content") {
+                                        ConfirmRequestContent(
+                                            confirm = confirm,
+                                            nowMs = nowMs,
+                                            enabled = requestActions.surface,
+                                            files = view.inlineAssets.mapNotNull { it.asset }.distinctBy { it.assetId },
+                                            inlineFiles = inlineConfig(primaryItem, emptyMap()),
+                                            onOpenImage = { openImage(primaryItem.id, it) },
+                                            onOpenFile = { file, idx -> openFile(primaryItem.id, file, idx) },
+                                            onRevealRect = { top, bottom -> revealBody(documents.getValue(primaryItem.id), top, bottom) },
+                                            selectedWireIndex = confirmSelectedIndex,
+                                            inputText = confirmInputText,
+                                            webController = documents.getValue(primaryItem.id).controller,
+                                            onSelectChoice = { confirmSelectedIndex = it },
+                                            onInputChange = { confirmInputText = it },
+                                            onTypingChanged = { isTyping = it },
+                                            onOpenWideBlock = { viewer.open(rowId, it, primaryItem.id, BlockOrigin.CONFIRM) },
+                                            onLinkClick = handleLinkClick,
+                                        )
+                                    }
+                                } else if (ask != null && (!ask.isNote || row.foldedNotes.isEmpty())) {
+                                    // Message body card
+                                    if (messageBodyText.isNotBlank() || ask.message.files.isNotEmpty()) {
+                                        item(key = "message-card") {
+                                            RequestMessageCard(
+                                                requestView = view,
+                                                bodyText = messageBodyText,
+                                                isMarkdown = ask.isMarkdown,
+                                                isNote = ask.isNote,
+                                                isAwayReport = ask.awayReport,
+                                                body = requestBody(primaryItem, BlockOrigin.MESSAGE),
+                                                attachmentAnnotations = attachmentAnnotations,
+                                                onOpenImageAttachment = { openImage(primaryItem.id, it) },
+                                                onOpenFileAttachment = { f, idx -> openFile(primaryItem.id, f, idx) },
+                                            )
+                                        }
+                                    }
+
+                                    if (ask.isNote && (primaryItem.replyMode != NoteReplyMode.OFF || draft.hasReply)) {
+                                        item(key = "note-editor-${primaryItem.id}") {
+                                            val reply = questionItems.single()
+                                            val actions = attachmentActions(primaryItem, 0)
+                                            Column {
+                                                RequestInsetTextField(
+                                                    value = reply.text,
+                                                    onValueChange = { text ->
+                                                        if (text.length <= Wire.MAX_ANSWER_TEXT_CHARS) draft.changeItem(0) { it.copy(text = text) }
+                                                    },
+                                                    enabled = actions.enabled,
+                                                    placeholder = stringResource(DesignR.string.reply_to_this_note),
+                                                    modifier = Modifier.semantics { testTag = "note-input-${primaryItem.requestId}" },
+                                                    onFocusChanged = { isTyping = it },
                                                 )
+                                                ReplyAttachmentStrip(reply, actions)
                                             }
                                         }
-                                    },
-                                    onOpenImageAttachment = { img -> activeGalleryStartAssetId = img.assetId },
-                                    onOpenFileAttachment = { f, idx -> activeFileViewer = f to idx },
-                                    onOpenWideBlock = { wb -> activeWideBlock = wb },
-                                    onLinkClick = handleLinkClick,
-                                    onTypingChanged = { isTyping = it },
-                                    inlineFilesConfig = noteInlineConfig,
-                                )
-                            }
-
-                            // 4. Main Confirm OR Ask Body & Questions
-                            if (confirm != null) {
-                                item(key = "confirm-content") {
-                                    ConfirmRequestContent(
-                                        confirm = confirm,
-                                        selectedWireIndex = confirmSelectedIndex,
-                                        inputText = confirmInputText,
-                                        webController = webController,
-                                        onSelectChoice = { confirmSelectedIndex = it },
-                                        onInputChange = { confirmInputText = it },
-                                        onTypingChanged = { isTyping = it },
-                                        onOpenWideBlock = { activeWideBlock = it },
-                                        onLinkClick = handleLinkClick,
-                                    )
-                                }
-                            } else if (ask != null && (!ask.isNote || foldedNotes.isEmpty())) {
-                                // Message body card
-                                if (messageBodyText.isNotBlank() || ask.message.files.isNotEmpty()) {
-                                    item(key = "message-card") {
-                                        val pendingAnchor = pendingAnnotationSelection?.let {
-                                            WebNoteAnchor(it.start, it.end)
-                                        }
-                                        val messageInlineFilesConfig = remember(
-                                            view.inlineAssets,
-                                            ask.message.files,
-                                            attachmentAnnotations.toMap(),
-                                            imagePreviewFiles.size,
-                                            imageOriginalFiles.size,
-                                        ) {
-                                            buildRequestInlineFilesConfig(
-                                                inlineAssets = view.inlineAssets,
-                                                fallbackAssets = ask.message.files,
-                                                attachmentAnnotations = attachmentAnnotations,
-                                                previewFiles = imagePreviewFiles,
-                                                originalFiles = imageOriginalFiles,
-                                                onOpenImage = { img -> activeGalleryStartAssetId = img.assetId },
-                                                onOpenFile = { asset -> activeFileViewer = asset to 0 },
-                                                onUpgradeImage = { asset ->
-                                                    scope.launch {
-                                                        runCatching {
-                                                            val viewable = backend.downloadForViewing(primaryItem.macId, asset)
-                                                            if (viewable.isPreview) {
-                                                                imagePreviewFiles[asset.assetId] = viewable.file
-                                                                imageDownloadStates.putIfAbsent(asset.assetId, OriginalDownloadState.Idle)
-                                                            } else {
-                                                                imageOriginalFiles[asset.assetId] = viewable.file
-                                                                imageDownloadStates[asset.assetId] = OriginalDownloadState.NotNeeded
-                                                            }
-                                                            webController.refreshInlineImage(asset.assetId)
-                                                        }
-                                                    }
-                                                },
-                                            )
-                                        }
-                                        RequestMessageCard(
-                                            requestView = view,
-                                            bodyText = messageBodyText,
-                                            isMarkdown = ask.isMarkdown,
-                                            isNote = ask.isNote,
-                                            isAwayReport = ask.awayReport,
-                                            annotatable = ask.annotatable && endedBanner == null,
-                                            annotations = annotations,
-                                            pendingAnchor = pendingAnchor,
-                                            attachmentAnnotations = attachmentAnnotations,
-                                            inlineFilesConfig = messageInlineFilesConfig,
-                                            webController = webController,
-                                            onAddAnnotation = { sel ->
-                                                if (annotations.size < MAX_MESSAGE_ANNOTATIONS) {
-                                                    pendingAnnotationSelection = sel
-                                                }
-                                            },
-                                            onEditAnnotation = { noteId ->
-                                                editingMessageAnnotation = annotations.firstOrNull { it.id == noteId }
-                                            },
-                                            onOpenWideBlock = { activeWideBlock = it },
-                                            onLinkClick = handleLinkClick,
-                                            onOpenImageAttachment = { img -> activeGalleryStartAssetId = img.assetId },
-                                            onOpenFileAttachment = { f, idx -> activeFileViewer = f to idx },
-                                        )
                                     }
-                                }
 
-                                // Question cards
-                                if (!ask.isNote) {
-                                    items(questions.indices.toList(), key = { "question-$it" }) { qIdx ->
-                                        val question = questions[qIdx]
-                                        val qItem = questionItems.getOrNull(qIdx) ?: QuestionComposerItem()
-                                        QuestionCard(
-                                            questionIndex = qIdx,
-                                            totalQuestions = questions.size,
-                                            question = question,
-                                            item = qItem,
-                                            singleSelect = ask.single,
-                                            selectOnly = ask.selectOnly,
-                                            isDirectAsk = isDirectAsk,
-                                            flashing = flashingQuestionIndex == qIdx,
-                                            uploadProgress = uploadProgress,
-                                            onToggleOption = { optIdx ->
-                                                focusedQuestionIndex = qIdx
-                                                questionItems = questionItems.toMutableList().also { list ->
-                                                    val cur = list[qIdx]
-                                                    list[qIdx] = cur.copy(
-                                                        selected = RequestComposerLogic.toggleOptionSelection(
-                                                            current = cur.selected,
-                                                            optionIndex = optIdx,
-                                                            singleSelect = ask.single,
-                                                        ),
-                                                    )
-                                                }
-                                            },
-                                            onTextChange = { nextText ->
-                                                focusedQuestionIndex = qIdx
-                                                if (nextText.length <= Wire.MAX_ANSWER_TEXT_CHARS) {
+                                    // Question cards
+                                    if (!ask.isNote) {
+                                        items(questions.indices.toList(), key = { "question-$it" }) { qIdx ->
+                                            val question = questions[qIdx]
+                                            val qItem = questionItems.getOrNull(qIdx) ?: QuestionComposerItem()
+                                            QuestionCard(
+                                                questionIndex = qIdx,
+                                                totalQuestions = questions.size,
+                                                question = question,
+                                                item = qItem,
+                                                singleSelect = ask.single,
+                                                selectOnly = ask.selectOnly,
+                                                isDirectAsk = isDirectAsk,
+                                                flashing = flashingQuestionIndex == qIdx,
+                                                uploadProgress = uploadProgress,
+                                                onToggleOption = { optIdx ->
+                                                    focusedQuestionIndex = qIdx
+                                                    selectedTodoIds = selectedTodoIds.afterOptionSelection(ask.single)
                                                     questionItems = questionItems.toMutableList().also { list ->
-                                                        list[qIdx] = list[qIdx].copy(text = nextText)
-                                                    }
-                                                }
-                                            },
-                                            onFocusChange = { focused ->
-                                                isTyping = focused
-                                                if (focused) focusedQuestionIndex = qIdx
-                                            },
-                                            onTakePhoto = {
-                                                launchCameraForQuestion(qIdx)
-                                            },
-                                            onPickPhotos = {
-                                                activePickerQuestionIndex = qIdx
-                                                photoPickerLauncher.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                                                )
-                                            },
-                                            onPickFiles = {
-                                                activePickerQuestionIndex = qIdx
-                                                filePickerLauncher.launch(arrayOf("*/*"))
-                                            },
-                                            onAnnotateReplyImage = { att ->
-                                                activeReplyGalleryTarget = qIdx to att.id
-                                            },
-                                            onRemoveAttachment = { attId ->
-                                                questionItems = questionItems.toMutableList().also { list ->
-                                                    list[qIdx] = list[qIdx].copy(
-                                                        attachments = list[qIdx].attachments.filterNot { it.id == attId },
-                                                    )
-                                                }
-                                            },
-                                        )
-                                    }
-
-                                    // Inline Todos picker card (TodoPickCard / TodoQueueRows)
-                                    if (projectTodos.isNotEmpty() || ask.listsTodoQueue) {
-                                        item(key = "inline-todos") {
-                                            InlineTodoPickCard(
-                                                todos = projectTodos,
-                                                selectedTodoIds = selectedTodoIds,
-                                                inlineExpanded = ask.listsTodoQueue,
-                                                singleSelect = ask.todoQueue && !ask.whatsNext,
-                                                onToggleTodo = { tid ->
-                                                    selectedTodoIds = if (ask.todoQueue && !ask.whatsNext) {
-                                                        if (tid in selectedTodoIds) emptySet() else setOf(tid)
-                                                    } else {
-                                                        if (tid in selectedTodoIds) selectedTodoIds - tid else selectedTodoIds + tid
-                                                    }
-                                                },
-                                                onCompleteTodo = { todo ->
-                                                    val previous = projectTodos
-                                                    projectTodos = projectTodos.filterNot { it.id == todo.id }
-                                                    selectedTodoIds = selectedTodoIds - todo.id
-                                                    scope.launch {
-                                                        val res = snackbarHostState.showSnackbar(
-                                                            message = context.getString(
-                                                                DesignR.string.completed_arg,
-                                                                todo.text.take(40),
+                                                        val cur = list[qIdx]
+                                                        list[qIdx] = cur.copy(
+                                                            selected = RequestComposerLogic.toggleOptionSelection(
+                                                                current = cur.selected,
+                                                                optionIndex = optIdx,
+                                                                singleSelect = ask.single,
                                                             ),
-                                                            actionLabel = context.getString(DesignR.string.undo),
-                                                            duration = SnackbarDuration.Short,
                                                         )
-                                                        if (res == SnackbarResult.ActionPerformed) {
-                                                            projectTodos = previous
-                                                        } else {
-                                                            runCatching {
-                                                                backend.todoApply(
-                                                                    primaryItem.macId,
-                                                                    RequestComposerLogic.buildInlineTodoCompleteOp(
-                                                                        projectKey = primaryItem.summary.project.key,
-                                                                        todoId = todo.id,
-                                                                    ),
-                                                                )
-                                                            }
+                                                    }
+                                                },
+                                                onTextChange = { nextText ->
+                                                    focusedQuestionIndex = qIdx
+                                                    if (nextText.length <= Wire.MAX_ANSWER_TEXT_CHARS) {
+                                                        questionItems = questionItems.toMutableList().also { list ->
+                                                            list[qIdx] = list[qIdx].copy(text = nextText)
                                                         }
                                                     }
                                                 },
-                                                onDeleteTodo = { todo ->
-                                                    projectTodos = projectTodos.filterNot { it.id == todo.id }
-                                                    selectedTodoIds = selectedTodoIds - todo.id
-                                                    scope.launch {
-                                                        runCatching {
-                                                            backend.todoApply(
-                                                                primaryItem.macId,
-                                                                RequestComposerLogic.buildInlineTodoRemoveOp(
-                                                                    projectKey = primaryItem.summary.project.key,
-                                                                    todoId = todo.id,
-                                                                ),
-                                                            )
-                                                        }
-                                                    }
+                                                onFocusChange = { focused ->
+                                                    isTyping = focused
+                                                    if (focused) focusedQuestionIndex = qIdx
                                                 },
-                                                onAddTodo = { text ->
-                                                    scope.launch {
-                                                        runCatching {
-                                                            val ack = backend.todoApply(
-                                                                primaryItem.macId,
-                                                                RequestComposerLogic.buildInlineTodoAddOp(
-                                                                    projectKey = primaryItem.summary.project.key,
-                                                                    text = text,
-                                                                ),
-                                                            )
-                                                            ack.list?.pending?.let { projectTodos = it }
-                                                        }
-                                                    }
-                                                },
-                                                onTypingChanged = { isTyping = it },
+                                                actions = attachmentActions(primaryItem, qIdx),
+                                                focusRequester = focusRequesters[qIdx],
                                             )
+                                        }
+
+                                        // Inline Todos picker card (TodoPickCard / TodoQueueRows)
+                                        if (projectTodos.isNotEmpty() || ask.listsTodoQueue) {
+                                            item(key = "inline-todos") {
+                                                InlineTodoPickCard(
+                                                    todos = projectTodos,
+                                                    selectedTodoIds = selectedTodoIds,
+                                                    inlineExpanded = ask.listsTodoQueue,
+                                                    singleSelect = ask.single || (ask.todoQueue && !ask.whatsNext),
+                                                    enabled = !busy && liveRow != null,
+                                                    onToggleTodo = { tid ->
+                                                        val single = ask.single || (ask.todoQueue && !ask.whatsNext)
+                                                        selectedTodoIds = when {
+                                                            tid in selectedTodoIds -> selectedTodoIds - tid
+                                                            single -> setOf(tid)
+                                                            else -> selectedTodoIds + tid
+                                                        }
+                                                        if (tid in selectedTodoIds) questionItems = questionItems.afterTodoSelection(ask.single)
+                                                    },
+                                                    onCompleteTodo = { todo ->
+                                                        writeTodo(RequestComposerLogic.buildInlineTodoCompleteOp(projectKey, todo.id), todo)
+                                                    },
+                                                    onDeleteTodo = { deleteTodo = it },
+                                                    onAddTodo = { text, done ->
+                                                        writeTodo(RequestComposerLogic.buildInlineTodoAddOp(projectKey, text), done = done)
+                                                    },
+                                                    onTypingChanged = { isTyping = it },
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1530,44 +1650,46 @@ private fun RequestDetailPageContent(
         )
     }
 
-    val addSel = pendingAnnotationSelection
-    if (addSel != null) {
+    pendingAnnotationSelection?.let { (id, selection) ->
+        val owner = drafts[id] ?: return@let
+        val doc = documents.getValue(id)
+        fun dismissSelection() {
+            doc.controller.clearSelection()
+            pendingAnnotationSelection = null
+        }
         AnnotationEditorDialog(
-            quote = addSel.quote,
+            quote = selection.quote,
             initialNote = "",
             isEditing = false,
-            onSave = { noteText ->
-                val nextId = (annotations.maxOfOrNull { it.id } ?: 0) + 1
-                annotations = annotations + MessageAnnotationDraft(
-                    id = nextId,
-                    start = addSel.start,
-                    end = addSel.end,
-                    quote = addSel.quote,
-                    note = noteText,
-                )
-                webController.clearSelection()
-                pendingAnnotationSelection = null
+            onSave = { text ->
+                if (owner.remainingMessages > 0 && canAnnotate(row.members.firstOrNull { it.id == id })) {
+                    val notes = owner.annotations.value
+                    owner.annotations.value = notes + MessageAnnotationDraft(
+                        id = (notes.maxOfOrNull { it.id } ?: 0) + 1,
+                        start = selection.start, end = selection.end, quote = selection.quote, note = text,
+                    )
+                } else showError(context.getString(R.string.req_changed))
+                dismissSelection()
             },
             onDelete = null,
-            onDismiss = {
-                webController.clearSelection()
-                pendingAnnotationSelection = null
-            },
+            onDismiss = ::dismissSelection,
         )
     }
 
-    val editAnn = editingMessageAnnotation
-    if (editAnn != null) {
+    editingMessageAnnotation?.let { (memberId, editAnn) ->
+        val owner = drafts[memberId] ?: return@let
         AnnotationEditorDialog(
             quote = editAnn.quote,
             initialNote = editAnn.note,
             isEditing = true,
             onSave = { updatedNote ->
-                annotations = annotations.map { if (it.id == editAnn.id) it.copy(note = updatedNote) else it }
+                owner.annotations.value = owner.annotations.value.map {
+                    if (it.id == editAnn.id) it.copy(note = updatedNote) else it
+                }
                 editingMessageAnnotation = null
             },
             onDelete = {
-                annotations = annotations.filterNot { it.id == editAnn.id }
+                owner.annotations.value = owner.annotations.value.filterNot { it.id == editAnn.id }
                 editingMessageAnnotation = null
             },
             onDismiss = { editingMessageAnnotation = null },
@@ -1576,44 +1698,49 @@ private fun RequestDetailPageContent(
 
     if (showAnnotationList) {
         AnnotationListSheet(
-            messageAnnotations = annotations,
-            attachmentAnnotations = attachmentAnnotations,
-            onRevealMessageAnnotation = { noteId ->
-                scope.launch { webController.revealNote(noteId) }
+            messageAnnotations = drafts.mapValues { it.value.annotations.value },
+            groups = annotationGroups,
+            onRevealMessageAnnotation = { member, noteId ->
+                scope.launch {
+                    val doc = documents.getValue(member)
+                    lazyListState.scrollToItem(documentIndex(member))
+                    if (!doc.controller.revealNote(noteId)) doc.pendingReveal = noteId
+                }
             },
-            onEditMessageAnnotation = { ann ->
+            onEditMessageAnnotation = { member, ann ->
                 showAnnotationList = false
-                editingMessageAnnotation = ann
+                editingMessageAnnotation = member to ann
             },
-            onDeleteMessageAnnotation = { noteId ->
-                annotations = annotations.filterNot { it.id == noteId }
+            onDeleteMessageAnnotation = { member, noteId ->
+                val owner = drafts.getValue(member)
+                owner.annotations.value = owner.annotations.value.filterNot { it.id == noteId }
             },
-            onDeleteAttachmentGroup = { key ->
-                attachmentAnnotations.remove(key)
-            },
+            onUpdateGroup = { member, group -> drafts.getValue(member).updateGroup(group) },
             onDismiss = { showAnnotationList = false },
         )
     }
 
     // Wide Block Viewer Dialog (Tables, Code, Mermaid, Inline HTML with annotations!)
-    val wb = activeWideBlock
-    if (wb != null) {
-        val htmlContent = wb.content as? WideBlockContent.Html
-        val htmlBlockIdx = htmlContent?.blockIndex
-        val htmlTargetKey = htmlBlockIdx?.let { "inline-html:$it" }
+    if (activeWideBlock != null) {
+        val wb = activeWideBlock.item
+        val target = activeWideBlock.target?.takeIf { activeWideBlock.requestId == primaryItem.id }
+        val htmlBlockIdx = target?.blockIndex
+        val htmlTargetKey = target?.let { "html:${it.stableKey}" }
         val htmlGroup = htmlTargetKey?.let { attachmentAnnotations[it] as? AttachmentAnnotationGroup.Html }
         val webHtmlEntries = remember(htmlGroup) {
             htmlGroup?.entries?.map { it.toWebHtmlEntry(htmlGroup.viewport) }.orEmpty()
         }
+        val allowsHtml = target != null && canAnnotateFiles(primaryItem) && macState?.caps?.htmlAnnotations == true
+        val canAddHtml = allowsHtml && draft.remainingForTarget(webHtmlEntries.size) > 0
         WideBlockViewerDialog(
             item = wb,
-            onDismiss = { activeWideBlock = null },
+            onDismiss = { viewer.close(rowId) },
             darkTheme = colors.isDark,
-            allowsHtmlAnnotations = ask?.annotatable == true && htmlBlockIdx != null && endedBanner == null,
+            allowsHtmlAnnotations = allowsHtml,
             htmlEntries = webHtmlEntries,
-            canAddHtmlAnnotation = webHtmlEntries.size < MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET,
+            canAddHtmlAnnotation = canAddHtml,
             onAddHtmlAnnotation = { payload, viewport, note ->
-                if (htmlBlockIdx != null && htmlTargetKey != null) {
+                if (canAddHtml && htmlBlockIdx != null && htmlTargetKey != null) {
                     val cur = htmlGroup?.entries.orEmpty()
                     val nextNum = (cur.maxOfOrNull { it.number } ?: 0) + 1
                     val entry = ProtocolHtmlEntry(
@@ -1649,20 +1776,44 @@ private fun RequestDetailPageContent(
         )
     }
 
+    var shareFailure by remember(activeGalleryStartAssetId, activeReplyGalleryTarget) {
+        mutableStateOf<Pair<String, () -> Unit>?>(null)
+    }
+    fun shareImage(mime: String, prepare: suspend () -> File) {
+        shareFailure = null
+        scope.launch {
+            try {
+                val file = prepare()
+                if (!ExternalFileOpener.shareFile(context, file, mime, context.getString(DesignR.string.share))) {
+                    shareFailure = context.getString(R.string.req_file_failed) to { shareImage(mime, prepare) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val message = error.localizedMessage ?: context.getString(R.string.req_file_failed)
+                shareFailure = message to { shareImage(mime, prepare) }
+            }
+        }
+    }
+
     // Incoming Image Gallery Dialog (preview-first + Original download + vector Box/Arrow/Pin marks!)
     val galleryStartId = activeGalleryStartAssetId
     if (galleryStartId != null) {
-        val allIncomingImages = remember(view, historyState.exchanges) {
-            val fromAsk = view?.ask?.message?.files.orEmpty().filter { it.isImage || it.mime.startsWith("image/") }
-            val fromInline = view?.inlineAssets.orEmpty().mapNotNull { it.asset }.filter { it.isImage }
-            val fromHistory = historyState.exchanges.flatMap { it.pictures }
-            (fromAsk + fromInline + fromHistory).distinctBy { it.assetId }
+        val source = row.members.firstOrNull { it.id == gallerySource }
+        val sourceDraft = drafts[gallerySource]
+        val galleryGroups = sourceDraft?.attachmentAnnotations
+        val allIncomingImages = if (galleryImages.isNotEmpty()) galleryImages else {
+            (source?.view?.ask?.message?.files.orEmpty() + source?.view?.inlineAssets.orEmpty().mapNotNull { it.asset })
+                .filter { it.isImage || it.mime.startsWith("image/", true) }.distinctBy { it.assetId }
+        }
+        if (allIncomingImages.none { it.assetId == galleryStartId }) {
+            LaunchedEffect(galleryStartId) { activeGalleryStartAssetId = null }
         }
         LaunchedEffect(galleryStartId, allIncomingImages) {
             for (img in allIncomingImages) {
                 if (img.assetId !in imagePreviewFiles && img.assetId !in imageOriginalFiles) {
                     scope.launch {
-                        runCatching {
+                        try {
                             val viewable = backend.downloadForViewing(primaryItem.macId, img)
                             if (viewable.isPreview) {
                                 imagePreviewFiles[img.assetId] = viewable.file
@@ -1671,6 +1822,12 @@ private fun RequestDetailPageContent(
                                 imageOriginalFiles[img.assetId] = viewable.file
                                 imageDownloadStates[img.assetId] = OriginalDownloadState.NotNeeded
                             }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            imageDownloadStates[img.assetId] = OriginalDownloadState.Failed(
+                                error.localizedMessage ?: context.getString(R.string.req_download_failed),
+                            )
                         }
                     }
                 }
@@ -1690,54 +1847,41 @@ private fun RequestDetailPageContent(
             )
         }
         val marksById = allIncomingImages.associate { img ->
-            val group = attachmentAnnotations["att:asset:${img.assetId}"] as? AttachmentAnnotationGroup.Image
+            val group = galleryGroups?.get("image:att:asset:${img.assetId}") as? AttachmentAnnotationGroup.Image
             img.assetId to group?.marks?.map { it.toWebMark() }.orEmpty()
         }
-        if (galleryItems.isNotEmpty()) {
+        fun saveMarks(id: String, marks: List<ProtocolImageMark>) {
+            val image = allIncomingImages.first { it.assetId == id }
+            sourceDraft?.updateGroup(AttachmentAnnotationGroup.Image(
+                AttachmentAnnotationTarget.Attachment(assetId = id, name = image.name), marks,
+            ))
+        }
+        if (galleryItems.any { it.id == galleryStartId }) {
             ImageGalleryDialog(
                 images = galleryItems,
                 startImageId = galleryStartId,
                 onDismiss = { activeGalleryStartAssetId = null },
-                annotatable = ask?.annotatable == true && endedBanner == null,
+                annotatable = canAnnotateFiles(source),
                 marksByImageId = marksById,
-                canAddMarkForImage = { id -> (marksById[id]?.size ?: 0) < MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET },
+                canAddMarkForImage = { id -> (sourceDraft?.remainingForAsset(id) ?: 0) > 0 },
                 canUndoForImage = { id -> (marksById[id]?.size ?: 0) > 0 },
-                onAddMark = { imageId, geometry ->
-                    val key = "att:asset:$imageId"
-                    val img = allIncomingImages.firstOrNull { it.assetId == imageId }
-                    val cur = (attachmentAnnotations[key] as? AttachmentAnnotationGroup.Image)?.marks.orEmpty()
-                    val num = (cur.maxOfOrNull { it.number } ?: 0) + 1
-                    val updated = cur + ProtocolImageMark(number = num, geometry = geometry.toProtocolGeometry())
-                    attachmentAnnotations[key] = AttachmentAnnotationGroup.Image(
-                        target = AttachmentAnnotationTarget.Attachment(assetId = imageId, name = img?.name),
-                        marks = updated,
-                    )
-                    num
+                onAddMark = { id, geometry ->
+                    if ((sourceDraft?.remainingForAsset(id) ?: 0) == 0) return@ImageGalleryDialog null
+                    val current = marksById[id].orEmpty().map { it.toWireMark() }
+                    val number = (current.maxOfOrNull { it.number } ?: 0) + 1
+                    saveMarks(id, current + ProtocolImageMark(number, geometry.toProtocolGeometry()))
+                    number
                 },
-                onUpdateMarkNote = { imageId, number, note ->
-                    val key = "att:asset:$imageId"
-                    val cur = attachmentAnnotations[key] as? AttachmentAnnotationGroup.Image ?: return@ImageGalleryDialog
-                    attachmentAnnotations[key] = cur.copy(
-                        marks = cur.marks.map {
-                            if (it.number == number) it.copy(note = note.trim().takeIf { s -> s.isNotEmpty() }) else it
-                        },
-                    )
+                onUpdateMarkNote = { id, number, note ->
+                    saveMarks(id, marksById[id].orEmpty().map {
+                        if (it.number == number) it.toWireMark().copy(note = note.trim().ifEmpty { null }) else it.toWireMark()
+                    })
                 },
-                onDeleteMark = { imageId, number ->
-                    val key = "att:asset:$imageId"
-                    val cur = attachmentAnnotations[key] as? AttachmentAnnotationGroup.Image ?: return@ImageGalleryDialog
-                    val remaining = cur.marks.filterNot { it.number == number }
-                        .mapIndexed { idx, m -> m.copy(number = idx + 1) }
-                    if (remaining.isEmpty()) attachmentAnnotations.remove(key)
-                    else attachmentAnnotations[key] = cur.copy(marks = remaining)
+                onDeleteMark = { id, number ->
+                    saveMarks(id, marksById[id].orEmpty().filterNot { it.number == number }
+                        .mapIndexed { index, mark -> mark.toWireMark().copy(number = index + 1) })
                 },
-                onUndoMark = { imageId ->
-                    val key = "att:asset:$imageId"
-                    val cur = attachmentAnnotations[key] as? AttachmentAnnotationGroup.Image ?: return@ImageGalleryDialog
-                    val remaining = cur.marks.dropLast(1)
-                    if (remaining.isEmpty()) attachmentAnnotations.remove(key)
-                    else attachmentAnnotations[key] = cur.copy(marks = remaining)
-                },
+                onRestoreMarks = { id, marks -> saveMarks(id, marks.map { it.toWireMark() }) },
                 onDownloadOriginal = { gItem ->
                     val asset = allIncomingImages.firstOrNull { it.assetId == gItem.id } ?: return@ImageGalleryDialog
                     scope.launch {
@@ -1748,7 +1892,9 @@ private fun RequestDetailPageContent(
                             }
                             imageOriginalFiles[asset.assetId] = file
                             imageDownloadStates[asset.assetId] = OriginalDownloadState.NotNeeded
-                        } catch (t: Throwable) {
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (t: Exception) {
                             imageDownloadStates[asset.assetId] = OriginalDownloadState.Failed(
                                 t.message ?: context.getString(R.string.req_download_failed),
                             )
@@ -1758,11 +1904,8 @@ private fun RequestDetailPageContent(
                 onClearDownloadError = { gItem -> imageDownloadStates[gItem.id] = OriginalDownloadState.Idle },
                 onShare = { gItem ->
                     val asset = allIncomingImages.firstOrNull { it.assetId == gItem.id } ?: return@ImageGalleryDialog
-                    scope.launch {
-                        runCatching {
-                            val file = imageOriginalFiles[asset.assetId] ?: backend.downloadForExport(primaryItem.macId, asset)
-                            ExternalFileOpener.shareFile(context, file, asset.mime)
-                        }
+                    shareImage(asset.mime) {
+                        imageOriginalFiles[asset.assetId] ?: backend.downloadForExport(primaryItem.macId, asset)
                     }
                 },
             )
@@ -1773,7 +1916,8 @@ private fun RequestDetailPageContent(
     val replyGallery = activeReplyGalleryTarget
     if (replyGallery != null) {
         val (qIdx, startAttId) = replyGallery
-        val replyImages = questionItems.getOrNull(qIdx)?.attachments.orEmpty().filter { it.isImage }
+        val target = drafts[replySource]
+        val replyImages = target?.items?.value?.getOrNull(qIdx)?.attachments.orEmpty().filter { it.isImage && it.error == null }
         val galleryItems = replyImages.map { att ->
             GalleryImageItem(
                 id = att.id,
@@ -1785,119 +1929,133 @@ private fun RequestDetailPageContent(
             )
         }
         val marksMap = replyImages.associate { att -> att.id to att.marks.map { it.toWebMark() } }
-        if (galleryItems.isNotEmpty()) {
+        if (target != null && galleryItems.any { it.id == startAttId }) {
             ImageGalleryDialog(
                 images = galleryItems,
                 startImageId = startAttId,
                 onDismiss = { activeReplyGalleryTarget = null },
-                annotatable = true,
+                annotatable = canAnnotateFiles(row.members.firstOrNull { it.id == replySource }),
                 marksByImageId = marksMap,
-                canAddMarkForImage = { id -> (marksMap[id]?.size ?: 0) < MAX_ATTACHMENT_ANNOTATIONS_PER_TARGET },
+                canAddMarkForImage = { id -> target.remainingForTarget(marksMap[id].orEmpty().size) > 0 },
                 canUndoForImage = { id -> (marksMap[id]?.size ?: 0) > 0 },
-                onAddMark = { imageId, geometry ->
-                    var assignedNumber: Int? = null
-                    questionItems = questionItems.toMutableList().also { list ->
-                        val q = list[qIdx]
-                        list[qIdx] = q.copy(
-                            attachments = q.attachments.map { att ->
-                                if (att.id != imageId) att
-                                else {
-                                    val num = (att.marks.maxOfOrNull { it.number } ?: 0) + 1
-                                    assignedNumber = num
-                                    att.copy(marks = att.marks + ProtocolImageMark(num, geometry.toProtocolGeometry()))
-                                }
-                            },
-                        )
-                    }
-                    assignedNumber
+                onAddMark = { id, geometry ->
+                    if (target.remainingForTarget(marksMap[id].orEmpty().size) == 0) return@ImageGalleryDialog null
+                    val number = (marksMap[id].orEmpty().maxOfOrNull { it.number } ?: 0) + 1
+                    target.changeAttachment(id) { it.copy(marks = it.marks + ProtocolImageMark(number, geometry.toProtocolGeometry())) }
+                    number
                 },
-                onUpdateMarkNote = { imageId, number, note ->
-                    questionItems = questionItems.toMutableList().also { list ->
-                        val q = list[qIdx]
-                        list[qIdx] = q.copy(
-                            attachments = q.attachments.map { att ->
-                                if (att.id != imageId) att
-                                else att.copy(
-                                    marks = att.marks.map {
-                                        if (it.number == number) it.copy(note = note.trim().takeIf { s -> s.isNotEmpty() }) else it
-                                    },
-                                )
-                            },
-                        )
+                onUpdateMarkNote = { id, number, note ->
+                    target.changeAttachment(id) { file ->
+                        file.copy(marks = file.marks.map { if (it.number == number) it.copy(note = note.trim().ifEmpty { null }) else it })
                     }
                 },
-                onDeleteMark = { imageId, number ->
-                    questionItems = questionItems.toMutableList().also { list ->
-                        val q = list[qIdx]
-                        list[qIdx] = q.copy(
-                            attachments = q.attachments.map { att ->
-                                if (att.id != imageId) att
-                                else att.copy(
-                                    marks = att.marks.filterNot { it.number == number }
-                                        .mapIndexed { idx, m -> m.copy(number = idx + 1) },
-                                )
-                            },
-                        )
+                onDeleteMark = { id, number ->
+                    target.changeAttachment(id) { file ->
+                        file.copy(marks = file.marks.filterNot { it.number == number }
+                            .mapIndexed { index, mark -> mark.copy(number = index + 1) })
                     }
                 },
-                onUndoMark = { imageId ->
-                    questionItems = questionItems.toMutableList().also { list ->
-                        val q = list[qIdx]
-                        list[qIdx] = q.copy(
-                            attachments = q.attachments.map { att ->
-                                if (att.id != imageId) att else att.copy(marks = att.marks.dropLast(1))
-                            },
-                        )
+                onRestoreMarks = { id, marks ->
+                    target.changeAttachment(id) { it.copy(marks = marks.map { mark -> mark.toWireMark() }) }
+                },
+                onShare = { image ->
+                    val attachment = replyImages.first { it.id == image.id }
+                    shareImage(attachment.mime) {
+                        withContext(Dispatchers.IO) {
+                            ExternalFileOpener.stageForSharing(context, attachment.name, attachment.readForSharing())
+                        }
                     }
                 },
             )
         }
     }
 
-    // Incoming Non-Image Attachment Viewer (HTML / Markdown / PDF / Diff / SourceText / External)
-    val fileViewer = activeFileViewer
-    if (fileViewer != null) {
-        val (asset, assetIndex) = fileViewer
-        val key = "att:asset:${asset.assetId}"
-        AssetViewerDialog(
-            macId = primaryItem.macId,
-            asset = asset,
-            assetIndex = assetIndex,
-            backend = backend,
-            annotatable = ask?.annotatable == true && endedBanner == null,
-            existingGroup = attachmentAnnotations[key],
-            onUpdateAnnotationGroup = { updated ->
-                if (updated.itemCount == 0) attachmentAnnotations.remove(key)
-                else attachmentAnnotations[key] = updated
+    shareFailure?.let { (message, retry) ->
+        AlertDialog(
+            onDismissRequest = { shareFailure = null },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = retry) { Text(stringResource(DesignR.string.try_again)) }
             },
-            onOpenWideBlock = { wbItem -> activeWideBlock = wbItem },
-            onOpenLink = handleLinkClick,
-            onDismiss = { activeFileViewer = null },
+            dismissButton = {
+                TextButton(onClick = { shareFailure = null }) { Text(stringResource(DesignR.string.cancel)) }
+            },
         )
     }
 
-    // Link confirmation prompt
-    LinkPromptDialog(
-        target = activeLinkPrompt,
-        onConfirm = { target ->
-            activeLinkPrompt = null
-            onOpenLink(target.url)
-            ExternalFileOpener.openExternalUrl(context, target.url)
-        },
-        onDismiss = { activeLinkPrompt = null },
-    )
+    // Incoming Non-Image Attachment Viewer (HTML / Markdown / PDF / Diff / SourceText / External)
+    fileStack.lastOrNull()?.let { (asset, assetIndex) ->
+        val source = row.members.firstOrNull { it.id == fileSource }
+        val session = drafts[fileSource]
+        key(fileSource, asset.assetId) {
+            AssetViewerDialog(
+                macId = primaryItem.macId,
+                asset = asset,
+                assetIndex = assetIndex,
+                backend = backend,
+                annotatable = canAnnotateFiles(source),
+                allowsHtml = macState?.caps?.htmlAnnotations == true,
+                remainingAnnotations = session?.remainingForAsset(asset.assetId) ?: 0,
+                groups = session?.attachmentAnnotations.orEmpty(),
+                inlineFiles = source?.let { inlineConfig(it, session?.attachmentAnnotations.orEmpty()) } ?: WebInlineFilesConfig(),
+                onUpdateAnnotationGroup = { session?.updateGroup(it) },
+                onOpenWideBlock = { viewer.open(rowId, it, fileSource.orEmpty(), BlockOrigin.MARKDOWN_ATTACHMENT) },
+                onOpenLinkedFile = { linked ->
+                    if (linked.isImage || linked.mime.startsWith("image/", ignoreCase = true)) {
+                        openImage(fileSource.orEmpty(), linked, listOf(linked))
+                    } else {
+                        val previous = fileStack.indexOfFirst { it.first.assetId == linked.assetId }
+                        fileStack = if (previous >= 0) fileStack.take(previous + 1) else fileStack + (linked to null)
+                    }
+                },
+                onOpenLink = handleLinkClick,
+                onDismiss = { fileStack = fileStack.dropLast(1) },
+            )
+        }
+    }
+
+    deleteTodo?.let { todo ->
+        DestructiveConfirmDialog(
+            visible = true,
+            title = stringResource(DesignR.string.delete_this_todo),
+            message = todo.text,
+            confirmLabel = stringResource(DesignR.string.delete),
+            onConfirm = {
+                deleteTodo = null
+                writeTodo(RequestComposerLogic.buildInlineTodoRemoveOp(projectKey, todo.id))
+            },
+            onDismiss = { deleteTodo = null },
+        )
+    }
+
+    if (showDismiss && confirm != null) {
+        val outcome = confirm.choices.firstOrNull { it.wireIndex == confirm.dismissIndex }?.label
+        AlertDialog(
+            onDismissRequest = { showDismiss = false },
+            text = { Text(stringResource(R.string.req_dismiss, outcome ?: stringResource(DesignR.string.dismiss))) },
+            confirmButton = {
+                TextButton(enabled = requestActions.confirm, onClick = {
+                    showDismiss = false
+                    submit(PageAction(dismiss = true))
+                }) { Text(stringResource(DesignR.string.dismiss)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDismiss = false }) { Text(stringResource(DesignR.string.cancel)) }
+            },
+        )
+    }
 
     // Destructive Cancel Request dialog with RequestDiscardCounts summary
     if (showCancelConfirm) {
         val counts = RequestComposerLogic.buildDiscardCounts(
             row = row,
-            questionItems = questionItems,
-            noteReplies = noteReplies,
+            questionItems = drafts.values.flatMap { it.items.value },
+            noteReplies = emptyMap(),
             annotations = annotations,
             attachmentAnnotations = attachmentAnnotations,
             selectedTodoIds = selectedTodoIds,
             directive = directive,
-        )
+        ).copy(savedAnnotations = totalAnnotationCount)
         val detailLines = buildList {
             if (counts.questionCount > 0) {
                 add(pluralStringResource(DesignR.plurals.arg_questions_will_be_cancelled, counts.questionCount, counts.questionCount))
@@ -1932,27 +2090,8 @@ private fun RequestDetailPageContent(
             details = detailLines,
             onConfirm = {
                 showCancelConfirm = false
-                scope.launch {
-                    for (member in row.members) {
-                        val isNote = member.view?.ask?.isNote == true
-                        val action = RequestComposerLogic.answerActionForCancel(isNote)
-                        val cancelAnswers = if (isNote) {
-                            RequestComposerLogic.noteSubmitAnswers(member.view?.ask, "")
-                        } else {
-                            emptyList()
-                        }
-                        runCatching {
-                            backend.submitAnswer(
-                                macId = member.macId,
-                                requestId = member.requestId,
-                                action = action,
-                                answers = cancelAnswers,
-                            )
-                        }
-                        draftStore?.removeDraftInBackground(member.id)
-                    }
-                    appStore.recordSentReceipt(primaryItem.macId, primaryItem.requestId, primaryItem.displayTitle)
-                }
+                if (requestActions.confirm && attachmentsReady) submit(PageAction(cancel = true))
+                else showError(context.getString(R.string.req_changed))
             },
             onDismiss = { showCancelConfirm = false },
         )
@@ -1971,10 +2110,10 @@ private fun RequestDetailPageContent(
             onConfirm = {
                 showRemoveOfflineConfirm = false
                 scope.launch {
-                    for (member in row.members) {
-                        runCatching { backend.removeRequestForNow(member.macId, member.requestId) }
+                    reportFailure {
+                        for (member in row.members) backend.removeRequestForNow(member.macId, member.requestId)
+                        if (nextNeighbor != null) onSelectNeighbor(nextNeighbor) else onBack()
                     }
-                    if (nextNeighbor != null) onSelectNeighbor(nextNeighbor) else onBack()
                 }
             },
             onDismiss = { showRemoveOfflineConfirm = false },
@@ -1982,23 +2121,24 @@ private fun RequestDetailPageContent(
     }
 
     // Wake Agent confirmation dialog when replying to an ended session note
-    if (showWakeConfirmForNoteId != null) {
+    wakeAction?.let { (action, ids) ->
         AlertDialog(
-            onDismissRequest = { showWakeConfirmForNoteId = null },
+            onDismissRequest = { wakeAction = null },
             title = { Text(stringResource(DesignR.string.wake_the_agent)) },
             text = { Text(stringResource(DesignR.string.sending_this_reply_would_wake_the_agent)) },
             confirmButton = {
                 Button(
+                    enabled = canConfirmSend,
                     onClick = {
-                        showWakeConfirmForNoteId = null
-                        submitNotesOnly(wakeConfirmed = true)
+                        wakeAction = null
+                        submit(action, confirmedWakeIds = ids)
                     },
                 ) {
                     Text(stringResource(DesignR.string.wake_and_send))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showWakeConfirmForNoteId = null }) {
+                TextButton(onClick = { wakeAction = null }) {
                     Text(stringResource(DesignR.string.cancel))
                 }
             },
@@ -2046,7 +2186,7 @@ internal fun buildRequestInlineFilesConfig(
             InlineAssetStatus.TOO_LARGE -> "too_large"
         }
         val asset = ref.asset
-        val annCount = asset?.let { attachmentAnnotations["att:asset:${it.assetId}"]?.itemCount ?: 0 } ?: 0
+        val annCount = asset?.let { attachmentAnnotations.countForAsset(it.assetId) } ?: 0
         val webEntry = InlineAssetWebEntry(
             status = statusStr,
             assetId = asset?.assetId,
@@ -2065,6 +2205,15 @@ internal fun buildRequestInlineFilesConfig(
     }
 
     return WebInlineFilesConfig(
+        loadDocumentThumbnail = { href ->
+            val ref = InlineRef.normalize(href)
+            val asset = assetByRefKey[ref?.refKey] ?: assetByRefKey[href]
+                ?: fallbackAssets.firstOrNull { it.isImage && it.name == ref?.canonical }
+            asset?.thumb ?: asset?.assetId?.let { id ->
+                val file = originalFiles[id] ?: previewFiles[id]
+                file?.let { ImageDownscaler.toThumbnailJpeg(it.readBytes()) }?.let { Base64.encodeToString(it.data, Base64.NO_WRAP) }
+            }
+        },
         inlineMap = inlineMap,
         annotationCounts = annotationCounts,
         attachmentLinks = inlineAssets.isNotEmpty(),
@@ -2094,7 +2243,7 @@ internal fun buildRequestInlineFilesConfig(
             val cachedFile = originalFiles[assetId]?.takeIf { it.isFile }
                 ?: previewFiles[assetId]?.takeIf { it.isFile }
             when {
-                cachedFile != null -> runCatching { mime to cachedFile.readBytes() }.getOrNull()
+                cachedFile != null -> mime to cachedFile.readBytes()
                 !asset?.thumb.isNullOrBlank() -> runCatching {
                     val bytes = java.util.Base64.getMimeDecoder().decode(asset!!.thumb)
                     if (bytes.isNotEmpty()) mime to bytes else null
@@ -2103,4 +2252,19 @@ internal fun buildRequestInlineFilesConfig(
             }
         },
     )
+}
+
+internal class DocumentViewport {
+    private var top = 0f
+    private var bottom = 0f
+
+    fun update(start: Float, end: Float) {
+        top = start
+        bottom = end
+    }
+
+    fun scrollDelta(startPx: Float, endPx: Float, density: Float): Float? {
+        if (bottom <= top || (startPx >= top * density && endPx <= bottom * density)) return null
+        return startPx - (top + (bottom - top) / 3f) * density
+    }
 }

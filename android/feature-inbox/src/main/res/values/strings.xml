@@ -17,8 +17,6 @@
     <string name="inbox_pairing_camera_body">Allow camera access to scan the pairing QR code shown by AskHuman on your Mac.</string>
     <string name="inbox_pairing_camera_allow">Allow Camera</string>
     <string name="inbox_pairing_camera_guidance">Point your camera at the QR code shown on your Mac</string>
-    <string name="inbox_pairing_confirm_match">Confirm match</string>
-    <string name="inbox_pairing_match_confirmed">Match confirmed — waiting for Allow on your Mac</string>
     <string name="inbox_pairing_broker_label">Broker: %s</string>
     <string name="inbox_pairing_expires_in">Expires in %s</string>
     <string name="inbox_pairing_open_macs">Open Macs</string>
@@ -43,4 +41,12 @@
 
     <string name="inbox_traffic_view_usage">View usage</string>
     <string name="inbox_escalated_attention">Needs your attention</string>
+    <string name="inbox_batch_confirm">Mark all %d notes as received?</string>
+    <string name="inbox_batch_changed">These notes changed. Review the inbox before trying again.</string>
+    <string name="inbox_away_unsupported">Update required</string>
+    <string name="inbox_pairing_broker_import">On an existing Mac, copy the connection string. Import it on the new Mac, then create a new pairing code there.</string>
+    <string name="inbox_pairing_sync">Paired, syncing…</string>
+    <string name="inbox_pairing_open_inbox">Open Inbox</string>
+    <string name="inbox_pairing_no_camera">Rear camera unavailable. Choose a QR image or paste the code.</string>
+    <string name="inbox_pairing_later">Later</string>
 </resources>

@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.feature.inbox
 
 import com.naituw.humaninloop.design.SyncState
+import com.naituw.humaninloop.engine.AppUiSnapshot
 import com.naituw.humaninloop.engine.BrokerTraffic
 import com.naituw.humaninloop.engine.ConnectionPhase
 import com.naituw.humaninloop.engine.EngineState
@@ -223,6 +224,13 @@ class InboxHelpersTest {
         assertTrue(notesOnlyRow.isGroup)
         assertEquals(InboxSwipeAction.MARK_ALL_RECEIVED, resolveSwipeAction(notesOnlyRow, engine))
 
+        val single = projectRequestPages(listOf(onlineNote1)).rows.single()
+        assertEquals(InboxSwipeAction.NONE, resolveSwipeAction(single, engine))
+        assertFalse(canMarkAllReceived(notesOnlyRow, engine.copy(inbox = listOf(onlineNote1))))
+        assertFalse(canMarkAllReceived(notesOnlyRow, engine.copy(inbox = listOf(
+            onlineNote1, onlineNote2.copy(state = RequestState.Sending("sending", 1)),
+        ))))
+
         // Notes-only row with local draft -> no swipe action (never discard a draft silently)
         val notesWithDraft = projectRequestPages(
             listOf(onlineNote1, onlineNote2),
@@ -233,6 +241,17 @@ class InboxHelpersTest {
         // Mixed notes + active question row -> no swipe action
         val mixedRow = projectRequestPages(listOf(onlineNote1, onlineAsk)).rows.single()
         assertEquals(InboxSwipeAction.NONE, resolveSwipeAction(mixedRow, engine))
+        val filtered = AppUiSnapshot(
+            engine = engine,
+            orderedRows = listOf(notesOnlyRow),
+            unfilteredRows = projectRequestPages(listOf(onlineNote1, onlineNote2, onlineAsk)).rows,
+        )
+        assertEquals(InboxSwipeAction.NONE, filtered.swipeActionFor(notesOnlyRow))
+        assertEquals(onlineAsk.id, filtered.rowForMember(onlineNote1.id)?.question?.id)
+        val pure = filtered.copy(unfilteredRows = listOf(notesOnlyRow))
+        assertEquals(InboxSwipeAction.MARK_ALL_RECEIVED, pure.swipeActionFor(notesOnlyRow))
+        assertEquals(InboxSwipeAction.NONE, pure.copy(activeRow = notesOnlyRow).swipeActionFor(notesOnlyRow))
+        assertEquals(InboxSwipeAction.NONE, pure.copy(unfilteredRows = listOf(notesWithDraft)).swipeActionFor(notesOnlyRow))
 
         // Confirmation row while online -> no swipe action
         val confirmRow = projectRequestPages(listOf(onlineConfirm)).rows.single()

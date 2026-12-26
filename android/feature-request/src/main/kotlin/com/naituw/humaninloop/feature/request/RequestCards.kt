@@ -23,10 +23,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -35,7 +39,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Star
@@ -56,15 +59,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -72,18 +76,21 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import com.naituw.humaninloop.android.ClipboardHelper
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
 import com.naituw.humaninloop.design.AHInsetDivider
@@ -100,25 +107,34 @@ import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.design.resolveCardBorderColor
+import com.naituw.humaninloop.engine.AwayOverview
+import com.naituw.humaninloop.engine.AwaySessionMode
+import com.naituw.humaninloop.engine.EndAwayResult
+import com.naituw.humaninloop.engine.InboxItem
+import com.naituw.humaninloop.engine.MacLink
+import com.naituw.humaninloop.engine.MacState
+import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
+import com.naituw.humaninloop.protocol.AwaySessionSetting
 import com.naituw.humaninloop.protocol.ConfirmChoiceView
 import com.naituw.humaninloop.protocol.ConfirmView
+import com.naituw.humaninloop.protocol.NoteReplyMode
 import com.naituw.humaninloop.protocol.QuestionView
 import com.naituw.humaninloop.protocol.RequestView
-import com.naituw.humaninloop.engine.InboxItem
+import com.naituw.humaninloop.protocol.TextAnnotationViewMode
 import com.naituw.humaninloop.webview.WebInlineFilesConfig
 import com.naituw.humaninloop.webview.WebLinkTarget
 import com.naituw.humaninloop.webview.WebMarkdownCallbacks
 import com.naituw.humaninloop.webview.WebMarkdownController
 import com.naituw.humaninloop.webview.WebMarkdownView
 import com.naituw.humaninloop.webview.WebNoteAnchor
-import com.naituw.humaninloop.webview.WebNoteSelection
 import com.naituw.humaninloop.webview.WideBlockItem
 import com.naituw.humaninloop.webview.tintedCardSurfaceCss
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /**
  * Tappable request header card showing 44dp `AgentBadge` + `SessionMarkChip`, session title +
@@ -216,6 +232,58 @@ internal fun RequestHeaderCard(
     }
 }
 
+internal data class RequestBody(
+    val document: RequestDocument,
+    val annotatable: Boolean,
+    val allowsHtml: Boolean,
+    val annotations: List<MessageAnnotationDraft>,
+    val remaining: Int,
+    val pendingAnchor: WebNoteAnchor?,
+    val inlineFiles: WebInlineFilesConfig,
+    val callbacks: WebMarkdownCallbacks,
+    val nativeHits: List<IntRange>,
+    val selectedHit: Int?,
+)
+
+@Composable
+private fun RequestBodyText(
+    text: String,
+    markdown: Boolean,
+    body: RequestBody,
+    tint: Color?,
+    todoRefs: Map<String, String>,
+    htmlCounts: Map<String, Int> = emptyMap(),
+) {
+    val colors = AskHumanTheme.colors
+    if (markdown) {
+        WebMarkdownView(
+            text = text,
+            darkTheme = colors.isDark,
+            tableSurfaceCss = tintedCardSurfaceCss(colors.secondaryGroupedBackground, tint),
+            notes = remember(body.annotations) { body.annotations.map { it.toWebNoteItem() } },
+            pendingAnchor = body.pendingAnchor,
+            annotatable = body.annotatable,
+            maxAnnotations = body.annotations.size + body.remaining,
+            allowsHtmlAnnotations = body.allowsHtml,
+            htmlAnnotationCounts = htmlCounts,
+            todoRefs = todoRefs,
+            inlineFiles = body.inlineFiles,
+            controller = body.document.controller,
+            callbacks = body.callbacks,
+        )
+    } else {
+        val highlighted = remember(text, body.nativeHits, body.selectedHit, colors.accent) {
+            val builder = AnnotatedString.Builder(text)
+            body.nativeHits.forEachIndexed { i, range ->
+                val background = colors.accent.copy(alpha = if (i == body.selectedHit) 0.50f else 0.20f)
+                builder.addStyle(SpanStyle(background = background), range.first, range.last + 1)
+            }
+            builder.toAnnotatedString()
+        }
+        Text(text = highlighted, color = colors.foreground, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
 /**
  * Main message body card rendered with `WebMarkdownView` (with 5s fallback to `NativeMarkdownView`),
  * message text annotations, inline file links, `askhuman://todo/<id>` chips, and incoming attachments strip.
@@ -227,16 +295,8 @@ internal fun RequestMessageCard(
     isMarkdown: Boolean,
     isNote: Boolean,
     isAwayReport: Boolean,
-    annotatable: Boolean,
-    annotations: List<MessageAnnotationDraft>,
-    pendingAnchor: WebNoteAnchor?,
+    body: RequestBody,
     attachmentAnnotations: Map<String, AttachmentAnnotationGroup>,
-    inlineFilesConfig: WebInlineFilesConfig,
-    webController: WebMarkdownController,
-    onAddAnnotation: (WebNoteSelection) -> Unit,
-    onEditAnnotation: (Int) -> Unit,
-    onOpenWideBlock: (WideBlockItem) -> Unit,
-    onLinkClick: (String, WebLinkTarget) -> Unit,
     onOpenImageAttachment: (AssetRef) -> Unit,
     onOpenFileAttachment: (AssetRef, Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -245,7 +305,7 @@ internal fun RequestMessageCard(
     val todoRefStates = remember(requestView.refs) {
         requestView.refs.associate { it.id to it.state }
     }
-    val htmlCounts = remember(attachmentAnnotations) {
+    val htmlCounts = remember(attachmentAnnotations.toMap()) {
         buildMap {
             for (group in attachmentAnnotations.values) {
                 val target = group.target
@@ -280,37 +340,7 @@ internal fun RequestMessageCard(
         }
 
         if (bodyText.isNotBlank()) {
-            if (isMarkdown) {
-                val tableSurfaceCss = remember(colors.secondaryGroupedBackground, cardTint) {
-                    tintedCardSurfaceCss(colors.secondaryGroupedBackground, cardTint)
-                }
-                WebMarkdownView(
-                    text = bodyText,
-                    darkTheme = colors.isDark,
-                    tableSurfaceCss = tableSurfaceCss,
-                    notes = remember(annotations) { annotations.map { it.toWebNoteItem() } },
-                    pendingAnchor = pendingAnchor,
-                    annotatable = annotatable,
-                    maxAnnotations = MAX_MESSAGE_ANNOTATIONS,
-                    allowsHtmlAnnotations = annotatable,
-                    htmlAnnotationCounts = htmlCounts,
-                    todoRefs = todoRefStates,
-                    inlineFiles = inlineFilesConfig,
-                    controller = webController,
-                    callbacks = WebMarkdownCallbacks(
-                        onLinkClick = onLinkClick,
-                        onOpenWideBlock = onOpenWideBlock,
-                        onAddAnnotation = onAddAnnotation,
-                        onEditAnnotation = onEditAnnotation,
-                    ),
-                )
-            } else {
-                Text(
-                    text = bodyText,
-                    color = colors.foreground,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
+            RequestBodyText(bodyText, isMarkdown, body, cardTint, todoRefStates, htmlCounts)
         }
 
         if (files.isNotEmpty()) {
@@ -333,7 +363,10 @@ internal fun RequestMessageCard(
 internal fun NoteVisitCard(
     noteItem: InboxItem,
     isGrouped: Boolean,
-    replyText: String,
+    item: QuestionComposerItem,
+    actions: ReplyAttachmentActions,
+    canReceive: Boolean,
+    attachmentAnnotations: Map<String, AttachmentAnnotationGroup>,
     isEditingReply: Boolean,
     onStartEditReply: () -> Unit,
     onReplyTextChange: (String) -> Unit,
@@ -341,17 +374,15 @@ internal fun NoteVisitCard(
     onMarkReceived: () -> Unit,
     onOpenImageAttachment: (AssetRef) -> Unit,
     onOpenFileAttachment: (AssetRef, Int) -> Unit,
-    onOpenWideBlock: (WideBlockItem) -> Unit,
-    onLinkClick: (String, WebLinkTarget) -> Unit,
+    body: RequestBody,
     onTypingChanged: (Boolean) -> Unit,
-    inlineFilesConfig: WebInlineFilesConfig = WebInlineFilesConfig(),
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
+    val replyText = item.text
     val view = noteItem.view ?: return
     val ask = view.ask ?: return
     val isAwayReport = ask.awayReport
-    val controller = remember(noteItem.id) { WebMarkdownController() }
     val todoRefs = remember(view.refs) { view.refs.associate { it.id to it.state } }
     val files = ask.message.files
     val noteCardTint = if (isAwayReport) colors.awayReportTint else colors.noteTint
@@ -374,7 +405,7 @@ internal fun NoteVisitCard(
                 style = AskHumanTextStyles.caption2,
             )
             Spacer(modifier = Modifier.weight(1f))
-            IconButton(
+            if (canReceive && !item.isAnswered) IconButton(
                 onClick = onMarkReceived,
                 modifier = Modifier.size(32.dp),
             ) {
@@ -389,53 +420,34 @@ internal fun NoteVisitCard(
 
         if (ask.message.text.isNotBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
-            if (ask.isMarkdown) {
-                val tableSurfaceCss = remember(colors.secondaryGroupedBackground, noteCardTint) {
-                    tintedCardSurfaceCss(colors.secondaryGroupedBackground, noteCardTint)
-                }
-                WebMarkdownView(
-                    text = ask.message.text,
-                    darkTheme = colors.isDark,
-                    tableSurfaceCss = tableSurfaceCss,
-                    todoRefs = todoRefs,
-                    inlineFiles = inlineFilesConfig,
-                    controller = controller,
-                    callbacks = WebMarkdownCallbacks(
-                        onLinkClick = onLinkClick,
-                        onOpenWideBlock = onOpenWideBlock,
-                    ),
-                )
-            } else {
-                Text(
-                    text = ask.message.text,
-                    color = colors.foreground,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
+            RequestBodyText(ask.message.text, ask.isMarkdown, body, noteCardTint, todoRefs)
         }
 
         if (files.isNotEmpty()) {
             Spacer(modifier = Modifier.height(8.dp))
             IncomingAttachmentsStrip(
                 files = files,
-                attachmentAnnotations = emptyMap(),
+                attachmentAnnotations = attachmentAnnotations,
                 onOpenImage = onOpenImageAttachment,
                 onOpenFile = onOpenFileAttachment,
             )
         }
 
         // Collapsible reply slot for notes that allow replying
-        if (ask.noteReplyMode != com.naituw.humaninloop.protocol.NoteReplyMode.OFF) {
+        if (noteItem.replyMode != NoteReplyMode.OFF || item.text.isNotEmpty() || item.attachments.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
-            if (!isGrouped || isEditingReply) {
+            if (!isGrouped || isEditingReply || item.attachments.isNotEmpty()) {
                 RequestInsetTextField(
                     value = replyText,
                     onValueChange = onReplyTextChange,
+                    modifier = Modifier.semantics { testTag = "note-input-${noteItem.requestId}" },
                     placeholder = stringResource(DesignR.string.reply_to_this_note),
                     minLines = 1,
                     maxLines = 5,
+                    enabled = actions.enabled,
                     onFocusChanged = onTypingChanged,
                 )
+                ReplyAttachmentStrip(item, actions)
             } else if (replyText.isNotBlank()) {
                 Row(
                     modifier = Modifier
@@ -456,7 +468,7 @@ internal fun NoteVisitCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = onClearReply, modifier = Modifier.size(24.dp)) {
+                    IconButton(enabled = actions.enabled, onClick = onClearReply, modifier = Modifier.size(24.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(DesignR.string.clear),
@@ -466,7 +478,10 @@ internal fun NoteVisitCard(
                     }
                 }
             } else {
-                TextButton(onClick = onStartEditReply) {
+                TextButton(
+                    onClick = onStartEditReply,
+                    modifier = Modifier.semantics { testTag = "note-reply-${noteItem.requestId}" },
+                ) {
                     Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(DesignR.string.reply_to_this_note))
@@ -499,7 +514,7 @@ internal fun IncomingAttachmentsStrip(
         if (images.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(images, key = { it.assetId }) { asset ->
-                    val count = attachmentAnnotations["att:asset:${asset.assetId}"]?.itemCount ?: 0
+                    val count = attachmentAnnotations.countForAsset(asset.assetId)
                     val thumbBitmap = remember(asset.thumb) {
                         asset.thumb?.let { b64 ->
                             runCatching {
@@ -572,7 +587,7 @@ internal fun IncomingAttachmentsStrip(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 nonImages.forEach { asset ->
                     val globalIndex = files.indexOfFirst { it.assetId == asset.assetId }.coerceAtLeast(0)
-                    val count = attachmentAnnotations["att:asset:${asset.assetId}"]?.itemCount ?: 0
+                    val count = attachmentAnnotations.countForAsset(asset.assetId)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -649,11 +664,8 @@ internal fun QuestionCard(
     onToggleOption: (Int) -> Unit,
     onTextChange: (String) -> Unit,
     onFocusChange: (Boolean) -> Unit,
-    onTakePhoto: () -> Unit,
-    onPickPhotos: () -> Unit,
-    onPickFiles: () -> Unit,
-    onAnnotateReplyImage: (StagedReplyAttachment) -> Unit,
-    onRemoveAttachment: (String) -> Unit,
+    actions: ReplyAttachmentActions,
+    focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
@@ -748,7 +760,7 @@ internal fun QuestionCard(
                                 color = cardBorder,
                                 shape = shape,
                             )
-                            .clickable(role = if (singleSelect) Role.RadioButton else Role.Checkbox) {
+                            .choice(selected, singleSelect, actions.enabled) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleOption(optIdx)
                             }
@@ -781,7 +793,7 @@ internal fun QuestionCard(
                                     }
                                     if (option.todo) {
                                         AHChip(
-                                            text = "TODO",
+                                            text = stringResource(DesignR.string.todo),
                                             tint = recommendedInk,
                                             fill = recommendedFill,
                                         )
@@ -803,26 +815,11 @@ internal fun QuestionCard(
                 minLines = 1,
                 maxLines = 8,
                 onFocusChanged = onFocusChange,
-                modifier = Modifier.semantics { testTag = "reply-input-$questionIndex" },
+                enabled = actions.enabled,
+                modifier = Modifier.focusRequester(focusRequester).semantics { testTag = "reply-input-$questionIndex" },
             )
 
-            // Reply attachments strip + compact unified attachment toolbar
-            Spacer(modifier = Modifier.height(8.dp))
-            if (item.attachments.isNotEmpty()) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(bottom = 8.dp),
-                ) {
-                    items(item.attachments, key = { it.id }) { att ->
-                        StagedAttachmentChip(
-                            attachment = att,
-                            onAnnotate = if (att.isImage) { { onAnnotateReplyImage(att) } } else null,
-                            onRemove = { onRemoveAttachment(att.id) },
-                        )
-                    }
-                }
-            }
-
+            ReplyAttachmentStrip(item, actions)
             if (uploadProgress != null) {
                 LinearProgressIndicator(
                     progress = { uploadProgress.coerceIn(0f, 1f) },
@@ -832,13 +829,6 @@ internal fun QuestionCard(
                 )
             }
 
-            val canAddMore = item.attachments.size < MAX_REPLY_ATTACHMENTS
-            CompactAttachmentToolbar(
-                enabled = canAddMore,
-                onTakePhoto = onTakePhoto,
-                onPickPhotos = onPickPhotos,
-                onPickFiles = onPickFiles,
-            )
         }
     }
 }
@@ -856,6 +846,7 @@ internal fun RequestInsetTextField(
     minLines: Int = 1,
     maxLines: Int = 8,
     singleLine: Boolean = false,
+    enabled: Boolean = true,
     onFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
@@ -870,6 +861,7 @@ internal fun RequestInsetTextField(
     )
 
     BasicTextField(
+        enabled = enabled,
         value = value,
         onValueChange = onValueChange,
         singleLine = singleLine,
@@ -918,6 +910,45 @@ internal fun RequestInsetTextField(
  * (`34.dp` visual pill height, subtle secondary fill, crisp `16.dp` icon + `12.sp` label, zero
  * heavy outlines). Wraps gracefully at accessibility font scales (`>= 1.5x`).
  */
+internal data class ReplyAttachmentActions(
+    val enabled: Boolean,
+    val canAdd: Boolean,
+    val onCamera: () -> Unit,
+    val onPhotos: () -> Unit,
+    val onFiles: () -> Unit,
+    val onOpen: (StagedReplyAttachment) -> Unit,
+    val onRemove: (String) -> Unit,
+)
+
+@Composable
+internal fun ReplyAttachmentStrip(item: QuestionComposerItem, actions: ReplyAttachmentActions) {
+    Spacer(modifier = Modifier.height(8.dp))
+    if (item.attachments.isNotEmpty()) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+            items(item.attachments, key = { it.id }) { file ->
+                StagedAttachmentChip(
+                    attachment = file,
+                    enabled = actions.enabled,
+                    onAnnotate = if (file.preparing || file.error != null) null else ({ actions.onOpen(file) }),
+                    onRemove = { actions.onRemove(file.id) },
+                )
+            }
+        }
+        item.attachments.forEach { file ->
+            file.error?.let { issue ->
+                val reason = issue.ifBlank { stringResource(R.string.req_reselect) }
+                Text("${file.name} · $reason", color = AskHumanTheme.colors.danger, style = AskHumanTextStyles.footnote)
+            }
+        }
+    }
+    CompactAttachmentToolbar(
+        enabled = actions.enabled && actions.canAdd,
+        onTakePhoto = actions.onCamera,
+        onPickPhotos = actions.onPhotos,
+        onPickFiles = actions.onFiles,
+    )
+}
+
 @Composable
 private fun CompactAttachmentToolbar(
     enabled: Boolean,
@@ -1075,6 +1106,7 @@ internal fun SelectionGlyph(
 @Composable
 private fun StagedAttachmentChip(
     attachment: StagedReplyAttachment,
+    enabled: Boolean,
     onAnnotate: (() -> Unit)?,
     onRemove: () -> Unit,
 ) {
@@ -1085,7 +1117,7 @@ private fun StagedAttachmentChip(
             .clip(shape)
             .background(colors.secondaryBackground, shape)
             .border(0.5.dp, colors.hairline, shape)
-            .then(if (onAnnotate != null) Modifier.clickable(onClick = onAnnotate) else Modifier)
+            .then(if (onAnnotate != null) Modifier.clickable(enabled = enabled, onClick = onAnnotate) else Modifier)
             .padding(6.dp),
     ) {
         Row(
@@ -1130,7 +1162,11 @@ private fun StagedAttachmentChip(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = formatByteSize(attachment.size),
+                        text = when {
+                            attachment.preparing -> stringResource(R.string.req_preparing)
+                            attachment.error != null -> stringResource(DesignR.string.failed)
+                            else -> formatByteSize(attachment.size)
+                        },
                         color = colors.secondaryForeground,
                         style = AskHumanTextStyles.caption2,
                     )
@@ -1149,7 +1185,7 @@ private fun StagedAttachmentChip(
                     }
                 }
             }
-            IconButton(onClick = onRemove, modifier = Modifier.size(24.dp)) {
+            IconButton(enabled = enabled, onClick = onRemove, modifier = Modifier.size(24.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = stringResource(DesignR.string.delete),
@@ -1172,6 +1208,13 @@ private fun StagedAttachmentChip(
 @Composable
 internal fun ConfirmRequestContent(
     confirm: ConfirmView,
+    nowMs: Long,
+    enabled: Boolean,
+    inlineFiles: WebInlineFilesConfig,
+    files: List<AssetRef>,
+    onOpenImage: (AssetRef) -> Unit,
+    onOpenFile: (AssetRef, Int) -> Unit,
+    onRevealRect: (Float, Float) -> Unit,
     selectedWireIndex: Int?,
     inputText: String,
     webController: WebMarkdownController,
@@ -1183,14 +1226,7 @@ internal fun ConfirmRequestContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(confirm.expiresAt) {
-        while (confirm.expiresAt > 0L) {
-            nowMs = System.currentTimeMillis()
-            delay(1_000L)
-        }
-    }
-
+    val context = LocalContext.current
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1228,18 +1264,23 @@ internal fun ConfirmRequestContent(
                                 } ?: field.value
                                 else -> field.value
                             }
+                            val path = field.kind.equals("path", ignoreCase = true)
+                            var expanded by remember(field.id, field.value) { mutableStateOf(false) }
                             Text(
                                 text = displayValue,
                                 color = colors.foreground,
-                                style = if (field.kind.lowercase() == "path") {
-                                    AskHumanTextStyles.code
-                                } else {
-                                    AskHumanTextStyles.footnote
-                                },
-                                maxLines = if (field.kind.lowercase() == "path") 2 else 4,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                style = if (path) AskHumanTextStyles.code else AskHumanTextStyles.footnote,
+                                maxLines = if (!path) 4 else if (expanded) Int.MAX_VALUE else 1,
+                                overflow = if (path && !expanded) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).then(
+                                    if (path) Modifier.clickable { expanded = !expanded } else Modifier,
+                                ),
                             )
+                            if (path) {
+                                TextButton(onClick = { ClipboardHelper.copyText(context, field.value, field.label) }) {
+                                    Text(stringResource(DesignR.string.copy))
+                                }
+                            }
                         }
                     }
                 }
@@ -1254,11 +1295,13 @@ internal fun ConfirmRequestContent(
                 if (confirm.detail.bodyMd.isNotBlank()) {
                     WebMarkdownView(
                         text = confirm.detail.bodyMd,
+                        inlineFiles = inlineFiles,
                         darkTheme = colors.isDark,
                         controller = webController,
                         callbacks = WebMarkdownCallbacks(
                             onLinkClick = onLinkClick,
                             onOpenWideBlock = onOpenWideBlock,
+                            onRevealRect = onRevealRect,
                         ),
                     )
                 } else {
@@ -1270,9 +1313,12 @@ internal fun ConfirmRequestContent(
                 }
             }
 
+            if (files.isNotEmpty()) {
+                IncomingAttachmentsStrip(files, emptyMap(), onOpenImage, onOpenFile)
+            }
             if (confirm.expiresAt > 0L) {
                 Spacer(modifier = Modifier.height(8.dp))
-                val remainingSec = ((confirm.expiresAt - nowMs) / 1_000L).coerceAtLeast(0L)
+                val remainingSec = ((confirm.expiresAt - nowMs + 999L) / 1_000L).coerceAtLeast(0L)
                 val expiryText = if (remainingSec <= 0L) {
                     stringResource(DesignR.string.expired)
                 } else {
@@ -1292,6 +1338,7 @@ internal fun ConfirmRequestContent(
             confirm.choices.forEach { choice ->
                 ConfirmChoiceCard(
                     choice = choice,
+                    enabled = enabled,
                     selected = selectedWireIndex == choice.wireIndex,
                     onClick = { onSelectChoice(choice.wireIndex) },
                 )
@@ -1331,6 +1378,7 @@ internal fun ConfirmRequestContent(
                 Spacer(modifier = Modifier.height(8.dp))
                 RequestInsetTextField(
                     value = inputText,
+                    enabled = enabled,
                     onValueChange = { next ->
                         if (inputSpec.maxChars <= 0 || next.length <= inputSpec.maxChars) {
                             onInputChange(next)
@@ -1349,6 +1397,7 @@ internal fun ConfirmRequestContent(
 @Composable
 private fun ConfirmChoiceCard(
     choice: ConfirmChoiceView,
+    enabled: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -1386,7 +1435,7 @@ private fun ConfirmChoiceCard(
             .clip(shape)
             .background(cardBg, shape)
             .then(borderMod)
-            .clickable(role = Role.RadioButton) {
+            .selectable(selected, enabled = enabled, role = Role.RadioButton) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -1514,17 +1563,18 @@ internal fun AnnotationEditorDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AnnotationListSheet(
-    messageAnnotations: List<MessageAnnotationDraft>,
-    attachmentAnnotations: Map<String, AttachmentAnnotationGroup>,
-    onRevealMessageAnnotation: (Int) -> Unit,
-    onEditMessageAnnotation: (MessageAnnotationDraft) -> Unit,
-    onDeleteMessageAnnotation: (Int) -> Unit,
-    onDeleteAttachmentGroup: (String) -> Unit,
+    messageAnnotations: Map<String, List<MessageAnnotationDraft>>,
+    groups: Map<String, List<AttachmentAnnotationGroup>>,
+    onRevealMessageAnnotation: (String, Int) -> Unit,
+    onEditMessageAnnotation: (String, MessageAnnotationDraft) -> Unit,
+    onDeleteMessageAnnotation: (String, Int) -> Unit,
+    onUpdateGroup: (String, AttachmentAnnotationGroup) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    val totalCount = messageAnnotations.size + attachmentAnnotations.values.sumOf { it.itemCount }
+    val totalCount = messageAnnotations.values.sumOf { it.size } + groups.values.flatten().sumOf { it.itemCount }
+    var editing by remember { mutableStateOf<Triple<String, AttachmentAnnotationGroup, Int>?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1534,6 +1584,7 @@ internal fun AnnotationListSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = AskHumanSpacing.pageMargin)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1544,16 +1595,19 @@ internal fun AnnotationListSheet(
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = stringResource(DesignR.string.tap_a_note_to_see_its_passage_swipe_left_to_edit_or_4864c9),
+                text = stringResource(R.string.req_annotation_help),
                 color = colors.secondaryForeground,
                 style = AskHumanTextStyles.footnote,
             )
 
-            messageAnnotations.forEachIndexed { idx, ann ->
+            val passages = messageAnnotations.flatMap { (member, notes) ->
+                notes.sortedBy { it.start }.map { member to it }
+            }
+            passages.forEachIndexed { idx, (member, ann) ->
                 AHCard(
                     modifier = Modifier.clickable {
                         onDismiss()
-                        onRevealMessageAnnotation(ann.id)
+                        onRevealMessageAnnotation(member, ann.id)
                     },
                     padding = 12.dp,
                 ) {
@@ -1590,10 +1644,10 @@ internal fun AnnotationListSheet(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
-                        IconButton(onClick = { onEditMessageAnnotation(ann) }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { onEditMessageAnnotation(member, ann) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Rounded.Edit, contentDescription = stringResource(DesignR.string.edit), modifier = Modifier.size(16.dp))
                         }
-                        IconButton(onClick = { onDeleteMessageAnnotation(ann.id) }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { onDeleteMessageAnnotation(member, ann.id) }, modifier = Modifier.size(32.dp)) {
                             Icon(
                                 Icons.Rounded.Delete,
                                 contentDescription = stringResource(DesignR.string.delete),
@@ -1605,48 +1659,112 @@ internal fun AnnotationListSheet(
                 }
             }
 
-            attachmentAnnotations.values.filter { it.itemCount > 0 }.forEach { group ->
-                AHCard(padding = 12.dp) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AttachFile,
-                            contentDescription = null,
-                            tint = colors.annotationPurple,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = group.target.displayName,
-                                color = colors.heading,
-                                style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold),
-                            )
-                            Text(
-                                text = pluralStringResource(
-                                    DesignR.plurals.arg_annotations,
-                                    group.itemCount,
-                                    group.itemCount,
-                                ),
-                                color = colors.secondaryForeground,
-                                style = AskHumanTextStyles.caption2,
-                            )
+            for ((member, entries) in groups) {
+                for (group in entries) {
+                    val order = (0 until group.itemCount).sortedBy { index ->
+                        (group as? AttachmentAnnotationGroup.Text)?.entries?.get(index)?.let { it.start ?: it.lineStart } ?: index
+                    }
+                    for (index in order) {
+                        val mode = when (group) {
+                            is AttachmentAnnotationGroup.Html -> stringResource(DesignR.string.preview)
+                            is AttachmentAnnotationGroup.Text -> if (group.entries[index].viewMode == TextAnnotationViewMode.RAW) {
+                                stringResource(DesignR.string.source)
+                            } else stringResource(DesignR.string.asset_view_rendered)
+                            is AttachmentAnnotationGroup.Image -> "#${group.marks[index].number}"
                         }
-                        IconButton(
-                            onClick = { onDeleteAttachmentGroup(group.target.stableKey) },
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Delete,
-                                contentDescription = stringResource(DesignR.string.delete),
-                                tint = colors.danger,
-                                modifier = Modifier.size(16.dp),
-                            )
+                        AHCard(padding = 12.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${group.target.displayName} · $mode", style = AskHumanTextStyles.footnote)
+                                    if (group is AttachmentAnnotationGroup.Text) {
+                                        Text(group.entries[index].quote, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text(group.noteAt(index), color = colors.foreground)
+                                }
+                                IconButton(onClick = { editing = Triple(member, group, index) }) {
+                                    Icon(Icons.Rounded.Edit, stringResource(DesignR.string.edit))
+                                }
+                                IconButton(onClick = { onUpdateGroup(member, group.withNote(index, null)) }) {
+                                    Icon(Icons.Rounded.Delete, stringResource(DesignR.string.delete), tint = colors.danger)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+    editing?.let { (member, group, index) ->
+        AnnotationEditorDialog(
+            quote = (group as? AttachmentAnnotationGroup.Text)?.entries?.get(index)?.quote ?: group.target.displayName,
+            initialNote = group.noteAt(index),
+            isEditing = true,
+            onSave = {
+                onUpdateGroup(member, group.withNote(index, it))
+                editing = null
+            },
+            onDelete = {
+                onUpdateGroup(member, group.withNote(index, null))
+                editing = null
+            },
+            onDismiss = { editing = null },
+        )
+    }
+}
+
+private fun AttachmentAnnotationGroup.noteAt(index: Int): String = when (this) {
+    is AttachmentAnnotationGroup.Image -> marks[index].note.orEmpty()
+    is AttachmentAnnotationGroup.Html -> entries[index].note.orEmpty()
+    is AttachmentAnnotationGroup.Text -> entries[index].note
+}
+
+@Composable
+internal fun EscalatedAwayStatus(away: AwayOverview, mac: MacState?, agentKey: String?, backend: RemoteBackend) {
+    val session = agentKey?.substringAfter(':')?.takeIf { AwayOverview.modeOf(it, mac) == AwaySessionMode.AWAY }
+    val scope = rememberCoroutineScope()
+    var ending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val offline = stringResource(DesignR.string.offline)
+    val failed = stringResource(DesignR.string.failed)
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = AskHumanSpacing.pageMargin)) {
+        if (away.isGlobal || session != null) {
+            val label = if (session != null) stringResource(DesignR.string.this_session_only)
+                else away.globalMacs.joinToString { it.name }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(DesignR.string.away_mode_is_on) + " · " + label,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(enabled = !ending, onClick = {
+                    ending = true
+                    scope.launch {
+                        try {
+                            if (session != null && mac != null) {
+                                if (mac.link != MacLink.ONLINE) {
+                                    error = mac.name + " · " + offline
+                                } else {
+                                    val setting = if (mac.away?.global != null) AwaySessionSetting.NORMAL else AwaySessionSetting.FOLLOW
+                                    backend.setSessionAway(mac.id, session, setting)
+                                    error = null
+                                }
+                                return@launch
+                            }
+                            val results = backend.endAllAwayResults()
+                            error = results.filterValues { it != EndAwayResult.PUBLISHED }.entries.joinToString("\n") { (id, result) ->
+                                val name = away.macs.firstOrNull { it.id == id }?.name ?: id
+                                "$name · " + if (result == EndAwayResult.OFFLINE) offline else failed
+                            }.ifBlank { null }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (problem: Exception) {
+                            error = problem.localizedMessage ?: failed
+                        } finally {
+                            ending = false
+                        }
+                    }
+                }) { Text(stringResource(DesignR.string.end_away_mode)) }
+            }
+        }
+        error?.let { Text(it, color = AskHumanTheme.colors.danger) }
     }
 }

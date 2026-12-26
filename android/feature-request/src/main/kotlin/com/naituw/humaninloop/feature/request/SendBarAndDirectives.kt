@@ -24,9 +24,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Notes
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Cancel
@@ -36,13 +40,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.NotificationsOff
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
@@ -66,8 +66,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,10 +96,12 @@ import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
+import com.naituw.humaninloop.engine.AwayNote
 import com.naituw.humaninloop.engine.EndedRequestBanner
 import com.naituw.humaninloop.engine.HistoryOutcome
 import com.naituw.humaninloop.engine.SentReceipt
 import com.naituw.humaninloop.protocol.TodoItem
+import kotlinx.coroutines.launch
 
 /**
  * Pinned banner displayed when a request finishes elsewhere while open (`EndedStateBanner`).
@@ -110,6 +115,7 @@ internal fun EndedStateBanner(
     autoAdvance: Boolean,
     onStay: () -> Unit,
     onAdvanceOrClose: () -> Unit,
+    onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
@@ -167,6 +173,15 @@ internal fun EndedStateBanner(
                         color = colors.foreground,
                         style = AskHumanTextStyles.footnote,
                     )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasNextRequest) {
+                    TextButton(onClick = onClose) { Text(stringResource(DesignR.string.close)) }
                 }
                 if (autoAdvance && !banner.staying && banner.remainingSecs > 0) {
                     TextButton(
@@ -297,7 +312,7 @@ internal fun requestPrimaryPillButtonColors(
  * - `Next ↓` skipping already-answered questions -> `Send` / `Send and go away` / `Send and stop`
  * - `Answered X/Y` progress pill + purple annotation badge button
  * - `DirectiveMenu` (Quick Replies, Away mode, Stop using AskHuman) + expandable `DirectivePanel`
- * - Contextual hints above bar (offline `Remove for now`, select-only jump, sending/failure Retry + Discard)
+ * - Contextual hints above bar (offline `Remove for now`, select-only jump, submission status)
  */
 @Composable
 internal fun SmartSendBar(
@@ -307,8 +322,8 @@ internal fun SmartSendBar(
     annotationCount: Int,
     canSubmit: Boolean,
     isSending: Boolean,
-    failedReason: String?,
-    failedSubmissionId: String?,
+    canUseMenu: Boolean,
+    onMenuChanged: (Boolean) -> Unit,
     isOffline: Boolean,
     offlineMacName: String,
     isEnded: Boolean,
@@ -322,13 +337,15 @@ internal fun SmartSendBar(
     onOpenAnnotations: () -> Unit,
     onJumpToQuestion: (Int) -> Unit,
     onRemoveForNow: () -> Unit,
-    onRetrySubmission: (String) -> Unit,
-    onDiscardSubmission: (String) -> Unit,
     onTypingChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
     var directiveMenuOpen by remember { mutableStateOf(false) }
+    fun setMenu(open: Boolean) {
+        directiveMenuOpen = open
+        onMenuChanged(open)
+    }
 
     AHFrostedBottomBar(modifier = modifier) {
         // Contextual hints & outbox failure banner inside the frosted bottom chrome
@@ -338,81 +355,6 @@ internal fun SmartSendBar(
                 tint = colors.secondaryForeground,
             )
             AHInsetDivider(startIndent = 0.dp)
-        } else if (failedReason != null && failedSubmissionId != null) {
-            val errorShape = RoundedCornerShape(14.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .clip(errorShape)
-                    .background(colors.danger.copy(alpha = 0.12f), errorShape)
-                    .border(0.75.dp, colors.danger.copy(alpha = 0.28f), errorShape)
-                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ErrorOutline,
-                    contentDescription = null,
-                    tint = colors.dangerInk,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = failedReason,
-                    color = colors.dangerInk,
-                    style = AskHumanTextStyles.footnote,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 30.dp)
-                            .clip(CircleShape)
-                            .background(colors.danger.copy(alpha = 0.18f), CircleShape)
-                            .clickable(role = Role.Button) { onRetrySubmission(failedSubmissionId) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                tint = colors.dangerInk,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = stringResource(DesignR.string.try_again),
-                                color = colors.dangerInk,
-                                style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 30.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { onDiscardSubmission(failedSubmissionId) }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(DesignR.string.discard),
-                            color = colors.secondaryForeground,
-                            style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.Medium),
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
         } else if (isSending) {
             HintBarRow(
                 text = stringResource(DesignR.string.waiting_for_your_mac_to_confirm),
@@ -502,12 +444,13 @@ internal fun SmartSendBar(
                         contentDescription = stringResource(DesignR.string.quick_replies),
                         active = directive != null || directiveMenuOpen,
                         activeTint = directiveActiveTint,
-                        onClick = { directiveMenuOpen = true },
+                        enabled = canUseMenu,
+                        onClick = { setMenu(true) },
                         modifier = Modifier.semantics { testTag = "directive-menu-button" },
                     )
                     DropdownMenu(
-                        expanded = directiveMenuOpen,
-                        onDismissRequest = { directiveMenuOpen = false },
+                        expanded = directiveMenuOpen && canUseMenu,
+                        onDismissRequest = { setMenu(false) },
                     ) {
                         if (quickReplies.isNotEmpty()) {
                             quickReplies.forEach { reply ->
@@ -520,7 +463,7 @@ internal fun SmartSendBar(
                                         )
                                     },
                                     onClick = {
-                                        directiveMenuOpen = false
+                                        setMenu(false)
                                         onQuickReply(reply)
                                     },
                                 )
@@ -534,7 +477,7 @@ internal fun SmartSendBar(
                                     Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = colors.awayTint)
                                 },
                                 onClick = {
-                                    directiveMenuOpen = false
+                                    setMenu(false)
                                     onSelectDirective(AnswerDirectiveChoice.Away)
                                 },
                             )
@@ -544,7 +487,7 @@ internal fun SmartSendBar(
                                     Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = colors.danger)
                                 },
                                 onClick = {
-                                    directiveMenuOpen = false
+                                    setMenu(false)
                                     onSelectDirective(AnswerDirectiveChoice.Mute)
                                 },
                             )
@@ -766,10 +709,14 @@ private fun DirectivePanel(
             }
             RequestInsetTextField(
                 value = directive.note,
-                onValueChange = { if (it.length <= 200) onUpdate(directive.copy(note = it)) },
+                onValueChange = { if (it.length <= AwayNote.MAX_CHARS) onUpdate(directive.copy(note = it)) },
                 placeholder = stringResource(DesignR.string.add_a_note_optional),
                 singleLine = true,
                 onFocusChanged = onTypingChanged,
+            )
+            Text(
+                stringResource(R.string.req_count, directive.note.length, AwayNote.MAX_CHARS),
+                style = AskHumanTextStyles.caption2,
             )
         } else {
             Text(
@@ -794,10 +741,13 @@ internal fun NoteActionBar(
     isOffline: Boolean,
     isEnded: Boolean,
     onAction: () -> Unit,
+    canSend: Boolean,
+    annotationCount: Int,
+    onAnnotations: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
-    val enabled = !isOffline && !isSending && !isEnded
+    val enabled = canSend && !isOffline && !isSending && !isEnded
     val label = when {
         hasReplyOrAnnotations && willWake -> stringResource(DesignR.string.wake)
         hasReplyOrAnnotations -> stringResource(DesignR.string.interject)
@@ -813,6 +763,11 @@ internal fun NoteActionBar(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (annotationCount > 0) {
+                TextButton(onClick = onAnnotations, enabled = !isSending) {
+                    Text(stringResource(DesignR.string.annotations_arg, annotationCount))
+                }
+            }
             if (hasReplyOrAnnotations) {
                 Button(
                     onClick = onAction,
@@ -889,15 +844,18 @@ internal fun InlineTodoPickCard(
     onToggleTodo: (String) -> Unit,
     onCompleteTodo: (TodoItem) -> Unit,
     onDeleteTodo: (TodoItem) -> Unit,
-    onAddTodo: (String) -> Unit,
+    onAddTodo: (String, (Boolean) -> Unit) -> Unit,
+    enabled: Boolean,
     onTypingChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
+    val scope = rememberCoroutineScope()
     var expanded by remember(inlineExpanded) { mutableStateOf(inlineExpanded) }
     var showAll by remember { mutableStateOf(false) }
-    var addingTodo by remember { mutableStateOf(false) }
-    var newTodoText by remember { mutableStateOf("") }
+    var addingTodo by rememberSaveable { mutableStateOf(false) }
+    var newTodoText by rememberSaveable { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
 
     AHCard(modifier = modifier, padding = 14.dp) {
         Row(
@@ -934,83 +892,77 @@ internal fun InlineTodoPickCard(
             val visible = if (showAll || todos.size <= 5) todos else todos.take(5)
             Column {
                 visible.forEachIndexed { idx, todo ->
-                    if (idx > 0) {
-                        AHInsetDivider(startIndent = 34.dp)
-                    }
-                    val checked = todo.id in selectedTodoIds
-                    @Suppress("DEPRECATION")
-                    val dismissState = rememberSwipeToDismissBoxState(
-                        confirmValueChange = { value ->
-                            when (value) {
-                                SwipeToDismissBoxValue.StartToEnd -> {
-                                    onCompleteTodo(todo)
-                                    true
+                    key(todo.id) {
+                        if (idx > 0) {
+                            AHInsetDivider(startIndent = 34.dp)
+                        }
+                        val checked = todo.id in selectedTodoIds
+                        val dismissState = rememberSwipeToDismissBoxState()
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            gesturesEnabled = enabled,
+                            onDismiss = { direction ->
+                                when (direction) {
+                                    SwipeToDismissBoxValue.StartToEnd -> onCompleteTodo(todo)
+                                    SwipeToDismissBoxValue.EndToStart -> onDeleteTodo(todo)
+                                    SwipeToDismissBoxValue.Settled -> Unit
                                 }
-                                SwipeToDismissBoxValue.EndToStart -> {
-                                    onDeleteTodo(todo)
-                                    false
+                                scope.launch { dismissState.reset() }
+                            },
+                            backgroundContent = {
+                                val dir = dismissState.dismissDirection
+                                val bg = when (dir) {
+                                    SwipeToDismissBoxValue.StartToEnd -> colors.success
+                                    SwipeToDismissBoxValue.EndToStart -> colors.danger
+                                    SwipeToDismissBoxValue.Settled -> Color.Transparent
                                 }
-                                SwipeToDismissBoxValue.Settled -> false
-                            }
-                        },
-                    )
-                    SwipeToDismissBox(
-                        state = dismissState,
-                        backgroundContent = {
-                            val dir = dismissState.dismissDirection
-                            val bg = when (dir) {
-                                SwipeToDismissBoxValue.StartToEnd -> colors.success
-                                SwipeToDismissBoxValue.EndToStart -> colors.danger
-                                SwipeToDismissBoxValue.Settled -> Color.Transparent
-                            }
-                            val align = if (dir == SwipeToDismissBoxValue.StartToEnd) {
-                                Alignment.CenterStart
-                            } else {
-                                Alignment.CenterEnd
-                            }
-                            Box(
+                                val align = if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                                    Alignment.CenterStart
+                                } else {
+                                    Alignment.CenterEnd
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(bg)
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = align,
+                                ) {
+                                    Icon(
+                                        imageVector = if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                                            Icons.Rounded.Check
+                                        } else {
+                                            Icons.Rounded.Delete
+                                        },
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                    )
+                                }
+                            },
+                        ) {
+                            Row(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(bg)
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = align,
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
+                                    .background(colors.secondaryGroupedBackground)
+                                    .choice(checked, singleSelect, enabled) { onToggleTodo(todo.id) }
+                                    .padding(horizontal = 2.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(
-                                    imageVector = if (dir == SwipeToDismissBoxValue.StartToEnd) {
-                                        Icons.Rounded.Check
-                                    } else {
-                                        Icons.Rounded.Delete
-                                    },
-                                    contentDescription = null,
-                                    tint = Color.White,
+                                SelectionGlyph(selected = checked, singleSelect = singleSelect)
+                                Text(
+                                    text = todo.text,
+                                    color = if (checked) colors.heading else colors.foreground,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
-                        },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-                                .background(colors.secondaryGroupedBackground)
-                                .clickable(role = if (singleSelect) Role.RadioButton else Role.Checkbox) {
-                                    onToggleTodo(todo.id)
-                                }
-                                .padding(horizontal = 2.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SelectionGlyph(selected = checked, singleSelect = singleSelect)
-                            Text(
-                                text = todo.text,
-                                color = if (checked) colors.heading else colors.foreground,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
-                                ),
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
                         }
                     }
                 }
@@ -1052,13 +1004,19 @@ internal fun InlineTodoPickCard(
                                 Text(stringResource(DesignR.string.discard_todo))
                             }
                             Button(
-                                enabled = newTodoText.trim().isNotEmpty(),
+                                enabled = !saving && enabled && newTodoText.isNotBlank(),
                                 shape = CircleShape,
                                 colors = requestPrimaryPillButtonColors(colors.accent, colors),
                                 onClick = {
-                                    onAddTodo(newTodoText.trim())
-                                    newTodoText = ""
-                                    addingTodo = false
+                                    val submitted = newTodoText
+                                    saving = true
+                                    onAddTodo(submitted.trim()) { accepted ->
+                                        saving = false
+                                        if (accepted && newTodoText == submitted) {
+                                            newTodoText = ""
+                                            addingTodo = false
+                                        }
+                                    }
                                 },
                             ) {
                                 Text(stringResource(DesignR.string.add_todo))
@@ -1072,6 +1030,31 @@ internal fun InlineTodoPickCard(
                         Text(stringResource(DesignR.string.add_todo))
                     }
                 }
+            }
+        }
+    }
+}
+
+internal fun Modifier.choice(selected: Boolean, single: Boolean, enabled: Boolean, onClick: () -> Unit): Modifier =
+    if (single) selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+    else toggleable(selected, enabled = enabled, role = Role.Checkbox) { onClick() }
+
+@Composable
+internal fun SubmissionRecovery(
+    reason: String,
+    canRetry: Boolean,
+    onRetry: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = AskHumanSpacing.pageMargin)) {
+        Text(reason, color = AskHumanTheme.colors.danger, style = AskHumanTextStyles.footnote)
+        Text(stringResource(R.string.req_retry_hint), style = AskHumanTextStyles.caption2)
+        Row {
+            TextButton(onClick = onRetry, enabled = canRetry, modifier = Modifier.semantics { testTag = "retry-submission" }) {
+                Text(stringResource(DesignR.string.try_again))
+            }
+            TextButton(onClick = onStop, modifier = Modifier.semantics { testTag = "stop-retrying" }) {
+                Text(stringResource(R.string.req_stop_retry))
             }
         }
     }

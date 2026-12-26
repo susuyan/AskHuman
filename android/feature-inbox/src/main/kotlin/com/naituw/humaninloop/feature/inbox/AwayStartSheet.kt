@@ -1,7 +1,6 @@
 package com.naituw.humaninloop.feature.inbox
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,12 +71,14 @@ import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.AwayStrip
 import com.naituw.humaninloop.design.FlowChipRow
+import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.engine.AwayOverview
+import com.naituw.humaninloop.engine.EndAwayResult
 import com.naituw.humaninloop.engine.RemoteBackend
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.naituw.humaninloop.design.R as DesignR
 
 /**
  * Top-bar moon button controlling Away Mode:
@@ -94,7 +95,7 @@ fun AwayToolbarButton(
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
     var ending by remember { mutableStateOf(false) }
-    var showEndError by remember { mutableStateOf(false) }
+    var endFailures by remember { mutableStateOf(emptyList<Pair<String, EndAwayResult>>()) }
 
     val isOn = away.isGlobal
     val label = stringResource(if (isOn) DesignR.string.end_away_mode else DesignR.string.away_mode)
@@ -106,9 +107,8 @@ fun AwayToolbarButton(
             if (isOn) {
                 ending = true
                 scope.launch {
-                    val ok = runCatching { backend.endAllAway() }.isSuccess
+                    endFailures = endAway(backend, away)
                     ending = false
-                    if (!ok) showEndError = true
                 }
             } else {
                 onOpenStartSheet()
@@ -121,8 +121,8 @@ fun AwayToolbarButton(
         modifier = modifier.semantics { testTag = "away-moon" },
     )
 
-    if (showEndError) {
-        AwayEndErrorDialog(onDismiss = { showEndError = false })
+    if (endFailures.isNotEmpty()) {
+        AwayEndErrorDialog(endFailures, onDismiss = { endFailures = emptyList() })
     }
 }
 
@@ -139,7 +139,7 @@ fun InboxAwayStrip(
 ) {
     val scope = rememberCoroutineScope()
     var ending by remember { mutableStateOf(false) }
-    var showEndError by remember { mutableStateOf(false) }
+    var endFailures by remember { mutableStateOf(emptyList<Pair<String, EndAwayResult>>()) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(away.isGlobal) {
@@ -158,23 +158,22 @@ fun InboxAwayStrip(
         onEnd = {
             ending = true
             scope.launch {
-                val ok = runCatching { backend.endAllAway() }.isSuccess
+                endFailures = endAway(backend, away)
                 ending = false
-                if (!ok) showEndError = true
             }
         },
         modifier = modifier,
         bottomPadding = bottomPadding,
     )
 
-    if (showEndError) {
-        AwayEndErrorDialog(onDismiss = { showEndError = false })
+    if (endFailures.isNotEmpty()) {
+        AwayEndErrorDialog(endFailures, onDismiss = { endFailures = emptyList() })
     }
 }
 
 /**
  * Inline quick Away Mode controls card supporting both one-tap `"End away mode"` across all active
- * Macs (`backend.endAllAway()`) and single-Mac cancellation (`backend.setAway(macId, on = false)`).
+ * Macs (`backend.endAllAwayResults()`) and single-Mac cancellation (`backend.setAway(macId, on = false)`).
  */
 @Composable
 fun AwayControls(
@@ -187,7 +186,7 @@ fun AwayControls(
     val scope = rememberCoroutineScope()
     var busyMacId by remember { mutableStateOf<String?>(null) }
     var endingAll by remember { mutableStateOf(false) }
-    var showEndError by remember { mutableStateOf(false) }
+    var endFailures by remember { mutableStateOf(emptyList<Pair<String, EndAwayResult>>()) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(away.isGlobal) {
@@ -281,9 +280,8 @@ fun AwayControls(
                     onClick = {
                         endingAll = true
                         scope.launch {
-                            val ok = runCatching { backend.endAllAway() }.isSuccess
+                            endFailures = endAway(backend, away)
                             endingAll = false
-                            if (!ok) showEndError = true
                         }
                     },
                     enabled = !endingAll && busyMacId == null,
@@ -316,11 +314,16 @@ fun AwayControls(
                                 if (busyMacId != null || endingAll) return@FilterChip
                                 busyMacId = mac.id
                                 scope.launch {
-                                    val ok = runCatching {
+                                    try {
                                         backend.setAway(macId = mac.id, on = false, note = null)
-                                    }.isSuccess
-                                    busyMacId = null
-                                    if (!ok) showEndError = true
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        val reason = if (mac.online) EndAwayResult.FAILED else EndAwayResult.OFFLINE
+                                        endFailures = listOf(mac.name to reason)
+                                    } finally {
+                                        busyMacId = null
+                                    }
                                 }
                             },
                             enabled = !endingAll && (busyMacId == null || isBusy),
@@ -358,8 +361,8 @@ fun AwayControls(
         }
     }
 
-    if (showEndError) {
-        AwayEndErrorDialog(onDismiss = { showEndError = false })
+    if (endFailures.isNotEmpty()) {
+        AwayEndErrorDialog(endFailures, onDismiss = { endFailures = emptyList() })
     }
 }
 
@@ -398,6 +401,7 @@ fun AwayStartSheet(
         AwayDurationOption.HOURS_2 -> durationNote2h
     }
 
+    val noteLimit = awayNoteLimit(durationSuffix)
     val selectedIds = uiState.selectedOrderedIds(away)
     val allOnlineSelected = away.startable.isNotEmpty() &&
         away.startable.all { it.id in uiState.selectedMacIds }
@@ -581,26 +585,18 @@ fun AwayStartSheet(
                                 style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier.weight(1f),
                             )
-                            if (uiState.note.length >= AWAY_NOTE_MAX_CHARS - 80) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.inbox_away_char_count,
-                                        uiState.note.length,
-                                        AWAY_NOTE_MAX_CHARS,
-                                    ),
-                                    color = if (uiState.note.length >= AWAY_NOTE_MAX_CHARS) {
-                                        colors.warningInk
-                                    } else {
-                                        colors.secondaryForeground
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
+                            Text(
+                                text = stringResource(R.string.inbox_away_char_count, uiState.note.length, noteLimit),
+                                color = if (uiState.note.length >= noteLimit) colors.warningInk else colors.secondaryForeground,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = uiState.note,
-                            onValueChange = { uiState = uiState.updateNote(it) },
+                            onValueChange = {
+                                if (it.length <= noteLimit || it.length < uiState.note.length) uiState = uiState.updateNote(it)
+                            },
                             placeholder = {
                                 Text(
                                     text = stringResource(DesignR.string.go_with_your_best_judgement_ask_again_if_you_are_5feb84),
@@ -697,10 +693,13 @@ fun AwayStartSheet(
                             scope.launch {
                                 val failed = mutableListOf<String>()
                                 for (macId in selectedIds) {
-                                    val result = runCatching {
+                                    try {
                                         backend.setAway(macId = macId, on = true, note = wireNote)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        failed.add(macId)
                                     }
-                                    if (result.isFailure) failed.add(macId)
                                 }
                                 uiState = uiState.withFailureResult(selectedIds, failed)
                                 if (failed.isEmpty()) {
@@ -708,7 +707,7 @@ fun AwayStartSheet(
                                 }
                             }
                         },
-                        enabled = selectedIds.isNotEmpty() && !uiState.sending,
+                        enabled = selectedIds.isNotEmpty() && !uiState.sending && uiState.note.length <= noteLimit,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.awayTint,
@@ -806,8 +805,20 @@ private fun buildAwayStripDetail(away: AwayOverview, nowMs: Long): String {
     return parts.joinToString(" · ")
 }
 
+private suspend fun endAway(backend: RemoteBackend, away: AwayOverview): List<Pair<String, EndAwayResult>> =
+    try {
+        endAwayFailures(away, backend.endAllAwayResults())
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        away.globalMacs.map { it.name to EndAwayResult.FAILED }
+    }
+
 @Composable
-private fun AwayEndErrorDialog(onDismiss: () -> Unit) {
+private fun AwayEndErrorDialog(failures: List<Pair<String, EndAwayResult>>, onDismiss: () -> Unit) {
+    val offline = stringResource(DesignR.string.offline)
+    val unsupported = stringResource(R.string.inbox_away_unsupported)
+    val failed = stringResource(DesignR.string.failed)
     val colors = AskHumanTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -820,7 +831,14 @@ private fun AwayEndErrorDialog(onDismiss: () -> Unit) {
         },
         text = {
             Text(
-                text = stringResource(DesignR.string.a_mac_did_not_answer_away_mode_is_still_on_there),
+                text = failures.joinToString("\n") { (name, result) ->
+                    val reason = when (result) {
+                        EndAwayResult.OFFLINE -> offline
+                        EndAwayResult.UNSUPPORTED -> unsupported
+                        else -> failed
+                    }
+                    "$name · $reason"
+                },
                 color = colors.foreground,
                 style = MaterialTheme.typography.bodyMedium,
             )

@@ -7,4 +7,18 @@
     <string name="req_ack_note_failed">确认备注失败</string>
     <string name="req_submit_confirm_failed">提交确认失败</string>
     <string name="req_camera_unavailable">无法启动相机拍照。</string>
+    <string name="req_limit">每次回复最多添加 5 个附件。未添加 %s。</string>
+    <string name="req_preparing">准备中…</string>
+    <string name="req_too_large">文件超过 10 MiB，请选择较小的文件。</string>
+    <string name="req_file_failed">无法打开或分享文件，请检查文件和可用的应用。</string>
+    <string name="req_stop_retry">停止重试</string>
+    <string name="req_retry_hint">草稿会保留。停止重试无法撤回已发送的消息。</string>
+    <string name="req_dismiss">关闭确认后，Mac 将采用“%s”。</string>
+    <string name="req_todo_failed">无法保存待办。</string>
+    <string name="req_unavailable">当前无法回复，草稿已保留。</string>
+    <string name="req_changed">请求已变化，请检查后重试。</string>
+    <string name="req_count">%1$d / %2$d</string>
+    <string name="req_annotation_help">点击段落定位原文，使用按钮编辑或删除批注。</string>
+    <string name="req_reselect">请移除此附件并重新选择。</string>
+    <string name="req_note_content">这条通知只有附件标注。请补充回复、文件或正文标注后再发送。</string>
 </resources>

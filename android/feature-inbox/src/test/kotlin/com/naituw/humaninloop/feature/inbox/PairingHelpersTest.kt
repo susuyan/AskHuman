@@ -34,6 +34,15 @@ class PairingHelpersTest {
     }
 
     @Test
+    fun sasGuidanceRequiresTheMacPendingSignal() {
+        assertFalse(showsPairingSas(PairingStage.Connecting))
+        assertFalse(showsPairingSas(PairingStage.WaitingForMac))
+        assertTrue(showsPairingSas(PairingStage.MacConfirming))
+        assertFalse(showsPairingSas(PairingStage.Finishing))
+        assertFalse(isValidPairingCode("ahpair1.bad!payload"))
+    }
+
+    @Test
     fun formatSasCodeGroupsSixDigits() {
         assertEquals("123 456", formatSasCode("123456"))
         assertEquals("123 456", formatSasCode("123 456"))

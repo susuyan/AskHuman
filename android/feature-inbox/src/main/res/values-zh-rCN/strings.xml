@@ -17,8 +17,6 @@
     <string name="inbox_pairing_camera_body">允许使用相机以扫描 Mac 上 AskHuman 显示的配对二维码。</string>
     <string name="inbox_pairing_camera_allow">允许使用相机</string>
     <string name="inbox_pairing_camera_guidance">将相机对准 Mac 上显示的二维码</string>
-    <string name="inbox_pairing_confirm_match">确认一致</string>
-    <string name="inbox_pairing_match_confirmed">已确认一致，等待在 Mac 上点击允许</string>
     <string name="inbox_pairing_broker_label">中继服务器：%s</string>
     <string name="inbox_pairing_expires_in">%s 后过期</string>
     <string name="inbox_pairing_open_macs">前往 Mac 列表</string>
@@ -43,4 +41,12 @@
 
     <string name="inbox_traffic_view_usage">查看流量</string>
     <string name="inbox_escalated_attention">需要你关注</string>
+    <string name="inbox_batch_confirm">将全部 %d 条通知标为已收到？</string>
+    <string name="inbox_batch_changed">通知已变化，请检查收件箱后重试。</string>
+    <string name="inbox_away_unsupported">需要更新</string>
+    <string name="inbox_pairing_broker_import">请在已配对的 Mac 上复制连接字符串，导入新 Mac 后，在新 Mac 上重新生成配对码。</string>
+    <string name="inbox_pairing_sync">已配对，正在同步…</string>
+    <string name="inbox_pairing_open_inbox">打开收件箱</string>
+    <string name="inbox_pairing_no_camera">后置相机不可用，请选择二维码图片或粘贴配对码。</string>
+    <string name="inbox_pairing_later">稍后</string>
 </resources>

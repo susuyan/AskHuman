@@ -3,7 +3,10 @@ package com.naituw.humaninloop.feature.inbox
 import com.naituw.humaninloop.design.MarkIconRegistry
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.design.SyncState
+import com.naituw.humaninloop.engine.AppUiSnapshot
+import com.naituw.humaninloop.engine.AwayNote
 import com.naituw.humaninloop.engine.AwayOverview
+import com.naituw.humaninloop.engine.EndAwayResult
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.InboxFilter
 import com.naituw.humaninloop.engine.InboxItem
@@ -25,7 +28,18 @@ import com.naituw.humaninloop.store.TrafficReminder
 import com.naituw.humaninloop.store.TrafficReminderStep
 
 /** Maximum characters accepted for an away-mode note (`PhoneEngine+Away.swift`). */
-const val AWAY_NOTE_MAX_CHARS: Int = 500
+const val AWAY_NOTE_MAX_CHARS: Int = AwayNote.MAX_CHARS
+
+internal fun awayNoteLimit(suffix: String?): Int {
+    val length = suffix?.trim().orEmpty().length
+    return if (length == 0) AWAY_NOTE_MAX_CHARS else (AWAY_NOTE_MAX_CHARS - length - 1).coerceAtLeast(0)
+}
+
+internal fun endAwayFailures(away: AwayOverview, results: Map<String, EndAwayResult>): List<Pair<String, EndAwayResult>> =
+    results.mapNotNull { (id, result) ->
+        if (result == EndAwayResult.PUBLISHED) null
+        else (away.macs.firstOrNull { it.id == id }?.name ?: id) to result
+    }
 
 /** Delay before showing the calm broker-unreachable notice while reconnecting. */
 const val BROKER_TROUBLE_DELAY_MS: Long = 10_000L
@@ -132,14 +146,26 @@ fun canRemoveForNow(row: RequestPageRow, engine: EngineState): Boolean {
  * has no draft / in-flight send / failure, and its Mac is currently online.
  */
 fun canMarkAllReceived(row: RequestPageRow, engine: EngineState): Boolean {
-    if (row.question != null || row.notes.isEmpty()) return false
+    if (row.question != null || row.notes.size < 2) return false
     if (row.members.size != row.notes.size) return false
     if (row.hasDraft || row.isSending || row.hasFailure) return false
     val mac = engine.macs.firstOrNull { it.id == row.anchor.macId } ?: return false
     if (mac.link != MacLink.ONLINE) return false
     return row.members.all { item ->
-        item.noteReplyRejection != null || item.state == RequestState.Pending
+        val live = engine.inbox.firstOrNull { it.id == item.id }
+        live?.view?.ask?.isNote == true && live.state == RequestState.Pending && live.rejection == null
     }
+}
+
+internal fun AppUiSnapshot.swipeActionFor(row: RequestPageRow): InboxSwipeAction {
+    val action = resolveSwipeAction(row, engine)
+    if (action != InboxSwipeAction.MARK_ALL_RECEIVED) return action
+    val page = rowForMember(row.id) ?: return InboxSwipeAction.NONE
+    if (page.members.map { it.id } != row.members.map { it.id } || !canMarkAllReceived(page, engine)) {
+        return InboxSwipeAction.NONE
+    }
+    // A displayed editor can contain unsaved input or an attachment that is still preparing.
+    return if (activeRow?.members?.any { it.id == row.id } == true) InboxSwipeAction.NONE else action
 }
 
 /** Resolves the single trailing swipe action available for [row], matching iOS precedence. */
@@ -274,8 +300,11 @@ fun normalizePairingInput(raw: String): String {
 /** Returns true when normalized [raw] has the `ahpair1.` prefix and a non-empty payload. */
 fun isValidPairingCode(raw: String): Boolean {
     val normalized = normalizePairingInput(raw)
-    return normalized.startsWith(PAIRING_CODE_PREFIX) && normalized.length > PAIRING_CODE_PREFIX.length
+    return normalized.startsWith(PAIRING_CODE_PREFIX) && normalized.removePrefix(PAIRING_CODE_PREFIX)
+        .matches(Regex("[a-zA-Z0-9_-]+"))
 }
+
+internal fun showsPairingSas(stage: PairingStage): Boolean = stage == PairingStage.MacConfirming
 
 /** Formats a 6-digit SAS code with a center space (`"123456"` -> `"123 456"`) for scannability. */
 fun formatSasCode(raw: String): String {
@@ -361,6 +390,9 @@ data class AwaySheetState(
     val allFailed: Boolean = false,
 ) {
     fun seedIfNeeded(away: AwayOverview): AwaySheetState {
+        if (away.macs.size == 1 && away.startable.size == 1) {
+            return copy(selectedMacIds = setOf(away.macs.single().id), seeded = true)
+        }
         if (seeded || away.macs.isEmpty()) return this
         return copy(
             selectedMacIds = away.startable.mapTo(LinkedHashSet()) { it.id },
@@ -399,7 +431,7 @@ data class AwaySheetState(
      * optional return-time estimate when a timed [AwayDurationOption] is chosen.
      */
     fun composeWireNote(durationSuffix: String?): String? {
-        val base = note.trim()
+        val base = note.trim().take(awayNoteLimit(durationSuffix)).trimEnd()
         val suffix = durationSuffix?.trim().orEmpty()
         val combined = when {
             base.isEmpty() && suffix.isEmpty() -> ""

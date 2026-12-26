@@ -7,4 +7,18 @@
     <string name="req_ack_note_failed">Failed to acknowledge note</string>
     <string name="req_submit_confirm_failed">Failed to submit confirmation</string>
     <string name="req_camera_unavailable">Could not start camera capture.</string>
+    <string name="req_limit">Up to 5 attachments per reply. Could not add %s.</string>
+    <string name="req_preparing">Preparing…</string>
+    <string name="req_too_large">The file exceeds 10 MiB. Choose a smaller file.</string>
+    <string name="req_file_failed">Could not open or share this file. Check the file and available apps.</string>
+    <string name="req_stop_retry">Stop retrying</string>
+    <string name="req_retry_hint">Your draft is kept. Stopping retries cannot recall a message already sent.</string>
+    <string name="req_dismiss">Dismissing this confirmation selects “%s” on the Mac.</string>
+    <string name="req_todo_failed">Could not save the todo.</string>
+    <string name="req_unavailable">Replies are unavailable. Your draft is kept.</string>
+    <string name="req_changed">The request changed. Review it and try again.</string>
+    <string name="req_count">%1$d / %2$d</string>
+    <string name="req_annotation_help">Tap a passage to reveal it. Use the buttons to edit or delete a note.</string>
+    <string name="req_reselect">Remove this attachment and select it again.</string>
+    <string name="req_note_content">Add a reply, a file, or a passage annotation to send this note with attachment marks.</string>
 </resources>
