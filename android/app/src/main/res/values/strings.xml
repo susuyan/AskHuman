@@ -15,6 +15,12 @@
     <string name="service_connected_many">Connected to %1$d Macs</string>
     <string name="service_connected_partial">Connected to %1$d of %2$d Macs</string>
     <string name="service_waiting_macs">Waiting for paired Macs</string>
-    <string name="service_disconnected">Background connection paused</string>
-    <string name="service_action_disconnect">Disconnect</string>
+    <string name="service_disconnected">Broker disconnected</string>
+    <string name="service_action_disconnect">Disable background keepalive</string>
+    <string name="service_broker_unreachable">Cannot reach the broker. Check the network and broker settings.</string>
+    <string name="service_broker_connecting">Connecting to the broker…</string>
+    <string name="demo_paused">Demo mode · Live messages and alerts are paused</string>
+    <string name="diagnostics_label">AskHuman diagnostics</string>
+    <string name="diagnostics_copy_failed">Could not copy diagnostics.</string>
+    <string name="remove_restored_failed">Could not remove all pairings. Try again.</string>
 </resources>

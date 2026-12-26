@@ -1,18 +1,19 @@
 package com.naituw.humaninloop.app
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.naituw.humaninloop.android.AndroidConnectivityMonitor
 import com.naituw.humaninloop.android.AndroidKeystoreSecretStore
+import com.naituw.humaninloop.store.DraftStore
 import com.naituw.humaninloop.app.locale.AppLocaleController
 import com.naituw.humaninloop.app.locale.AppLocaleOption
 import com.naituw.humaninloop.app.notifications.AskHumanNotificationManager
+import com.naituw.humaninloop.app.notifications.NotificationChannels
 import com.naituw.humaninloop.app.notifications.NotificationHint
 import com.naituw.humaninloop.app.service.AskHumanConnectionService
 import com.naituw.humaninloop.app.service.ConnectionServiceBridge
@@ -21,24 +22,29 @@ import com.naituw.humaninloop.app.service.ConnectionServiceStatus
 import com.naituw.humaninloop.design.ArrivalItem
 import com.naituw.humaninloop.design.InAppBannerData
 import com.naituw.humaninloop.design.InAppBannerKind
-import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.AppStore
+import com.naituw.humaninloop.engine.CoreStoreEngineStorage
 import com.naituw.humaninloop.engine.EngineConfig
+import com.naituw.humaninloop.engine.EngineStorage
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.InboxItem
+import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.PhoneEngine
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.TodosStore
 import com.naituw.humaninloop.feature.macssettings.AppLanguageOption
+import com.naituw.humaninloop.feature.macssettings.KeepaliveState
 import com.naituw.humaninloop.feature.macssettings.MacProtocolDetails
 import com.naituw.humaninloop.feature.macssettings.MacsSettingsState
 import com.naituw.humaninloop.feature.macssettings.NotificationPermissionState
 import com.naituw.humaninloop.feature.macssettings.QuickReplyValidator
 import com.naituw.humaninloop.feature.macssettings.ThemeMode
+import com.naituw.humaninloop.feature.macssettings.TrafficRefreshState
 import com.naituw.humaninloop.mock.MockBackend
 import com.naituw.humaninloop.mock.MockScenario
 import com.naituw.humaninloop.protocol.AhJson
 import com.naituw.humaninloop.protocol.DeviceIcon
+import com.naituw.humaninloop.protocol.TrafficRecord
 import com.naituw.humaninloop.store.AppPreferences
 import com.naituw.humaninloop.store.ClosedTrafficReminder
 import com.naituw.humaninloop.store.LocalStore
@@ -46,7 +52,9 @@ import com.naituw.humaninloop.store.TrafficReminderStep
 import com.naituw.humaninloop.store.Vault
 import com.naituw.humaninloop.transport.HiveMqBrokerClient
 import com.naituw.humaninloop.transport.TrafficObserver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -59,6 +67,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
@@ -71,6 +80,8 @@ sealed interface BackendMode {
     val isDemo: Boolean get() = this is Demo
 }
 
+internal enum class LeftoverRemoval { IDLE, REMOVING, FAILED }
+
 /** Active backend + store bundle replaced atomically whenever switching Live <-> Demo mode. */
 data class ActiveSession(
     val mode: BackendMode,
@@ -78,6 +89,8 @@ data class ActiveSession(
     val appStore: AppStore,
     val todosStore: TodosStore,
     val scope: CoroutineScope,
+    val drafts: DraftStore,
+    val traffic: TrafficRefreshState = TrafficRefreshState(),
     val liveEngine: PhoneEngine? = null,
     val mockBackend: MockBackend? = null,
 )
@@ -146,9 +159,20 @@ class AppContainer(
     private val _quickReplies = MutableStateFlow(loadQuickReplies())
     val quickReplies: StateFlow<List<String>> = _quickReplies.asStateFlow()
 
+    private fun readAlertImportance(): Int? = appContext.getSystemService(NotificationManager::class.java)
+        ?.getNotificationChannel(NotificationChannels.CHANNEL_ALERTS)?.importance
+
+    private val _alertImportance = MutableStateFlow(readAlertImportance())
+    val alertImportance = _alertImportance.asStateFlow()
+
+    private val _requestsEnabled = MutableStateFlow(notificationManager.isRequestChannelEnabled())
+    val requestsEnabled = _requestsEnabled.asStateFlow()
+
     private val _notificationPermission = MutableStateFlow(readNotificationPermissionState())
     val notificationPermission: StateFlow<NotificationPermissionState> = _notificationPermission.asStateFlow()
 
+    private val _leftoverRemoval = MutableStateFlow(LeftoverRemoval.IDLE)
+    internal val leftoverRemoval = _leftoverRemoval.asStateFlow()
     private val _reinstallLeftoverCount = MutableStateFlow(0)
     val reinstallLeftoverCount: StateFlow<Int> = _reinstallLeftoverCount.asStateFlow()
 
@@ -165,20 +189,22 @@ class AppContainer(
     private val _arrivals = MutableStateFlow<List<ArrivalItem>>(emptyList())
     val arrivals: StateFlow<List<ArrivalItem>> = _arrivals.asStateFlow()
 
-    @Volatile
-    private var uiForeground: Boolean = false
+    private val connection = ConnectionLifecycle(
+        start = { AskHumanConnectionService.start(appContext) },
+        stop = { AskHumanConnectionService.stop(appContext) },
+    )
+    internal val connectionLifecycle = connection.state
+    private val uiForeground: Boolean get() = connectionLifecycle.value.visible
+
+    private data class VisibleTargets(
+        val tab: AppTab,
+        val request: String?,
+        val agent: String?,
+    )
 
     @Volatile
-    private var serviceActive: Boolean = false
-
-    @Volatile
-    private var activeTab: AppTab = AppTab.INBOX
-
-    @Volatile
-    private var activeRequestCompositeId: String? = null
-
-    @Volatile
-    private var activeAgentCompositeId: String? = null
+    private var visibleTargets = VisibleTargets(AppTab.INBOX, null, null)
+    private val alertLock = Any()
 
     private val sessionLock = Any()
     private var sessionObserverJob: Job? = null
@@ -188,31 +214,13 @@ class AppContainer(
     private val _activeSession = MutableStateFlow(createLiveSession())
     val activeSession: StateFlow<ActiveSession> = _activeSession.asStateFlow()
 
-    private val processLifecycleObserver = object : DefaultLifecycleObserver {
-        override fun onStart(owner: LifecycleOwner) {
-            setUiForeground(true)
-        }
-
-        override fun onStop(owner: LifecycleOwner) {
-            setUiForeground(false)
-        }
-    }
-
     /** Initializes notifications, connectivity, lifecycle observers, and starts the active backend. */
     fun initialize() {
         if (initialized) return
         initialized = true
 
-        notificationManager.ensureChannels()
-        notificationManager.foregroundSuppressionHook = { hint: NotificationHint ->
-            shouldSuppressForegroundNotification(
-                uiForeground = uiForeground,
-                viewingTab = activeTab,
-                viewingRequestCompositeId = activeRequestCompositeId,
-                viewingAgentCompositeId = activeAgentCompositeId,
-                hint = hint,
-            )
-        }
+        refreshLanguage()
+        notificationManager.foregroundSuppressionHook = ::isViewing
 
         // Check for leftover pairings after reinstall (matching iOS `ah.hasLaunched`).
         val currentPrefs = localStore.preferences()
@@ -220,8 +228,9 @@ class AppContainer(
             val existingPairings = vault.pairings().size
             if (existingPairings > 0) {
                 _reinstallLeftoverCount.value = existingPairings
+            } else {
+                updateLocalPreferences { it.copy(hasLaunched = true) }
             }
-            updateLocalPreferences { it.copy(hasLaunched = true) }
         }
 
         // Sync stored language preference for API 26-32 synchronous Activity wrapping.
@@ -230,21 +239,8 @@ class AppContainer(
         ConnectionServiceBridge.delegate = this
         connectivityMonitor.start()
 
-        appScope.launch {
-            connectivityMonitor.availability.collect { availability ->
-                if (availability.generation > 0L) {
-                    runCatching {
-                        _activeSession.value.backend.handleNetworkPathChanged(
-                            satisfied = availability.isConnected,
-                            interfaceFingerprint = availability.interfaceFingerprint,
-                        )
-                    }
-                }
-            }
-        }
-
-        ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleObserver)
-        attachAndStartSession(_activeSession.value)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(connection)
+        if (_reinstallLeftoverCount.value == 0) attachAndStartSession(_activeSession.value)
     }
 
     fun updateForegroundNavigationContext(
@@ -252,32 +248,48 @@ class AppContainer(
         viewingRequestCompositeId: String?,
         viewingAgentCompositeId: String?,
     ) {
-        activeTab = tab
-        activeRequestCompositeId = viewingRequestCompositeId
-        activeAgentCompositeId = viewingAgentCompositeId
-        _activeSession.value.appStore.setViewingRequest(viewingRequestCompositeId)
-        if (viewingRequestCompositeId != null) {
-            val sep = viewingRequestCompositeId.indexOf('|')
-            if (sep > 0) {
-                val macId = viewingRequestCompositeId.substring(0, sep)
-                val reqId = viewingRequestCompositeId.substring(sep + 1)
-                notificationManager.cancelForRequest(macId, reqId)
+        visibleTargets = VisibleTargets(tab, viewingRequestCompositeId, viewingAgentCompositeId)
+    }
+
+    private fun isViewing(hint: NotificationHint): Boolean {
+        val visible = visibleTargets
+        return shouldSuppressForegroundNotification(uiForeground, visible.tab, visible.request, visible.agent, hint)
+    }
+
+    fun refreshNotificationPermission(canRetry: Boolean = _notificationPermission.value == NotificationPermissionState.RETRY) {
+        _alertImportance.value = readAlertImportance()
+        _requestsEnabled.value = notificationManager.isRequestChannelEnabled()
+        _notificationPermission.value = readNotificationPermissionState(canRetry)
+    }
+
+    fun recordPermissionResult(canRetry: Boolean) {
+        uiPrefs.edit().putBoolean(KEY_NOTIFICATIONS_REQUESTED, true).apply()
+        refreshNotificationPermission(canRetry)
+    }
+
+    // The removal must survive an Activity recreation and exclude a concurrent Keep.
+    fun removeLeftoverPairings() {
+        if (_reinstallLeftoverCount.value == 0 || _leftoverRemoval.value == LeftoverRemoval.REMOVING) return
+        _leftoverRemoval.value = LeftoverRemoval.REMOVING
+        appScope.launch(Dispatchers.Main.immediate) {
+            try {
+                withContext(Dispatchers.IO) { _activeSession.value.backend.forgetAll() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _leftoverRemoval.value = LeftoverRemoval.FAILED
+                return@launch
             }
+            _leftoverRemoval.value = LeftoverRemoval.IDLE
+            markLeftoverPairingsHandled()
         }
-    }
-
-    fun onActivityPaused() {
-        appScope.launch {
-            runCatching { _activeSession.value.backend.setInactive() }
-        }
-    }
-
-    fun refreshNotificationPermission() {
-        _notificationPermission.value = readNotificationPermissionState()
     }
 
     fun markLeftoverPairingsHandled() {
+        if (_reinstallLeftoverCount.value == 0 || _leftoverRemoval.value == LeftoverRemoval.REMOVING) return
+        updateLocalPreferences { it.copy(hasLaunched = true) }
         _reinstallLeftoverCount.value = 0
+        attachAndStartSession(_activeSession.value)
     }
 
     fun dismissArrival(id: String) {
@@ -286,19 +298,9 @@ class AppContainer(
 
     /** Switches cleanly into Demo/Mock Mode for the requested [MockScenario]. */
     fun enterDemoMode(scenario: MockScenario = MockScenario.DEMO) {
-        val current = _activeSession.value
-        val existingMock = current.mockBackend
-        if (current.mode is BackendMode.Demo && existingMock != null) {
-            if (current.mode.scenario == scenario) return
-            appScope.launch {
-                runCatching { existingMock.reset(scenario) }
-                _activeSession.value = current.copy(mode = BackendMode.Demo(scenario))
-                runCatching { current.todosStore.refresh() }
-            }
-            return
-        }
-        val next = createDemoSession(scenario)
-        switchSession(next)
+        if (_reinstallLeftoverCount.value > 0 || _activeSession.value.mode == BackendMode.Demo(scenario)) return
+        // Publish the backend, projections and draft namespace as a single session.
+        switchSession(createDemoSession(scenario))
     }
 
     /** Exits Demo Mode and returns cleanly to the live MQTT [PhoneEngine]. */
@@ -318,11 +320,22 @@ class AppContainer(
         updateLocalPreferences { it.copy(themeMode = mode.prefValue) }
     }
 
+    fun refreshLanguage() {
+        val current = AppLocaleController.currentOption(appContext, _preferences.value.language)
+        if (current.prefValue != _preferences.value.language) {
+            updateLocalPreferences { it.copy(language = current.prefValue) }
+        }
+        AppLocaleController.refresh(appContext)
+        notificationManager.ensureChannels()
+    }
+
     fun setLanguage(option: AppLanguageOption) {
         val localeOpt = option.toAppLocaleOption()
         uiPrefs.edit().putString(KEY_LANGUAGE, localeOpt.prefValue).apply()
         updateLocalPreferences { it.copy(language = localeOpt.prefValue) }
         AppLocaleController.apply(appContext, localeOpt)
+        AppLocaleController.refresh(appContext)
+        notificationManager.ensureChannels()
     }
 
     fun setAutoAdvance(enabled: Boolean) {
@@ -332,12 +345,7 @@ class AppContainer(
 
     fun setBackgroundServiceEnabled(enabled: Boolean) {
         updateLocalPreferences { it.copy(backgroundServiceEnabled = enabled) }
-        if (enabled) {
-            reconcileBackgroundService()
-        } else {
-            AskHumanConnectionService.stop(appContext)
-            onServiceStopped()
-        }
+        reconcileBackgroundService(retry = enabled)
     }
 
     fun setTrafficReminderStep(step: TrafficReminderStep) {
@@ -360,11 +368,12 @@ class AppContainer(
     }
 
     fun setDeviceName(name: String) {
-        val cleaned = name.trim().ifEmpty { defaultDeviceName }
+        val cleaned = name.trim()
+        require(cleaned.length in 1..MacsSettingsState.DEVICE_NAME_LIMIT)
         _deviceName.value = cleaned
         vault.deviceName = cleaned
         appScope.launch {
-            runCatching { _activeSession.value.backend.setDeviceName(cleaned) }
+            _activeSession.value.backend.setDeviceName(cleaned)
         }
     }
 
@@ -373,7 +382,7 @@ class AppContainer(
         uiPrefs.edit().putString(KEY_DEVICE_ICON_OVERRIDE, icon?.wireValue).apply()
         val effectiveWire = (icon ?: detectedDeviceIcon).wireValue
         appScope.launch {
-            runCatching { _activeSession.value.backend.setDeviceIcon(effectiveWire) }
+            _activeSession.value.backend.setDeviceIcon(effectiveWire)
         }
     }
 
@@ -404,10 +413,13 @@ class AppContainer(
         }
         return MacsSettingsState(
             themeMode = themeOverride ?: ThemeMode.fromPreference(prefs.themeMode),
-            language = AppLanguageOption.fromPreference(prefs.language),
+            language = AppLocaleController.currentOption(appContext, prefs.language).toFeatureLanguageOption(),
             autoAdvance = autoAdvanceValue,
             backgroundServiceEnabled = prefs.backgroundServiceEnabled,
+            keepaliveState = connectionLifecycle.value.service,
             notificationPermission = notifPerm,
+            requestsEnabled = requestsEnabled.value,
+            alertImportance = alertImportance.value,
             deviceName = deviceNameValue,
             deviceIconOverride = deviceIconValue,
             detectedDeviceIcon = detectedDeviceIcon,
@@ -424,61 +436,65 @@ class AppContainer(
 
     // ---- ConnectionServiceDelegate ----
 
-    override fun onServiceStarted() {
-        serviceActive = true
-        appScope.launch {
-            runCatching { _activeSession.value.backend.setServiceActive(true) }
-        }
-    }
+    override fun canStartService(): Boolean =
+        _preferences.value.backgroundServiceEnabled && !_activeSession.value.mode.isDemo && hasPairedMacs()
 
-    override fun onServiceStopped() {
-        serviceActive = false
-        appScope.launch {
-            runCatching { _activeSession.value.backend.setServiceActive(false) }
-        }
-    }
+    override fun onServiceStarted() = connection.serviceStarted()
+
+    override fun onServiceFailed(reason: KeepaliveState) = connection.serviceFailed(reason)
+
+    override fun onServiceStopped() = connection.serviceStopped()
 
     override fun onDisconnectRequested() {
-        serviceActive = false
-        updateLocalPreferences { it.copy(backgroundServiceEnabled = false) }
-        appScope.launch {
-            runCatching { _activeSession.value.backend.setServiceActive(false) }
-        }
+        connection.serviceStopped()
+        setBackgroundServiceEnabled(false)
     }
 
     // ---- Internal lifecycle & session orchestration ----
 
-    private fun setUiForeground(foreground: Boolean) {
-        uiForeground = foreground
-        val session = _activeSession.value
-        appScope.launch {
-            runCatching { session.backend.setUiForeground(foreground) }
-            if (foreground) {
-                refreshNotificationPermission()
-                reconcileBackgroundService()
-            }
-        }
+    internal fun restoreAfterBoot() {
+        reconcileBackgroundService(boot = true)
     }
 
-    private fun reconcileBackgroundService() {
-        val session = _activeSession.value
-        val shouldRun = !session.mode.isDemo &&
-            _preferences.value.backgroundServiceEnabled &&
-            session.backend.state.value.macs.isNotEmpty()
-        if (shouldRun && uiForeground && !serviceActive) {
-            AskHumanConnectionService.start(appContext)
-        } else if (!shouldRun && serviceActive) {
-            AskHumanConnectionService.stop(appContext)
-        }
+    private fun hasPairedMacs(): Boolean {
+        if (_reinstallLeftoverCount.value > 0) return false
+        val engine = _activeSession.value.backend.state.value
+        // Boot and sticky service recreation can precede the first backend snapshot.
+        return if (engine.pairingsLoaded) engine.macs.isNotEmpty() else vault.pairings().isNotEmpty()
+    }
+
+    private fun reconcileBackgroundService(boot: Boolean = false, retry: Boolean = false) {
+        val enabled = _preferences.value.backgroundServiceEnabled
+        val demo = _activeSession.value.mode.isDemo
+        connection.updateEligibility(
+            enabled = enabled,
+            paired = enabled && !demo && hasPairedMacs(),
+            demo = demo,
+            boot = boot,
+            retry = retry,
+        )
     }
 
     private fun createLiveSession(): ActiveSession {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val delegatingObserver = DelegatingTrafficObserver()
         val brokerClient = HiveMqBrokerClient(trafficObserver = delegatingObserver)
+        val traffic = TrafficRefreshState(localStore.trafficLedger())
+        val store = CoreStoreEngineStorage(vault, localStore)
+        val storage = object : EngineStorage by store {
+            override fun persistTraffic(): Boolean = store.persistTraffic().also {
+                traffic.ledgerChanged(localStore.trafficLedger())
+            }
+
+            override fun mergeRemoteTraffic(records: List<TrafficRecord>) {
+                store.mergeRemoteTraffic(records)
+                // Even identical monthly counters are a real reply from a Mac.
+                traffic.ledgerChanged(localStore.trafficLedger())
+                traffic.receivedUsage()
+            }
+        }
         val engine = PhoneEngine(
-            vault = vault,
-            localStore = localStore,
+            storage = storage,
             brokerClient = brokerClient,
             scope = scope,
             initialConfig = EngineConfig(
@@ -502,6 +518,8 @@ class AppContainer(
             appStore = appStore,
             todosStore = todosStore,
             scope = scope,
+            drafts = localStore.drafts,
+            traffic = traffic,
             liveEngine = engine,
         )
     }
@@ -513,13 +531,14 @@ class AppContainer(
             initialScenario = scenario,
             scope = scope,
             latencyScale = 0.0,
-            autoConfirmPairing = true,
+            autoConfirmPairing = false,
             cacheDir = mockCache,
         )
+        val drafts = DraftStore(mockCache)
         val appStore = AppStore(
             backend = mock,
             scope = scope,
-            hasDraft = { item -> localStore.drafts.hasDraft(item.id) },
+            hasDraft = { item -> drafts.hasDraft(item.id) },
         )
         val todosStore = TodosStore(backend = mock, scope = scope)
         return ActiveSession(
@@ -528,6 +547,7 @@ class AppContainer(
             appStore = appStore,
             todosStore = todosStore,
             scope = scope,
+            drafts = drafts,
             mockBackend = mock,
         )
     }
@@ -541,9 +561,7 @@ class AppContainer(
             _activeSession.value = next
         }
         _arrivals.value = emptyList()
-        if (next.mode.isDemo && serviceActive) {
-            AskHumanConnectionService.stop(appContext)
-        }
+        if (next.mode.isDemo) reconcileBackgroundService()
         appScope.launch {
             runCatching { previous.liveEngine?.close() }
             runCatching { previous.mockBackend?.close() }
@@ -557,31 +575,47 @@ class AppContainer(
             sessionObserverJob?.cancel()
             sessionEventJob?.cancel()
 
+            sessionEventJob = appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                session.backend.events.collect { event ->
+                    synchronized(alertLock) {
+                        if (session === _activeSession.value) handleEngineEvent(session, event)
+                    }
+                }
+            }
             sessionObserverJob = appScope.launch {
+                session.backend.start()
+                launch { connection.bind(session.backend) }
+                launch {
+                    connectivityMonitor.availability.collect { net ->
+                        if (net.generation > 0L) {
+                            session.backend.handleNetworkPathChanged(net.isConnected, net.interfaceFingerprint)
+                        }
+                    }
+                }
+                launch { session.todosStore.refresh() }
+                var paired: Boolean? = null
+                var lastInbox: List<InboxItem>? = null
+                var lastMacs: List<MacState>? = null
                 session.backend.state.collect { engine ->
                     _serviceStatus.value = buildConnectionServiceStatus(engine)
-                    reconcileBackgroundService()
+                    // Read the latest snapshot under the same lock as posts. A folded page can mark
+                    // several requests seen between two state deliveries.
+                    if (!session.mode.isDemo && engine.pairingsLoaded && (engine.inbox != lastInbox || engine.macs != lastMacs)) {
+                        synchronized(alertLock) {
+                            if (session === _activeSession.value) {
+                                val latest = session.backend.state.value
+                                notificationManager.reconcileAlerts(latest)
+                                lastInbox = latest.inbox
+                                lastMacs = latest.macs
+                            }
+                        }
+                    }
+                    if (paired != engine.macs.isNotEmpty()) {
+                        paired = engine.macs.isNotEmpty()
+                        withContext(Dispatchers.Main.immediate) { reconcileBackgroundService() }
+                    }
                 }
             }
-
-            sessionEventJob = appScope.launch {
-                session.backend.events.collect { event ->
-                    handleEngineEvent(session, event)
-                }
-            }
-        }
-
-        appScope.launch {
-            runCatching { session.backend.start() }
-            runCatching { session.backend.setUiForeground(uiForeground) }
-            runCatching { session.backend.setServiceActive(!session.mode.isDemo && serviceActive) }
-            val net = connectivityMonitor.availability.value
-            if (net.generation > 0L) {
-                runCatching {
-                    session.backend.handleNetworkPathChanged(net.isConnected, net.interfaceFingerprint)
-                }
-            }
-            runCatching { session.todosStore.refresh() }
         }
     }
 
@@ -590,12 +624,11 @@ class AppContainer(
         when (event) {
             is EngineEvent.RequestArrived -> {
                 val item = engine.inbox.firstOrNull {
-                    it.macId == event.macId && it.requestId == event.requestId
+                    it.macId == event.macId && it.requestId == event.requestId && it.unread
                 } ?: return
-                val plain = buildNotificationPlainForRequest(item)
+                val plain = buildNotificationPlainForRequest(item, glowOnly = event.glowOnly)
                 val badge = engine.inbox.count { it.unread }
-                // Post local notification when backgrounded (or foregroundSuppressionHook allows).
-                if (!uiForeground || event.inBackgroundService) {
+                if (!uiForeground) {
                     notificationManager.notifyPlain(
                         macId = event.macId,
                         plain = plain,
@@ -603,15 +636,10 @@ class AppContainer(
                         inboxBadgeCount = badge,
                     )
                 } else {
-                    // Foreground visual feedback: arrival fly-in + InAppBanner if not already viewing it.
-                    if (!event.glowOnly) {
-                        val arrival = ArrivalItem(
-                            id = item.id,
-                            agentKind = item.summary.agent.kind,
-                        )
-                        _arrivals.value = (_arrivals.value.filterNot { it.id == arrival.id } + arrival).takeLast(4)
-                    }
-                    if (activeRequestCompositeId != item.id && activeTab != AppTab.INBOX) {
+                    if (event.glowOnly) return
+                    val arrival = ArrivalItem(id = item.id, agentKind = item.summary.agent.kind)
+                    _arrivals.value = (_arrivals.value.filterNot { it.id == arrival.id } + arrival).takeLast(4)
+                    if (!isViewing(NotificationHint(item.macId, item.requestId, plain.k))) {
                         _bannerEvents.tryEmit(
                             BannerEvent(
                                 data = InAppBannerData(
@@ -633,14 +661,14 @@ class AppContainer(
                 notificationManager.cancelForMac(event.macId)
             }
             is EngineEvent.FollowEventReceived -> {
-                val macName = engine.macs.firstOrNull { it.id == event.macId }?.name.orEmpty()
+                val macName = engine.macs.firstOrNull { it.id == event.macId }?.name ?: return
                 val agent = engine.agent(event.macId, event.event.agentKey)
                 val plain = buildNotificationPlainForFollow(
                     macName = macName,
                     event = event.event,
                     agentLabel = agent?.view?.kindLabel.orEmpty(),
                 )
-                if (!uiForeground || event.inBackgroundService) {
+                if (!uiForeground) {
                     notificationManager.notifyPlain(
                         macId = event.macId,
                         plain = plain,
@@ -648,8 +676,7 @@ class AppContainer(
                         inboxBadgeCount = engine.inbox.count { it.unread },
                     )
                 } else {
-                    val compositeAgent = AgentItem.key(event.macId, event.event.agentKey)
-                    if (activeAgentCompositeId != compositeAgent) {
+                    if (!isViewing(NotificationHint(event.macId, kind = plain.k, agentKey = event.event.agentKey))) {
                         val bannerKind = when (event.event.kind) {
                             "done", "completed" -> InAppBannerKind.AgentDone
                             "waiting" -> InAppBannerKind.AgentWaiting
@@ -691,7 +718,7 @@ class AppContainer(
         return QuickReplyValidator.sanitize(parsed)
     }
 
-    private fun readNotificationPermissionState(): NotificationPermissionState {
+    private fun readNotificationPermissionState(canRetry: Boolean = false): NotificationPermissionState {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return if (notificationManager.canPostNotifications()) {
                 NotificationPermissionState.GRANTED
@@ -703,10 +730,11 @@ class AppContainer(
             appContext,
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
-        return if (granted) NotificationPermissionState.GRANTED else NotificationPermissionState.NOT_DETERMINED
+        return permissionState(granted, uiPrefs.getBoolean(KEY_NOTIFICATIONS_REQUESTED, false), canRetry)
     }
 
     companion object {
+        private const val KEY_NOTIFICATIONS_REQUESTED = "notifications_requested"
         const val UI_PREFS_NAME = "askhuman_ui_prefs"
         const val KEY_LANGUAGE = "language"
         private const val KEY_AUTO_ADVANCE = "auto_advance"

@@ -1,12 +1,65 @@
 package com.naituw.humaninloop.feature.macssettings
 
 import com.naituw.humaninloop.protocol.TrafficRecord
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MacsStructureTest {
+
+    @Test
+    fun quickTodoRetriesReuseTheWireOperationAndTheActualICloudRoute() = runTest {
+        val target = QuickTodoTarget("m1", "First", "p1", "Project", icloudRepo = "repo")
+        val attempt = requireNotNull(quickTodoAttempt(null, target, "check") { "m2" to "p2" })
+        assertEquals("m2", attempt.routeMacId)
+        assertEquals("p2", attempt.operation.id)
+        assertEquals("check", attempt.operation.text)
+        val retry = quickTodoAttempt(attempt, target.copy(macName = "Renamed"), "check") {
+            error("An unknown outcome must not pick another Mac")
+        }
+        assertSame(attempt, retry)
+        val edited = requireNotNull(quickTodoAttempt(retry, target, "changed") { "m1" to "p1" })
+        val moved = requireNotNull(quickTodoAttempt(retry, target.copy(projectId = "p3"), "check") { "m1" to "p3" })
+        assertNotEquals(attempt.operation.clientMsgId, edited.operation.clientMsgId)
+        assertNotEquals(attempt.operation.clientMsgId, moved.operation.clientMsgId)
+    }
+
+    @Test
+    fun manualRefreshAlwaysReadsLocalUsageAndOnlyRemoteMergeConfirmsReceipt() = runTest {
+        val state = TrafficRefreshState()
+        val macs = listOf("m1")
+        var calls = 0
+        state.refresh(macs, manual = false, nowMs = 1_000) { calls++ }
+        assertEquals(TrafficResult.WAITING, state.result.value)
+        state.refresh(macs, manual = false, nowMs = 2_000) { calls++ }
+        assertEquals(1, calls)
+        state.refresh(macs, manual = true, nowMs = 3_000) { calls++ }
+        assertEquals(2, calls)
+        assertEquals(TrafficResult.THROTTLED, state.result.value)
+        state.receivedUsage()
+        assertEquals(TrafficResult.RECEIVED, state.result.value)
+        state.refresh(macs, manual = true, nowMs = 61_000) { state.receivedUsage() }
+        assertEquals(TrafficResult.RECEIVED, state.result.value)
+        state.refresh(emptyList(), manual = true, nowMs = 62_000) { calls++ }
+        assertEquals(TrafficResult.OFFLINE, state.result.value)
+        state.refresh(macs, manual = false, nowMs = 63_000) { error("still throttled") }
+        assertEquals(TrafficResult.THROTTLED, state.result.value)
+        state.refresh(macs, manual = true) { error("storage failure") }
+        assertEquals(TrafficResult.FAILED, state.result.value)
+    }
+
+    @Test
+    fun undoQuickReplyPreservesNewEditsAndNeverDuplicatesAnExistingReply() {
+        assertEquals(listOf("new", "original"), QuickReplyValidator.restore(listOf("new"), 2, "original"))
+        assertNull(QuickReplyValidator.restore(listOf("original"), 0, "original"))
+        val full = List(QuickReplyValidator.MAX_TEMPLATES) { "item-$it" }
+        assertNull(QuickReplyValidator.restore(full, 0, "original"))
+    }
 
     @Test
     fun macsTabSectionsAreUniqueAndFollowIosOrder() {

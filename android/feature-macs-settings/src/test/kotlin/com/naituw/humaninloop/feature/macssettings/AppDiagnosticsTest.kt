@@ -10,6 +10,7 @@ import com.naituw.humaninloop.engine.TrafficStats
 import com.naituw.humaninloop.protocol.Caps
 import com.naituw.humaninloop.protocol.SlotInfo
 import com.naituw.humaninloop.protocol.TrafficRecord
+import com.naituw.humaninloop.protocol.Wire
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,6 +33,19 @@ class AppDiagnosticsTest {
             zoneId = ZoneOffset.UTC,
         )
         return diagnostics to clock
+    }
+
+    @Test
+    fun sharedAndClipboardReportIncludesWireVersionAndScrubsEvents() {
+        val (diag, _) = makeDiagnostics()
+        diag.note("test", "token=hidden-value")
+        val engine = EngineState(phase = ConnectionPhase.Backoff(0L, "broker.example.invalid"))
+        val report = diag.appReport(engine, "1.0", false, true, "macs")
+        assertTrue(report.contains("phase=backoff"))
+        assertFalse(report.contains("broker.example.invalid"))
+        assertTrue(report.contains("protocolVersion=${Wire.PROTO}"))
+        assertFalse(report.contains("hidden-value"))
+        assertTrue(report.contains("token=<redacted>"))
     }
 
     @Test

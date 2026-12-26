@@ -39,9 +39,21 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applyDefaultOrientationPolicy()
+        if (lastNonConfigurationInstance == null) applyDefaultOrientationPolicy()
         container.initialize()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        } else {
+            _launchOverrides.value = LaunchOverrides(
+                tab = AppTab.fromKey(savedInstanceState.getString("launchTab")),
+                theme = LaunchOverrides.parseTheme(savedInstanceState.getString("launchTheme")),
+                developerOverlay = savedInstanceState.getString("launchOverlay")?.toBooleanStrictOrNull(),
+            )
+            LaunchOverrides.parseScenario(savedInstanceState.getString("demo"))?.let(container::enterDemoMode)
+            _pendingDeepLink.value = DeepLinkTarget.fromIntent(savedInstanceState.getBundle("pending")?.let {
+                Intent().putExtras(it).setData(it.getString("uri")?.let(android.net.Uri::parse))
+            })
+        }
         enableEdgeToEdge()
 
         setContent {
@@ -50,6 +62,8 @@ class MainActivity : FragmentActivity() {
                 pendingDeepLinkFlow = pendingDeepLink,
                 onConsumeDeepLink = ::consumePendingDeepLink,
                 launchOverridesFlow = launchOverrides,
+                onConsumeTab = { _launchOverrides.value = launchOverrides.value.copy(tab = null) },
+                onClearThemeOverride = { _launchOverrides.value = launchOverrides.value.copy(theme = null) },
                 onRecreateForLocale = {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                         recreate()
@@ -57,6 +71,25 @@ class MainActivity : FragmentActivity() {
                 },
             )
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("launchTab", launchOverrides.value.tab?.routeKey)
+        outState.putString("launchTheme", launchOverrides.value.theme?.prefValue)
+        outState.putString("launchOverlay", launchOverrides.value.developerOverlay?.toString())
+        outState.putString("demo", (container.activeSession.value.mode as? BackendMode.Demo)?.scenario?.name)
+        val pending = pendingDeepLink.value ?: return
+        val fields = Bundle()
+        when (pending) {
+            is DeepLinkTarget.Notification -> pending.hint.copy(
+                title = null, subtitle = null, body = null,
+            ).toExtrasMap().forEach { (key, value) ->
+                fields.putString(key, value)
+            }
+            is DeepLinkTarget.Todo -> fields.putString("uri", "askhuman://todo/${pending.id}")
+        }
+        outState.putBundle("pending", fields)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -67,12 +100,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        container.refreshNotificationPermission()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        container.onActivityPaused()
+        container.refreshNotificationPermission(
+            Build.VERSION.SDK_INT >= 33 && shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS),
+        )
     }
 
     fun consumePendingDeepLink() {
@@ -92,7 +122,10 @@ class MainActivity : FragmentActivity() {
         val overrides = LaunchOverrides.fromIntent(intent)
         if (overrides.hasAny) {
             overrides.language?.let { lang ->
-                AppLocaleController.apply(this, lang)
+                if (AppLocaleController.currentOption(this, container.preferences.value.language) != lang) {
+                    container.setLanguage(lang.toFeatureLanguageOption())
+                    if (Build.VERSION.SDK_INT < 33) recreate()
+                }
             }
             overrides.scenario?.let { scenario ->
                 container.enterDemoMode(scenario)

@@ -27,10 +27,17 @@ object NotificationChannels {
     fun channelIdForWireKind(wireKind: String): String =
         channelIdFor(DecryptedPush.Kind.fromWire(wireKind))
 
-    fun groupKeyForMac(macId: String): String = "mac_$macId"
+    private const val MAC_GROUP_PREFIX = "mac_"
+    private const val REQUEST_TAG_PREFIX = "req:"
+
+    fun groupKeyForMac(macId: String): String = "$MAC_GROUP_PREFIX$macId"
+
+    internal fun isMacGroup(group: String?): Boolean = group?.startsWith(MAC_GROUP_PREFIX) == true
+
+    internal fun isRequestTag(tag: String?): Boolean = tag?.startsWith(REQUEST_TAG_PREFIX) == true
 
     fun notificationTag(macId: String, requestId: String?): String =
-        if (requestId.isNullOrEmpty()) "mac:$macId:general" else "req:$macId:$requestId"
+        if (requestId.isNullOrEmpty()) "mac:$macId:general" else "$REQUEST_TAG_PREFIX$macId:$requestId"
 
     fun groupSummaryId(macId: String): Int = ("group:$macId").hashCode() and 0x7FFF_FFFF
 
@@ -96,8 +103,10 @@ object EnglishNotificationStrings : NotificationStrings {
 
 /** Android resource-backed strings using the SSOT localized `:core-design` string table. */
 class AndroidNotificationStrings(
-    private val context: Context,
+    private val base: Context,
 ) : NotificationStrings {
+    private val context get() = com.naituw.humaninloop.app.locale.AppLocaleController.localized(base)
+
     override fun note() = context.getString(DesignR.string.notif_note)
     override fun noteWithText(text: String) = context.getString(DesignR.string.notif_note_arg, text)
     override fun confirm() = context.getString(DesignR.string.notif_needs_your_confirmation)

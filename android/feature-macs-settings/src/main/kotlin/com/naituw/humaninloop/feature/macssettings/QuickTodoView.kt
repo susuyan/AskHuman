@@ -2,7 +2,6 @@ package com.naituw.humaninloop.feature.macssettings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,7 +46,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -79,6 +77,7 @@ import com.naituw.humaninloop.engine.TodoText
 import com.naituw.humaninloop.protocol.TodoOperation
 import com.naituw.humaninloop.protocol.TodoProjects
 import com.naituw.humaninloop.protocol.Wire
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.naituw.humaninloop.design.R as DesignR
 
@@ -92,6 +91,28 @@ data class QuickTodoTarget(
     val icloudRepo: String? = null,
 ) {
     val viaICloud: Boolean get() = icloudRepo != null
+}
+
+/** A timeout leaves the original Mac as the only authority on whether this add succeeded. */
+internal data class QuickTodoAttempt(
+    val target: QuickTodoTarget,
+    val routeMacId: String,
+    val operation: TodoOperation,
+) {
+    fun matches(next: QuickTodoTarget, text: String): Boolean =
+        target.macId == next.macId && target.projectId == next.projectId &&
+            target.icloudRepo == next.icloudRepo && operation.text == text
+}
+
+internal suspend fun quickTodoAttempt(
+    previous: QuickTodoAttempt?,
+    target: QuickTodoTarget,
+    text: String,
+    resolveRoute: suspend () -> Pair<String, String>?,
+): QuickTodoAttempt? {
+    if (previous != null && previous.matches(target, text)) return previous
+    val (macId, projectId) = resolveRoute() ?: return null
+    return QuickTodoAttempt(target, macId, TodoOperation(Bytes.newMsgId(), projectId, "add", text = text))
 }
 
 private enum class QuickTodoPickerStep {
@@ -169,7 +190,7 @@ fun QuickTodoView(
     var text by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var failureText by remember { mutableStateOf<String?>(null) }
-    var lastTimeoutAttempt by remember { mutableStateOf<Triple<String, QuickTodoTarget, String>?>(null) }
+    var pendingAttempt by remember(backend) { mutableStateOf<QuickTodoAttempt?>(null) }
 
     var step by remember { mutableStateOf(QuickTodoPickerStep.COMPOSER) }
     var activeSource by remember { mutableStateOf<TodoSource?>(null) }
@@ -273,52 +294,37 @@ fun QuickTodoView(
     val errNotSaved = stringResource(DesignR.string.the_mac_could_not_save_that)
 
     fun submitQuickTodo() {
+        if (!canSend) return
         val currentTarget = resolvedTarget ?: return
         val validated = TodoText.validate(text).getOrNull() ?: return
         scope.launch {
             setSendingState(true)
             failureText = null
             try {
-                // Route iCloud projects through another online iCloud Mac if original Mac is offline.
-                var routeMacId = currentTarget.macId
-                var routeProjectId = currentTarget.projectId
-                if (currentTarget.icloudRepo != null) {
+                val attempt = quickTodoAttempt(pendingAttempt, currentTarget, validated) {
+                    if (!currentTarget.viaICloud) return@quickTodoAttempt currentTarget.macId to currentTarget.projectId
                     val candidates = TodoSources.icloudCandidates(engine.macs, modesByMac, currentTarget.macId)
-                    if (routeMacId !in candidates) {
-                        var found: Pair<String, String>? = null
-                        for (cid in candidates) {
-                            val reply = runCatching { backend.todoProjects(cid) }.getOrNull() ?: continue
-                            if (reply.mode == "icloud") {
-                                val row = reply.projects.firstOrNull { it.repo == currentTarget.icloudRepo }
-                                if (row != null) {
-                                    found = cid to row.id
-                                    break
-                                }
-                            }
+                    if (currentTarget.macId in candidates) return@quickTodoAttempt currentTarget.macId to currentTarget.projectId
+                    for (cid in candidates) {
+                        val reply = try {
+                            backend.todoProjects(cid)
+                        } catch (_: BackendException.MacOffline) {
+                            continue
                         }
-                        if (found == null) {
-                            failureText = errOffline
-                            setSendingState(false)
-                            return@launch
-                        }
-                        routeMacId = found.first
-                        routeProjectId = found.second
+                        if (reply.mode != "icloud") continue
+                        val row = reply.projects.firstOrNull { it.repo == currentTarget.icloudRepo } ?: continue
+                        return@quickTodoAttempt cid to row.id
                     }
+                    null
                 }
-
-                val msgId = lastTimeoutAttempt
-                    ?.takeIf { it.second == currentTarget && it.third == validated }
-                    ?.first
-                    ?: Bytes.newMsgId()
-
-                val op = TodoOperation(
-                    clientMsgId = msgId,
-                    id = routeProjectId,
-                    op = "add",
-                    text = validated,
-                )
-                val ack = backend.todoApply(routeMacId, op)
-                lastTimeoutAttempt = null
+                if (attempt == null) {
+                    failureText = errOffline
+                    return@launch
+                }
+                // Save the actual wire operation before suspension, including any iCloud reroute.
+                pendingAttempt = attempt
+                val ack = backend.todoApply(attempt.routeMacId, attempt.operation)
+                pendingAttempt = null
                 when (ack.status) {
                     "ok" -> {
                         text = ""
@@ -332,25 +338,25 @@ fun QuickTodoView(
                         openPicker()
                     }
                     else -> {
-                        failureText = ack.reason ?: errNotSaved
+                        failureText = errNotSaved
                     }
                 }
             } catch (e: BackendException) {
                 when (e) {
                     is BackendException.TimedOut -> {
-                        val reusedId = lastTimeoutAttempt?.first ?: Bytes.newMsgId()
-                        lastTimeoutAttempt = Triple(reusedId, currentTarget, validated)
                         failureText = errTimeout
                     }
                     is BackendException.MacOffline, is BackendException.UnknownMac -> {
                         failureText = errOffline
                     }
                     else -> {
-                        failureText = e.message ?: errNotSaved
+                        failureText = errNotSaved
                     }
                 }
-            } catch (t: Throwable) {
-                failureText = t.message ?: errNotSaved
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failureText = errNotSaved
             } finally {
                 setSendingState(false)
             }
@@ -737,7 +743,6 @@ fun QuickTodoView(
                                                     target = chosen
                                                     onTargetChanged(chosen)
                                                     failureText = null
-                                                    lastTimeoutAttempt = null
                                                     step = QuickTodoPickerStep.COMPOSER
                                                 },
                                             verticalAlignment = Alignment.CenterVertically,

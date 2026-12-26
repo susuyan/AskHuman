@@ -4,6 +4,7 @@ import com.naituw.humaninloop.engine.ConnectionPhase
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.PushStatus
+import com.naituw.humaninloop.protocol.Wire
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -102,6 +103,7 @@ class AppDiagnostics(
 
         val out = ArrayList<String>(32)
         out.add("AskHuman diagnostics")
+        out.add("protocolVersion=${Wire.PROTO}")
         val uptimeSec = ((madeMs - processStartMs).coerceAtLeast(0L)) / 1000.0
         out.add(
             "made ${formatClock(madeMs, includeZone = true)}   " +
@@ -152,6 +154,17 @@ class AppDiagnostics(
             }
         }
         return out.joinToString("\n")
+    }
+
+    fun appReport(
+        engine: EngineState,
+        appVersion: String,
+        demoMode: Boolean,
+        backgroundServiceEnabled: Boolean,
+        activeRoute: String?,
+    ): String {
+        val summary = formatEngineSummary(engine, appVersion, demoMode, backgroundServiceEnabled, activeRoute)
+        return report(extraSections = listOf("App state" to summary))
     }
 
     private fun formatClock(epochMs: Long, includeZone: Boolean): String {
@@ -254,8 +267,8 @@ class AppDiagnostics(
                 ConnectionPhase.Idle -> "idle"
                 is ConnectionPhase.Connecting -> "connecting(${p.via})"
                 is ConnectionPhase.Connected -> "connected(${p.via})"
-                is ConnectionPhase.Backoff -> "backoff(reason=${sanitizeLine(p.reason)})"
-                is ConnectionPhase.Refused -> "refused(reason=${sanitizeLine(p.reason)})"
+                is ConnectionPhase.Backoff -> "backoff"
+                is ConnectionPhase.Refused -> "refused"
             }
             lines.add(
                 "phase=$phaseLabel sync=${engine.syncStatus.name.lowercase(Locale.ROOT)} " +

@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.app
 
 import android.Manifest
+import com.naituw.humaninloop.app.notifications.NotificationHint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -342,6 +343,100 @@ class AskHumanE2EUiTest {
                     hasTag("pairing-notification-card") ||
                     hasTag("pairing-error-message")
             }
+        }
+    }
+
+    @Test
+    fun backDismissesFindBeforeRequestAndRecreationRestoresTheSelectedPage() {
+        launchScenario(scenario = "confirm").use { scenario ->
+            val tag = "inbox-row-${MockData.REQ_CONFIRM_DEPLOY_ID}"
+            waitForTag(tag)
+            composeRule.onNodeWithTag(tag).performClick()
+            waitForTag("request-find-toggle")
+            scenario.recreate()
+            waitForTag("request-find-toggle")
+            composeRule.onNodeWithTag("request-find-toggle").performClick()
+            waitForTag("find-field")
+            Espresso.closeSoftKeyboard()
+            Espresso.pressBack()
+            composeRule.waitUntil(DEFAULT_TIMEOUT_MS) { !hasTag("find-field") }
+            waitForTag("request-find-toggle")
+            Espresso.pressBack()
+            waitForTag(tag)
+        }
+    }
+
+    @Test
+    fun pendingLiveTapDoesNotDiscardTheDemoSheetOrReplayAfterDismissal() {
+        launchScenario(scenario = "empty").use { scenario ->
+            waitForTag("pair-a-mac")
+            composeRule.onNodeWithTag("pair-a-mac").performClick()
+            waitForTag("pairing-sheet")
+            scenario.onActivity { activity ->
+                val intent = NotificationHint("sample", "request", "ask")
+                    .writeToIntent(Intent(activity, MainActivity::class.java))
+                activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }
+            waitForTag("pairing-sheet")
+            Espresso.pressBack()
+            waitForText("Exit demo mode")
+            Espresso.pressBack()
+            waitForTag("pair-a-mac")
+            scenario.recreate()
+            waitForTag("pair-a-mac")
+            composeRule.waitForIdle()
+            check(composeRule.onAllNodesWithText("Exit demo mode").fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun manualThemeWinsAndLanguageRecreationKeepsTheMacsTab() {
+        launchScenario("demo", tab = "macs", lang = "zh-CN", theme = "dark").use { scenario ->
+            waitForTag("macs-screen")
+            scrollListToTag("theme-light")
+            composeRule.onNodeWithTag("theme-light").performClick()
+            scenario.onActivity { check(it.launchOverrides.value.theme == null) }
+            scrollListToTag("language-english")
+            composeRule.onNodeWithTag("language-english").performClick()
+            waitForText("Appearance")
+            waitForTag("macs-screen")
+        }
+    }
+
+    @Test
+    fun projectBackReturnsToProjectsBeforeInbox() {
+        launchScenario("todos_collab", tab = "todos").use { scenario ->
+            val project = "todo-project-${MockData.TODO_PROJECT_SAMPLE_APP}"
+            waitForTag("todo-projects")
+            scrollListToTag(project)
+            composeRule.onNodeWithTag(project).performClick()
+            waitForTag("todo-project-screen")
+            scenario.recreate()
+            waitForTag("todo-project-screen")
+            Espresso.pressBack()
+            composeRule.waitUntil(DEFAULT_TIMEOUT_MS) { !hasTag("todo-project-screen") }
+            waitForTag("todo-projects")
+            Espresso.pressBack()
+            waitForTag("inbox-list")
+        }
+    }
+
+    @Test
+    fun foldedNoteKeepsItsReplyAcrossRecreation() {
+        launchScenario("session_page").use { scenario ->
+            val id = MockData.REQ_FOLD_NOTE_1_ID
+            waitForTag("inbox-row-$id")
+            composeRule.onNodeWithTag("inbox-row-$id").performClick()
+            waitForTag("request-find-toggle")
+            scrollListToTag("note-reply-$id")
+            composeRule.onNodeWithTag("note-reply-$id").performClick()
+            waitForTag("note-input-$id")
+            composeRule.onNodeWithTag("note-input-$id").performTextInput("Keep this reply")
+            Espresso.closeSoftKeyboard()
+            scenario.recreate()
+            waitForTag("request-find-toggle")
+            scrollListToTag("note-input-$id")
+            waitForText("Keep this reply")
         }
     }
 

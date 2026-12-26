@@ -18,9 +18,11 @@
     <string name="ms_background_service_desc">Keeps an end-to-end encrypted MQTT connection active via a lightweight foreground service so questions and Agent alerts arrive in real time without Google FCM.</string>
     <string name="ms_background_service_active">Active</string>
     <string name="ms_background_service_paused">Paused</string>
+    <string name="ms_requests_enabled">Request alerts on</string>
+    <string name="ms_requests_disabled">Request alerts off</string>
     <string name="ms_notification_channels">Notification channel settings</string>
-    <string name="ms_keepalive_status_active">Background keepalive active</string>
-    <string name="ms_keepalive_status_paused">Background keepalive paused</string>
+    <string name="ms_keepalive_status_active">Keepalive running</string>
+    <string name="ms_keepalive_status_paused">Keepalive enabled but paused</string>
     <string name="ms_keepalive_status_pair_mac">Pair a Mac to enable</string>
 
     <!-- Quick Replies -->
@@ -94,8 +96,8 @@
     <string name="ms_privacy_e2e_desc">Messages, attachments, and notifications are encrypted directly between this phone and your paired Macs using X25519 + ChaCha20-Poly1305. The MQTT broker only sees opaque ciphertext.</string>
     <string name="ms_diagnostics">Diagnostics</string>
     <string name="ms_diagnostics_desc">Copies sanitized connection state, protocol revisions, and recent runtime events. No keys, passwords, or message text are included.</string>
-    <string name="ms_demo_mode">Demo / Mock mode</string>
-    <string name="ms_demo_mode_desc">Switch between the live PhoneEngine and an in-memory mock backend with sample Macs, requests, Agents, and todos for testing.</string>
+    <string name="ms_demo_mode">Demo mode</string>
+    <string name="ms_demo_mode_desc">Explore sample data. Live messages and notifications pause until you exit.</string>
     <string name="ms_forget_all_title">Forget All Macs &amp; Data</string>
 
     <!-- Developer Overlay & Diagnostics Sheet -->
@@ -113,4 +115,40 @@
     <string name="ms_dev_mode_badge_demo">Demo</string>
     <string name="ms_dev_mode_badge_live">Live</string>
     <string name="ms_quick_todo_no_macs">Pair a Mac to add todos from here.</string>
+    <string name="ms_keepalive_status_off">Keepalive off</string>
+    <string name="ms_battery_optimized">Battery optimization is on and may delay alerts.</string>
+    <string name="ms_battery_unknown">Battery optimization status unavailable.</string>
+    <string name="ms_battery_oem_hint">On HyperOS/MIUI, ColorOS, OriginOS, MagicOS and One UI, allow auto-start and unrestricted battery use.</string>
+    <string name="ms_notifications_granted">Notification permission granted</string>
+    <string name="ms_channel_min">Request alerts · Minimum importance</string>
+    <string name="ms_channel_low">Request alerts · Low importance</string>
+    <string name="ms_channel_default">Request alerts · Default importance</string>
+    <string name="ms_channel_high">Request alerts · High importance</string>
+    <string name="ms_channel_blocked">Request alerts · Channel blocked</string>
+    <string name="ms_channel_unknown">Request alerts · Channel unavailable</string>
+    <string name="ms_character_count">%1$d / %2$d characters</string>
+    <string name="ms_reply_deleted">Quick reply deleted</string>
+    <string name="ms_unpair_details">This deletes the pairing keys, local history, drafts and pending replies for this Mac from this phone.</string>
+    <string name="ms_forget_all_details">This deletes the broker account and all pairing keys, local history, drafts and pending replies from this phone.</string>
+    <string name="ms_offline_unpair">Offline Macs will not be notified immediately.</string>
+    <string name="ms_usage_kept">The data usage ledger stays on this phone.</string>
+    <string name="ms_removing">Removing…</string>
+    <string name="ms_action_failed">Could not complete the action. Try again.</string>
+    <string name="ms_storage_failed">Could not save the change on this device. Check storage and try again.</string>
+    <string name="ms_action_rejected">The Mac declined the change. Check its settings and version.</string>
+    <string name="ms_action_unavailable">This action is unavailable. Check the connection and try again.</string>
+    <string name="ms_away_failed">Could not turn on away mode</string>
+    <string name="ms_traffic_empty">No usage recorded this month.</string>
+    <string name="ms_traffic_received">Received usage data from a Mac.</string>
+    <string name="ms_traffic_throttled">You can query each Mac once per minute. Showing local records.</string>
+    <string name="ms_traffic_offline">No Mac with usage reporting is online. Showing local records.</string>
+    <string name="ms_traffic_failed">Could not refresh usage. Try again.</string>
+    <string name="ms_android_setup">Android setup guide</string>
+    <string name="ms_android_privacy">Android privacy and data flow</string>
+    <string name="ms_share_diagnostics">Share diagnostics</string>
+    <string name="ms_dev_connecting">Connecting (%1$s)</string>
+    <string name="ms_dev_connected">Connected (%1$s)</string>
+    <string name="ms_dev_backoff">Waiting to reconnect</string>
+    <string name="ms_dev_online">%1$d / %2$d online</string>
+    <string name="ms_dev_service_state">App %1$s · Service %2$s · Setting %3$s</string>
 </resources>

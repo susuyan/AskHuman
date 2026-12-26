@@ -3,6 +3,8 @@ package com.naituw.humaninloop.feature.macssettings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +36,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +81,7 @@ fun DeviceIconPicker(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .selectableGroup()
             .semantics { testTag = "device-icon-picker-grid" },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -111,7 +113,7 @@ fun DeviceIconPicker(
                                 color = borderColor,
                                 shape = shape,
                             )
-                            .clickable(role = Role.RadioButton) {
+                            .selectable(selected = isSelected, role = Role.RadioButton) {
                                 if (defaultIcon != null && icon == defaultIcon) {
                                     onSelect(null)
                                 } else {
@@ -120,7 +122,6 @@ fun DeviceIconPicker(
                             }
                             .padding(horizontal = 4.dp, vertical = 10.dp)
                             .semantics {
-                                selected = isSelected
                                 testTag = "device-icon-${icon.wireValue}"
                             },
                     ) {

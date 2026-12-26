@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.app.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,6 +14,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.naituw.humaninloop.app.MainActivity
 import com.naituw.humaninloop.app.R
+import com.naituw.humaninloop.app.locale.AppLocaleController
+import com.naituw.humaninloop.engine.EngineState
+import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.protocol.PushPlain
 import com.naituw.humaninloop.store.DecryptedPush
 
@@ -38,32 +42,33 @@ class AskHumanNotificationManager(
 
     /** Creates all three notification channels idempotently (safe to call on every app/service launch). */
     fun ensureChannels() {
+        val localized = AppLocaleController.localized(context)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val alerts = NotificationChannel(
             NotificationChannels.CHANNEL_ALERTS,
-            context.getString(R.string.channel_alerts_name),
+            localized.getString(R.string.channel_alerts_name),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = context.getString(R.string.channel_alerts_desc)
+            description = localized.getString(R.string.channel_alerts_desc)
             enableVibration(true)
             setShowBadge(true)
         }
         val silent = NotificationChannel(
             NotificationChannels.CHANNEL_SILENT,
-            context.getString(R.string.channel_silent_name),
+            localized.getString(R.string.channel_silent_name),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = context.getString(R.string.channel_silent_desc)
+            description = localized.getString(R.string.channel_silent_desc)
             setSound(null, null)
             enableVibration(false)
             setShowBadge(false)
         }
         val connection = NotificationChannel(
             NotificationChannels.CHANNEL_CONNECTION,
-            context.getString(R.string.channel_connection_name),
+            localized.getString(R.string.channel_connection_name),
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = context.getString(R.string.channel_connection_desc)
+            description = localized.getString(R.string.channel_connection_desc)
             setSound(null, null)
             enableVibration(false)
             setShowBadge(false)
@@ -82,6 +87,10 @@ class AskHumanNotificationManager(
         }
         return compatManager.areNotificationsEnabled()
     }
+
+    /** The request channel can be blocked independently of the app-wide permission. */
+    fun isRequestChannelEnabled(): Boolean =
+        systemManager.getNotificationChannel(NotificationChannels.CHANNEL_ALERTS)?.importance != NotificationManager.IMPORTANCE_NONE
 
     /** Posts (or cancels on `resolved`) a notification for a decrypted push payload. */
     fun notifyPush(
@@ -117,6 +126,37 @@ class AskHumanNotificationManager(
         val id = NotificationChannels.notificationId(macId, requestId, kind = "ask", ts = 0L)
         compatManager.cancel(tag, id)
         pruneEmptyGroupSummary(macId)
+    }
+
+    /** Only a synced Mac can confirm that a missing request has ended. Local reads apply offline too. */
+    internal fun reconcileAlerts(engine: EngineState) {
+        if (!engine.pairingsLoaded) return
+        val online = engine.macs.associate { NotificationChannels.groupKeyForMac(it.id) to (it.link == MacLink.ONLINE) }
+        val unread = engine.inbox.associate {
+            NotificationChannels.notificationTag(it.macId, it.requestId) to it.unread
+        }
+        val groups = systemManager.activeNotifications
+            .filter { it.notification.channelId != NotificationChannels.CHANNEL_CONNECTION }
+            .groupBy { it.notification.group }
+        for ((group, entries) in groups) {
+            if (!NotificationChannels.isMacGroup(group)) continue
+            val synced = online[group]
+            val (summaries, children) = entries.partition {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+            }
+            var retained = false
+            for (child in children) {
+                val keep = when {
+                    synced == null -> false
+                    !NotificationChannels.isRequestTag(child.tag) -> true
+                    else -> unread[child.tag] ?: !synced
+                }
+                if (keep) retained = true else compatManager.cancel(child.tag, child.id)
+            }
+            if (!retained) {
+                for (summary in summaries) compatManager.cancel(summary.tag, summary.id)
+            }
+        }
     }
 
     /** Cancels all active notifications grouped under [macId] (e.g. on unpair). */
@@ -168,6 +208,7 @@ class AskHumanNotificationManager(
             .setContentText(rendered.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(rendered.body))
             .setGroup(rendered.groupKey)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)

@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
+import com.naituw.humaninloop.app.AppContainer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 /** Supported app language overrides matching `res/xml/locales_config.xml`. */
@@ -35,6 +38,16 @@ enum class AppLocaleOption(
  * - API 26–32: updates default [Locale] and wraps Activity base [Context] via [wrapContext].
  */
 object AppLocaleController {
+    private val languageTags = MutableStateFlow("")
+    val notificationLanguage = languageTags.asStateFlow()
+
+    fun localized(base: Context): Context =
+        wrapContext(base, AppContainer.readStoredLocaleSync(base))
+
+    fun refresh(base: Context) {
+        languageTags.value = localized(base).resources.configuration.locales.toLanguageTags()
+    }
+
     /** Applies [option] to the running application. On API 26–32, callers should recreate the Activity. */
     fun apply(context: Context, option: AppLocaleOption) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -46,7 +59,7 @@ object AppLocaleController {
                 return
             }
         }
-        val locale = option.languageTag?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
+        val locale = option.languageTag?.let { Locale.forLanguageTag(it) } ?: context.resources.configuration.locales[0]
         Locale.setDefault(locale)
     }
 
@@ -58,7 +71,7 @@ object AppLocaleController {
             if (appLocales != null && !appLocales.isEmpty) {
                 return AppLocaleOption.fromPreference(appLocales[0].toLanguageTag())
             }
-            if (appLocales != null && appLocales.isEmpty && storedPref == null) {
+            if (appLocales != null && appLocales.isEmpty) {
                 return AppLocaleOption.SYSTEM
             }
         }
@@ -72,7 +85,6 @@ object AppLocaleController {
         }
         val tag = option.languageTag ?: return base
         val locale = Locale.forLanguageTag(tag)
-        Locale.setDefault(locale)
         val config = Configuration(base.resources.configuration)
         config.setLocales(LocaleList(locale))
         return base.createConfigurationContext(config)

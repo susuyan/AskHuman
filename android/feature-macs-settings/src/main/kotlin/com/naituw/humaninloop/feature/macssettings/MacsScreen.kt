@@ -23,12 +23,18 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -40,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
@@ -49,7 +56,6 @@ import com.naituw.humaninloop.design.AdaptiveSplitLayout
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
-import com.naituw.humaninloop.design.DestructiveConfirmDialog
 import com.naituw.humaninloop.design.DeviceIconBadge
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FlowChipRow
@@ -59,7 +65,6 @@ import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.SidebarRowSurface
-import com.naituw.humaninloop.design.computeContentBottomClearanceDp
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AppStore
 import com.naituw.humaninloop.engine.ConnectionPhase
@@ -67,7 +72,8 @@ import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RemoteBackend
-import kotlinx.coroutines.delay
+import com.naituw.humaninloop.engine.RequestPageRow
+import com.naituw.humaninloop.engine.projectRequestPages
 import kotlinx.coroutines.launch
 import com.naituw.humaninloop.design.R as DesignR
 
@@ -78,10 +84,14 @@ import com.naituw.humaninloop.design.R as DesignR
  * a duplicate pushed Settings screen, leaving only per-Mac detail and full traffic analytics as
  * secondary destinations.
  */
-sealed interface MacsDetailTarget {
+sealed interface MacsDetailTarget : java.io.Serializable {
     data class Mac(val macId: String) : MacsDetailTarget
     data object Traffic : MacsDetailTarget
 }
+
+internal fun pendingPageCounts(engine: EngineState): Map<String, Int> =
+    engine.inbox.groupBy { it.macId to it.summary.project.key }.values
+        .flatMap { projectRequestPages(it).rows }.groupingBy { it.anchor.macId }.eachCount()
 
 /**
  * Convenience overload accepting [AppStore] directly and collecting its live [EngineState].
@@ -101,6 +111,7 @@ fun MacsScreen(
     val snapshot by store.snapshot.collectAsState()
     MacsScreen(
         engine = snapshot.engine,
+        pendingPages = snapshot.unfilteredRows,
         backend = store.backend,
         settings = settings,
         callbacks = callbacks,
@@ -134,8 +145,14 @@ fun MacsScreen(
     onOpenMacDetail: ((String) -> Unit)? = null,
     onOpenTrafficDetail: (() -> Unit)? = null,
     diagnostics: AppDiagnostics = AppDiagnostics.shared,
+    pendingPages: List<RequestPageRow>? = null,
+    bottomInset: Dp = LocalFloatingTabBarInset.current,
+    traffic: TrafficRefreshState = remember(backend) { TrafficRefreshState(settings.trafficLedger) },
 ) {
     val scope = rememberCoroutineScope()
+    val pendingCounts = remember(pendingPages, engine.inbox) {
+        pendingPages?.groupingBy { it.anchor.macId }?.eachCount() ?: pendingPageCounts(engine)
+    }
     var internalTarget by remember { mutableStateOf<MacsDetailTarget?>(null) }
     val activeTarget = if (onSelectTarget != null) selectedTarget else internalTarget
     val setTarget: (MacsDetailTarget?) -> Unit = { next ->
@@ -147,12 +164,11 @@ fun MacsScreen(
     }
 
     var showOverlayList by remember { mutableStateOf(false) }
-    var refreshingTraffic by remember { mutableStateOf(false) }
 
     // Clear opened Mac detail if that Mac is unpaired.
     val openedMacId = (activeTarget as? MacsDetailTarget.Mac)?.macId
-    LaunchedEffect(openedMacId, engine.macs) {
-        if (openedMacId != null && engine.macs.none { it.id == openedMacId }) {
+    LaunchedEffect(openedMacId, engine.macs, engine.pairingsLoaded) {
+        if ((engine.pairingsLoaded || engine.macs.isNotEmpty()) && openedMacId != null && engine.macs.none { it.id == openedMacId }) {
             setTarget(null)
         }
     }
@@ -161,21 +177,15 @@ fun MacsScreen(
     val onlineTrafficMacIds = remember(engine.macs) {
         engine.macs.filter { it.link == MacLink.ONLINE && it.caps.trafficUsage }.map { it.id }
     }
-    LaunchedEffect(onlineTrafficMacIds) {
-        if (onlineTrafficMacIds.isNotEmpty()) {
-            runCatching { backend.refreshTraffic() }
+    suspend fun refreshTraffic(manual: Boolean) {
+        traffic.refresh(onlineTrafficMacIds, manual) {
+            backend.refreshTraffic()
+            if (settings.demoModeEnabled && onlineTrafficMacIds.isNotEmpty()) traffic.receivedUsage()
         }
     }
 
-    val triggerTrafficRefresh: () -> Unit = {
-        if (!refreshingTraffic) {
-            scope.launch {
-                refreshingTraffic = true
-                runCatching { backend.refreshTraffic() }
-                refreshingTraffic = false
-            }
-        }
-    }
+    LaunchedEffect(backend, onlineTrafficMacIds) { refreshTraffic(manual = false) }
+    val triggerTrafficRefresh: () -> Unit = { scope.launch { refreshTraffic(manual = true) } }
 
     val openMac: (String) -> Unit = { macId ->
         if (onOpenMacDetail != null) {
@@ -202,7 +212,9 @@ fun MacsScreen(
             settings = settings,
             callbacks = callbacks,
             selectedMacId = if (isSplitPane) openedMacId else null,
-            refreshingTraffic = refreshingTraffic,
+            traffic = traffic,
+            pendingCounts = pendingCounts,
+            bottomInset = bottomInset,
             onRefreshTraffic = triggerTrafficRefresh,
             onSelectMac = openMac,
             onOpenTrafficDetail = openTraffic,
@@ -210,6 +222,40 @@ fun MacsScreen(
         )
     }
 
+    val detailContent: @Composable (Boolean) -> Unit = { showBack ->
+        when (val target = activeTarget) {
+            is MacsDetailTarget.Mac -> key(target.macId) {
+                MacDetailScreen(
+                    macId = target.macId,
+                    engine = engine,
+                    backend = backend,
+                    showBackButton = showBack,
+                    protocolDetails = settings.protocolDetailsByMacId[target.macId],
+                    backgroundServiceEnabled = settings.backgroundServiceEnabled,
+                    keepaliveState = settings.keepaliveState,
+                    pendingCount = pendingCounts[target.macId] ?: 0,
+                    bottomInset = bottomInset,
+                    onBack = { setTarget(null) },
+                )
+            }
+            MacsDetailTarget.Traffic -> TrafficDetailScreen(
+                backend = backend,
+                refreshState = traffic,
+                onRefreshTraffic = triggerTrafficRefresh,
+                reminderStep = settings.trafficReminderStep,
+                onReminderStepChanged = callbacks.onTrafficReminderStepChanged,
+                showBackButton = showBack,
+                bottomInset = bottomInset,
+                onBack = { setTarget(null) },
+            )
+            null -> EmptyStateView(
+                title = stringResource(DesignR.string.select_a_mac),
+                description = stringResource(DesignR.string.pick_one_from_the_list_to_see_how_it_is_doing_and_82370c),
+                icon = Icons.Rounded.Computer,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
     AdaptiveSplitLayout(
         hasList = true,
         hasSelection = activeTarget != null,
@@ -217,60 +263,8 @@ fun MacsScreen(
         onDismissOverlayList = { showOverlayList = false },
         modifier = modifier,
         listPane = { listContent(true) },
-        detailPane = {
-            val showOverlayBack = LocalIsSidebarOverlay.current
-            when (val target = activeTarget) {
-                is MacsDetailTarget.Mac -> MacDetailScreen(
-                    macId = target.macId,
-                    engine = engine,
-                    backend = backend,
-                    showBackButton = showOverlayBack,
-                    protocolDetails = settings.protocolDetailsByMacId[target.macId],
-                    backgroundServiceEnabled = settings.backgroundServiceEnabled,
-                    onBack = { setTarget(null) },
-                    onUnpaired = { setTarget(null) },
-                )
-                MacsDetailTarget.Traffic -> TrafficDetailScreen(
-                    engine = engine,
-                    backend = backend,
-                    reminderStep = settings.trafficReminderStep,
-                    onReminderStepChanged = callbacks.onTrafficReminderStepChanged,
-                    showBackButton = showOverlayBack,
-                    trafficLedger = settings.trafficLedger,
-                    onBack = { setTarget(null) },
-                )
-                null -> EmptyStateView(
-                    title = stringResource(DesignR.string.select_a_mac),
-                    description = stringResource(DesignR.string.pick_one_from_the_list_to_see_how_it_is_doing_and_82370c),
-                    icon = Icons.Rounded.Computer,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        },
-        compactStack = {
-            when (val target = activeTarget) {
-                is MacsDetailTarget.Mac -> MacDetailScreen(
-                    macId = target.macId,
-                    engine = engine,
-                    backend = backend,
-                    showBackButton = true,
-                    protocolDetails = settings.protocolDetailsByMacId[target.macId],
-                    backgroundServiceEnabled = settings.backgroundServiceEnabled,
-                    onBack = { setTarget(null) },
-                    onUnpaired = { setTarget(null) },
-                )
-                MacsDetailTarget.Traffic -> TrafficDetailScreen(
-                    engine = engine,
-                    backend = backend,
-                    reminderStep = settings.trafficReminderStep,
-                    onReminderStepChanged = callbacks.onTrafficReminderStepChanged,
-                    showBackButton = true,
-                    trafficLedger = settings.trafficLedger,
-                    onBack = { setTarget(null) },
-                )
-                null -> listContent(false)
-            }
-        },
+        detailPane = { detailContent(LocalIsSidebarOverlay.current) },
+        compactStack = { if (activeTarget == null) listContent(false) else detailContent(true) },
     )
 }
 
@@ -281,7 +275,9 @@ private fun MacsAndSettingsList(
     settings: MacsSettingsState,
     callbacks: MacsSettingsCallbacks,
     selectedMacId: String?,
-    refreshingTraffic: Boolean,
+    traffic: TrafficRefreshState,
+    pendingCounts: Map<String, Int>,
+    bottomInset: Dp,
     onRefreshTraffic: () -> Unit,
     onSelectMac: (String) -> Unit,
     onOpenTrafficDetail: () -> Unit,
@@ -291,8 +287,10 @@ private fun MacsAndSettingsList(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val isScrolled = rememberIsHeaderScrolled(listState)
-    val floatingBarInset = LocalFloatingTabBarInset.current
-    val hasActiveAway = engine.awayOverview.isGlobal || engine.awayOverview.sessionAway > 0
+    val snackbar = remember { SnackbarHostState() }
+    val latestReplies by rememberUpdatedState(settings.quickReplies)
+    val removedMessage = stringResource(R.string.ms_reply_deleted)
+    val undo = stringResource(DesignR.string.undo)
 
     // Hoisted above LazyColumn so dialogs and copy feedback never reset while scrolling.
     var editingQuickReplyIndex by remember { mutableStateOf<Int?>(null) }
@@ -300,20 +298,12 @@ private fun MacsAndSettingsList(
     var quickReplyDraft by remember { mutableStateOf("") }
     var quickReplyError by remember { mutableStateOf<QuickReplyValidationError?>(null) }
     var confirmForgetAll by remember { mutableStateOf(false) }
-    var copiedFeedback by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(copiedFeedback) {
-        if (copiedFeedback != null) {
-            delay(1_800L)
-            copiedFeedback = null
-        }
-    }
-
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
             .semantics { testTag = "macs-screen" },
         containerColor = colors.groupedBackground,
+        snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = bottomInset)) },
         topBar = {
             AHRootTopHeader(
                 title = stringResource(DesignR.string.macs),
@@ -333,11 +323,7 @@ private fun MacsAndSettingsList(
                     start = AskHumanSpacing.pageMargin,
                     top = 8.dp,
                     end = AskHumanSpacing.pageMargin,
-                    bottom = innerPadding.calculateBottomPadding() + computeContentBottomClearanceDp(
-                        floatingBarInsetDp = floatingBarInset.value,
-                        awayStripVisible = hasActiveAway,
-                        extraPaddingDp = 24f,
-                    ).dp,
+                    bottom = innerPadding.calculateBottomPadding() + bottomInset + 24.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -362,6 +348,7 @@ private fun MacsAndSettingsList(
                                             MacListRowContent(
                                                 mac = mac,
                                                 phase = engine.phase,
+                                                pendingCount = pendingCounts[mac.id] ?: 0,
                                                 showChevron = false,
                                             )
                                         }
@@ -372,13 +359,14 @@ private fun MacsAndSettingsList(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable { onSelectMac(mac.id) }
+                                                .clickable(role = Role.Button) { onSelectMac(mac.id) }
                                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                                                 .semantics { testTag = "mac-row-${mac.id}" },
                                         ) {
                                             MacListRowContent(
                                                 mac = mac,
                                                 phase = engine.phase,
+                                                pendingCount = pendingCounts[mac.id] ?: 0,
                                                 showChevron = true,
                                             )
                                         }
@@ -463,6 +451,17 @@ private fun MacsAndSettingsList(
                     QuickRepliesSettingsSection(
                         settings = settings,
                         callbacks = callbacks,
+                        onDeleteQuickReply = { index ->
+                            val removed = settings.quickReplies[index]
+                            callbacks.onQuickRepliesChanged(QuickReplyValidator.remove(settings.quickReplies, index))
+                            snackbar.currentSnackbarData?.dismiss()
+                            scope.launch {
+                                val result = snackbar.showSnackbar(removedMessage, undo, duration = SnackbarDuration.Long)
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    QuickReplyValidator.restore(latestReplies, index, removed)?.let(callbacks.onQuickRepliesChanged)
+                                }
+                            }
+                        },
                         onAddQuickReply = {
                             editingQuickReplyIndex = null
                             quickReplyDraft = ""
@@ -481,10 +480,9 @@ private fun MacsAndSettingsList(
                 // 6. Device Identity (Display Name, Device Icon, Copyable Phone ID)
                 item(key = MacsTabSection.DEVICE_IDENTITY.key) {
                     DeviceIdentitySettingsSection(
-                        backend = backend,
                         settings = settings,
                         callbacks = callbacks,
-                        onCopiedFeedback = { copiedFeedback = it },
+                        onCopiedFeedback = { message -> scope.launch { snackbar.showSnackbar(message) } },
                     )
                 }
 
@@ -503,7 +501,7 @@ private fun MacsAndSettingsList(
                         reminderStep = settings.trafficReminderStep,
                         onReminderStepChanged = callbacks.onTrafficReminderStepChanged,
                         onRefreshTraffic = onRefreshTraffic,
-                        refreshing = refreshingTraffic,
+                        refreshState = traffic,
                         onOpenDetail = onOpenTrafficDetail,
                     )
                 }
@@ -515,8 +513,6 @@ private fun MacsAndSettingsList(
                         settings = settings,
                         callbacks = callbacks,
                         diagnostics = diagnostics,
-                        copiedFeedback = copiedFeedback,
-                        onCopiedFeedback = { copiedFeedback = it },
                         onRequestForgetAll = { confirmForgetAll = true },
                     )
                 }
@@ -540,26 +536,26 @@ private fun MacsAndSettingsList(
         )
     }
 
-    DestructiveConfirmDialog(
-        visible = confirmForgetAll,
-        title = stringResource(DesignR.string.forget_all_pairings_f5152a),
-        message = stringResource(DesignR.string.this_removes_every_mac_and_the_broker_account_from_e4c87c),
-        confirmLabel = stringResource(DesignR.string.forget_all_pairings),
-        onConfirm = {
-            confirmForgetAll = false
-            scope.launch {
-                runCatching { backend.forgetAll() }
+    if (confirmForgetAll) {
+        PairingRemovalDialog(
+            title = stringResource(DesignR.string.forget_all_pairings_f5152a),
+            message = stringResource(R.string.ms_forget_all_details),
+            confirmLabel = stringResource(DesignR.string.forget_all_pairings),
+            remove = { backend.forgetAll() },
+            onRemoved = {
+                confirmForgetAll = false
                 callbacks.onForgotAll()
-            }
-        },
-        onDismiss = { confirmForgetAll = false },
-    )
+            },
+            onDismiss = { confirmForgetAll = false },
+        )
+    }
 }
 
 @Composable
 private fun MacListRowContent(
     mac: MacState,
     phase: ConnectionPhase,
+    pendingCount: Int,
     showChevron: Boolean,
 ) {
     val colors = AskHumanTheme.colors
@@ -610,15 +606,15 @@ private fun MacListRowContent(
                 }
             }
         }
-        if (mac.pendingCount > 0) {
+        if (pendingCount > 0) {
             Box(
                 modifier = Modifier
                     .background(colors.accent.copy(alpha = 0.15f), CircleShape)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = mac.pendingCount.toString(),
-                    color = colors.accent,
+                    text = pendingCount.toString(),
+                    color = colors.link,
                     style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
                 )
             }

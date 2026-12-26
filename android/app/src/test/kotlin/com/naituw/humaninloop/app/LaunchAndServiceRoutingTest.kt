@@ -107,6 +107,39 @@ class LaunchAndServiceRoutingTest {
     }
 
     @Test
+    fun pairingLeavesDemoBeforeOpeningScannerAndDoesNotReplaceLiveSessions() {
+        for (mode in listOf(BackendMode.Live, BackendMode.Demo(MockScenario.EMPTY), BackendMode.Demo(MockScenario.DEMO))) {
+            var active: BackendMode = mode
+            val events = mutableListOf<String>()
+            openLivePairing(
+                mode,
+                exitDemo = {
+                    events += "exit"
+                    active = BackendMode.Live
+                },
+                open = {
+                    assertEquals(BackendMode.Live, active)
+                    events += "open"
+                },
+            )
+            assertEquals(if (mode.isDemo) listOf("exit", "open") else listOf("open"), events)
+        }
+    }
+
+    @Test
+    fun brokerFailureTakesPriorityOverStaleMacLinkState() {
+        val macs = listOf(sampleMac("m1", MacLink.ONLINE), sampleMac("m2", MacLink.CONNECTING))
+        fun status(phase: ConnectionPhase) = buildConnectionServiceStatus(EngineState(phase = phase, macs = macs))
+        for (phase in listOf(ConnectionPhase.Backoff(5, "failed"), ConnectionPhase.Refused("denied"))) {
+            assertEquals(R.string.service_broker_unreachable, status(phase).brokerMessageRes)
+            assertEquals(R.string.app_name, status(phase).titleRes)
+        }
+        assertEquals(R.string.service_disconnected, status(ConnectionPhase.Idle).brokerMessageRes)
+        assertEquals(R.string.service_broker_connecting, status(ConnectionPhase.Connecting("tls")).brokerMessageRes)
+        assertNull(status(ConnectionPhase.Connected("tls")).brokerMessageRes)
+    }
+
+    @Test
     fun notificationPayloadsMapAskNoteConfirmAndFollowEvents() {
         val askPlain = buildNotificationPlainForRequest(sampleInboxItem(kind = "ask", isNote = false), nowMs = 5_000L)
         assertEquals("ask", askPlain.k)
@@ -115,6 +148,14 @@ class LaunchAndServiceRoutingTest {
 
         val notePlain = buildNotificationPlainForRequest(sampleInboxItem(kind = "ask", isNote = true), nowMs = 5_000L)
         assertEquals("note", notePlain.k)
+
+        val note = sampleInboxItem(kind = "ask", isNote = true)
+        val loud = note.copy(view = note.view!!.copy(noteAlert = true), summary = note.summary.copy(noteAlert = true))
+        assertEquals("ask", buildNotificationPlainForRequest(loud).k)
+        assertEquals("r1", buildNotificationPlainForRequest(loud).rid)
+        val stub = note.copy(view = null)
+        assertEquals("note", buildNotificationPlainForRequest(stub, glowOnly = true).k)
+        assertEquals("ask", buildNotificationPlainForRequest(stub, glowOnly = false).k)
 
         val confirmPlain = buildNotificationPlainForRequest(sampleInboxItem(kind = "confirm", isNote = false), nowMs = 5_000L)
         assertEquals("confirm", confirmPlain.k)
@@ -134,6 +175,17 @@ class LaunchAndServiceRoutingTest {
         assertEquals("follow.waiting", followPlain.k)
         assertEquals("Refactor parser", followPlain.session)
         assertEquals("Claude Code", followPlain.agent)
+    }
+
+    @Test
+    fun aDifferentRequestOrAnAgentOnAnotherTabStillNeedsABanner() {
+        val request = NotificationHint("mac", requestId = "b", kind = "ask", agentKey = "agent")
+        val follow = NotificationHint("mac", kind = "follow.failed", agentKey = "agent")
+        assertFalse(shouldSuppressForegroundNotification(true, AppTab.INBOX, "mac|a", null, request))
+        assertFalse(shouldSuppressForegroundNotification(true, AppTab.AGENTS, null, "mac|agent", request))
+        assertFalse(shouldSuppressForegroundNotification(true, AppTab.TODOS, null, "mac|agent", follow))
+        assertFalse(shouldSuppressForegroundNotification(true, AppTab.AGENTS, null, "other|agent", follow))
+        assertTrue(shouldSuppressForegroundNotification(true, AppTab.AGENTS, null, "mac|agent", follow))
     }
 
     @Test

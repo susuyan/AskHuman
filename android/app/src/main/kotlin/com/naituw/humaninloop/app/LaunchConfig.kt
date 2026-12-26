@@ -4,6 +4,7 @@ import android.content.Intent
 import com.naituw.humaninloop.app.locale.AppLocaleOption
 import com.naituw.humaninloop.app.notifications.NotificationHint
 import com.naituw.humaninloop.app.service.ConnectionServiceStatus
+import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.ConnectionPhase
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.InboxItem
@@ -115,6 +116,12 @@ data class LaunchOverrides(
     }
 }
 
+/** Leave the mock session before asking the shell to present the live scanner. */
+internal fun openLivePairing(mode: BackendMode, exitDemo: () -> Unit, open: () -> Unit) {
+    if (mode.isDemo) exitDemo()
+    open()
+}
+
 /** Converts `:feature-macs-settings`'s [AppLanguageOption] to `:app`'s [AppLocaleOption]. */
 fun AppLanguageOption.toAppLocaleOption(): AppLocaleOption = when (this) {
     AppLanguageOption.SYSTEM -> AppLocaleOption.SYSTEM
@@ -133,13 +140,15 @@ fun AppLocaleOption.toFeatureLanguageOption(): AppLanguageOption = when (this) {
 fun buildConnectionServiceStatus(engine: EngineState): ConnectionServiceStatus {
     val total = engine.macs.size
     val connected = engine.macs.count { it.link == MacLink.ONLINE }
+    val brokerConnected = engine.phase is ConnectionPhase.Connected
     val connecting = engine.phase is ConnectionPhase.Connecting ||
-        engine.phase is ConnectionPhase.Backoff ||
-        engine.macs.any { it.link == MacLink.CONNECTING }
+        (brokerConnected && engine.macs.any { it.link == MacLink.CONNECTING })
     return ConnectionServiceStatus(
         connectedMacs = connected,
         totalMacs = total,
         connecting = connecting,
+        brokerConnected = brokerConnected,
+        brokerError = engine.phase is ConnectionPhase.Backoff || engine.phase is ConnectionPhase.Refused,
     )
 }
 
@@ -147,10 +156,11 @@ fun buildConnectionServiceStatus(engine: EngineState): ConnectionServiceStatus {
 fun buildNotificationPlainForRequest(
     item: InboxItem,
     nowMs: Long = System.currentTimeMillis(),
+    glowOnly: Boolean = item.view?.isQuietNote == true,
 ): PushPlain {
     val kind = when {
         item.view?.confirm != null || item.summary.kind == "confirm" -> "confirm"
-        item.view?.ask?.isNote == true -> "note"
+        glowOnly -> "note"
         else -> "ask"
     }
     val preview = PreviewLine.make(item.summary.preview, PreviewLine.MAX_CHARS)
@@ -204,17 +214,10 @@ fun shouldSuppressForegroundNotification(
     hint: NotificationHint,
 ): Boolean {
     if (!uiForeground) return false
-    // While actively reading the exact same request or agent, never buzz the system tray.
     val reqId = hint.requestId
     if (!reqId.isNullOrEmpty()) {
-        val targetComposite = InboxItem.key(hint.macId, reqId)
-        if (viewingRequestCompositeId == targetComposite) return true
+        return viewingTab == AppTab.INBOX && viewingRequestCompositeId == InboxItem.key(hint.macId, reqId)
     }
-    val agentKey = hint.agentKey
-    if (!agentKey.isNullOrEmpty()) {
-        val targetAgent = "${hint.macId}|$agentKey"
-        if (viewingAgentCompositeId == targetAgent) return true
-    }
-    // Suppress tray popups while the app is open in foreground; the UI renders InAppBanner instead.
-    return viewingTab == AppTab.INBOX || uiForeground
+    val agentKey = hint.agentKey ?: return false
+    return viewingTab == AppTab.AGENTS && viewingAgentCompositeId == AgentItem.key(hint.macId, agentKey)
 }

@@ -2,6 +2,7 @@ package com.naituw.humaninloop.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -9,7 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.view.WindowCompat
-import androidx.activity.compose.BackHandler
+import com.naituw.humaninloop.design.backPreview
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +36,8 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -51,14 +55,21 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -67,9 +78,11 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.ClipboardHelper
 import com.naituw.humaninloop.android.ExternalFileOpener
 import com.naituw.humaninloop.app.notifications.DeepLinkTarget
+import com.naituw.humaninloop.app.notifications.NotificationChannels
 import com.naituw.humaninloop.design.AdaptiveLayoutMode
 import com.naituw.humaninloop.design.AdaptiveSplitLayout
 import com.naituw.humaninloop.design.ArrivalSceneHost
+import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FloatingPillTabBar
@@ -82,16 +95,18 @@ import com.naituw.humaninloop.design.LinkPromptDialog
 import com.naituw.humaninloop.design.LinkPromptTarget
 import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.SentPill
-import com.naituw.humaninloop.design.computeAdaptiveLayoutMode
+import com.naituw.humaninloop.engine.projectRequestPages
 import com.naituw.humaninloop.design.formatTabBadgeCount
 import com.naituw.humaninloop.design.linkPromptTargetFor
 import com.naituw.humaninloop.engine.AgentItem
+import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.InboxFilter
 import com.naituw.humaninloop.engine.InboxItem
 import com.naituw.humaninloop.feature.agents.AgentCapabilityGating
 import com.naituw.humaninloop.feature.agents.AgentDetailScreen
 import com.naituw.humaninloop.feature.agents.AgentsScreen
 import com.naituw.humaninloop.feature.agents.NewTaskSheet
+import com.naituw.humaninloop.feature.agents.SessionMarkEditBlockReason
 import com.naituw.humaninloop.feature.agents.SessionMarkEditorSheet
 import com.naituw.humaninloop.feature.agents.TaskProgressScreen
 import com.naituw.humaninloop.feature.history.HistoryScreen
@@ -116,17 +131,25 @@ import com.naituw.humaninloop.markdown.LinkPolicy
 import com.naituw.humaninloop.mock.MockScenario
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.store.ClosedTrafficReminder
+import com.naituw.humaninloop.store.DraftStore
 import com.naituw.humaninloop.store.TrafficReminderStep
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import com.naituw.humaninloop.design.R as DesignR
+import com.naituw.humaninloop.feature.agents.R as AgentsR
+
+internal val TodoRefTargetSaver = listSaver<TodoRefTarget?, String>(
+    save = { target -> listOfNotNull(target?.todoRef, target?.preferredMacId) },
+    restore = { TodoRefTarget(todoRef = it.first(), preferredMacId = it.getOrNull(1)) },
+)
 
 private data class NewTaskRequest(
     val preferredMacId: String? = null,
     val workspaceId: String? = null,
     val todoId: String? = null,
-)
+) : java.io.Serializable
 
 private data class SessionMarkModalTarget(
     val macId: String,
@@ -157,6 +180,8 @@ fun AskHumanApp(
     onConsumeDeepLink: () -> Unit,
     launchOverridesFlow: StateFlow<LaunchOverrides>,
     onRecreateForLocale: () -> Unit,
+    onConsumeTab: () -> Unit,
+    onClearThemeOverride: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -167,13 +192,16 @@ fun AskHumanApp(
     val deviceName by container.deviceName.collectAsState()
     val deviceIconOverride by container.deviceIconOverride.collectAsState()
     val quickReplies by container.quickReplies.collectAsState()
+    val requestsEnabled by container.requestsEnabled.collectAsState()
+    val alertImportance by container.alertImportance.collectAsState()
     val notifPermission by container.notificationPermission.collectAsState()
+    val connectionLifecycle by container.connectionLifecycle.collectAsState()
     val leftoverPairings by container.reinstallLeftoverCount.collectAsState()
     val arrivals by container.arrivals.collectAsState()
     val pendingDeepLink by pendingDeepLinkFlow.collectAsState()
     val overrides by launchOverridesFlow.collectAsState()
 
-    val snapshot by session.appStore.snapshot.collectAsState()
+    val snapshot by key(session.appStore) { session.appStore.snapshot.collectAsState() }
     val engine = snapshot.engine
     val backend = session.backend
 
@@ -196,105 +224,126 @@ fun AskHumanApp(
         }
     }
 
+    val onNotificationResult = {
+        container.recordPermissionResult(
+            Build.VERSION.SDK_INT >= 33 &&
+                context.findActivity()?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true,
+        )
+    }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) {
-        container.refreshNotificationPermission()
-    }
+    ) { onNotificationResult() }
 
     AskHumanTheme(darkTheme = darkTheme) {
-        var currentTab by remember { mutableStateOf(overrides.tab ?: AppTab.INBOX) }
+        if (leftoverPairings > 0) {
+            RestoredPairingsDialog(leftoverPairings, container)
+            return@AskHumanTheme
+        }
 
-        // Per-tab navigation selections.
-        var selectedRequestId by remember { mutableStateOf<String?>(null) }
-        var showInboxOverlay by remember { mutableStateOf(false) }
-
-        var selectedAgent by remember { mutableStateOf<Pair<String, String>?>(null) }
-        var selectedTaskId by remember { mutableStateOf<String?>(null) }
-        var showAgentsOverlay by remember { mutableStateOf(false) }
-
-        var showTodosOverlay by remember { mutableStateOf(false) }
-        var isTodosDetailOpen by remember { mutableStateOf(false) }
+        var currentTab by rememberSaveable { mutableStateOf(overrides.tab ?: AppTab.INBOX) }
+        var selectedRequestId by rememberSaveable(session.mode) { mutableStateOf<String?>(null) }
+        var focusMemberId by rememberSaveable(session.mode) { mutableStateOf<String?>(null) }
+        var focusEpoch by rememberSaveable { mutableStateOf(0L) }
+        var showInboxOverlay by remember(session.mode) { mutableStateOf(false) }
+        var selectedAgent by rememberSaveable(session.mode) { mutableStateOf<Pair<String, String>?>(null) }
+        var selectedTaskId by rememberSaveable(session.mode) { mutableStateOf<String?>(null) }
+        var showAgentsOverlay by remember(session.mode) { mutableStateOf(false) }
+        var showTodosOverlay by remember(session.mode) { mutableStateOf(false) }
+        var isTodosDetailOpen by rememberSaveable(session.mode) { mutableStateOf(false) }
         var historyRevealTick by remember { mutableIntStateOf(0) }
-        var isHistoryDetailOpen by remember { mutableStateOf(false) }
-        var macsDetailTarget by remember { mutableStateOf<MacsDetailTarget?>(null) }
+        var isHistoryDetailOpen by rememberSaveable(session.mode) { mutableStateOf(false) }
+        var macsDetailTarget by rememberSaveable(session.mode) { mutableStateOf<MacsDetailTarget?>(null) }
+        val tabState = key((session.mode as? BackendMode.Demo)?.scenario?.name) { rememberSaveableStateHolder() }
 
-        // Global sheets and overlays.
-        var showPairingSheet by remember { mutableStateOf(false) }
-        var showAwaySheet by remember { mutableStateOf(false) }
-        var newTaskRequest by remember { mutableStateOf<NewTaskRequest?>(null) }
-        var markModalTarget by remember { mutableStateOf<SessionMarkModalTarget?>(null) }
-        var todoRefTarget by remember { mutableStateOf<TodoRefTarget?>(null) }
-        var sessionHistoryTarget by remember { mutableStateOf<SessionHistoryModalTarget?>(null) }
-        var pendingLinkPrompt by remember { mutableStateOf<LinkPromptTarget?>(null) }
-        var activeBanner by remember { mutableStateOf<BannerEvent?>(null) }
+        // Pairing intent survives the session swap. The scanner is composed only for live sessions.
+        var showPairingSheet by rememberSaveable { mutableStateOf(false) }
+        val pairMac: () -> Unit = {
+            openLivePairing(container.activeSession.value.mode, container::exitDemoMode) {
+                showPairingSheet = true
+            }
+        }
+        var showAwaySheet by rememberSaveable(session.mode) { mutableStateOf(false) }
+        var newTaskRequest by rememberSaveable(session.mode) { mutableStateOf<NewTaskRequest?>(null) }
+        var markModalTarget by remember(session.mode) { mutableStateOf<SessionMarkModalTarget?>(null) }
+        var todoRefTarget by rememberSaveable(session.mode, stateSaver = TodoRefTargetSaver) {
+            mutableStateOf<TodoRefTarget?>(null)
+        }
+        var sessionHistoryTarget by remember(session.mode) { mutableStateOf<SessionHistoryModalTarget?>(null) }
+        var pendingLinkPrompt by remember(session.mode) { mutableStateOf<LinkPromptTarget?>(null) }
+        var activeBanner by remember(session.mode) { mutableStateOf<BannerEvent?>(null) }
 
-        // Apply launch intent tab override when delivered.
+        fun openRequest(id: String?, member: String? = null) {
+            showInboxOverlay = false
+            selectedRequestId = id
+            focusMemberId = member
+            if (member != null) focusEpoch++
+        }
+
         LaunchedEffect(overrides.tab) {
             overrides.tab?.let { tab ->
                 currentTab = tab
-                selectedRequestId = null
+                openRequest(null)
                 selectedAgent = null
                 selectedTaskId = null
-                isTodosDetailOpen = false
-                isHistoryDetailOpen = false
                 macsDetailTarget = null
+                onConsumeTab()
             }
         }
 
-        // Clear stale selections if Live <-> Demo switches.
-        LaunchedEffect(session) {
-            selectedRequestId = null
-            selectedAgent = null
-            selectedTaskId = null
-            isTodosDetailOpen = false
-            isHistoryDetailOpen = false
-            macsDetailTarget = null
+        // Keep pending intents until the underlying window is available. Never discard an open editor.
+        val blocked = showPairingSheet || engine.pairing != null || showAwaySheet ||
+            newTaskRequest != null || markModalTarget != null || todoRefTarget != null ||
+            sessionHistoryTarget != null || pendingLinkPrompt != null
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        val hint = (pendingDeepLink as? DeepLinkTarget.Notification)?.hint
+        val targetMember = hint?.requestId?.let { InboxItem.key(hint.macId, it) }
+        val targetRow = remember(targetMember, engine.inbox) {
+            targetMember?.let { projectRequestPages(engine.inbox).rowByMemberId[it]?.id }
         }
-
-        // Keep AppContainer aware of foreground screen for notification suppression.
-        LaunchedEffect(currentTab, selectedRequestId, selectedAgent) {
-            val agentComposite = selectedAgent?.let { AgentItem.key(it.first, it.second) }
-            container.updateForegroundNavigationContext(
-                tab = currentTab,
-                viewingRequestCompositeId = selectedRequestId,
-                viewingAgentCompositeId = agentComposite,
-            )
-        }
-
-        // Handle incoming notification taps and askhuman://todo/<id> deep links.
-        LaunchedEffect(pendingDeepLink) {
+        val destination = if (hint == null) DestinationState.Open else destinationState(
+            demo = session.mode.isDemo,
+            loaded = engine.pairingsLoaded,
+            link = engine.macs.firstOrNull { it.id == hint.macId }?.link,
+            present = targetMember == null || targetRow != null,
+        )
+        var presentingLink by remember(pendingDeepLink) { mutableStateOf(false) }
+        LaunchedEffect(pendingDeepLink, destination, blocked, windowFocused, presentingLink) {
             val target = pendingDeepLink ?: return@LaunchedEffect
+            if (blocked || !windowFocused) return@LaunchedEffect
+            if (destination != DestinationState.Open) {
+                presentingLink = true
+                return@LaunchedEffect
+            }
             when (target) {
                 is DeepLinkTarget.Todo -> {
                     todoRefTarget = TodoRefTarget(todoRef = "askhuman://todo/${target.id}", preferredMacId = null)
                 }
                 is DeepLinkTarget.Notification -> {
-                    val hint = target.hint
-                    val reqId = hint.requestId
-                    val agentKey = hint.agentKey
-                    if (!reqId.isNullOrEmpty()) {
-                        currentTab = AppTab.INBOX
-                        selectedRequestId = InboxItem.key(hint.macId, reqId)
-                    } else if (!agentKey.isNullOrEmpty()) {
+                    val agent = target.hint.agentKey
+                    if (targetMember == null && !agent.isNullOrEmpty()) {
+                        showAgentsOverlay = false
                         currentTab = AppTab.AGENTS
                         selectedTaskId = null
-                        selectedAgent = hint.macId to agentKey
+                        selectedAgent = target.hint.macId to agent
                     } else {
                         currentTab = AppTab.INBOX
+                        openRequest(targetRow, targetMember)
                     }
                 }
             }
             onConsumeDeepLink()
         }
+        if (presentingLink && !blocked && destination != DestinationState.Open) {
+            PendingDestinationDialog(destination, container::exitDemoMode, onConsumeDeepLink)
+        }
 
         // Collect transient foreground banners and auto-dismiss after 4.5s.
-        LaunchedEffect(Unit) {
+        LaunchedEffect(session.mode) {
             container.bannerEvents.collect { event ->
                 activeBanner = event
             }
         }
-        LaunchedEffect(activeBanner?.data?.id) {
+        LaunchedEffect(session.mode, activeBanner?.data?.id) {
             if (activeBanner != null) {
                 delay(4_500L)
                 activeBanner = null
@@ -321,11 +370,32 @@ fun AskHumanApp(
             currentTab = AppTab.AGENTS
             selectedTaskId = null
             selectedAgent = macId to agentKey
+            showAgentsOverlay = false
         }
 
         val navigateToRequest: (String) -> Unit = { compositeId ->
             currentTab = AppTab.INBOX
-            selectedRequestId = compositeId
+            val row = projectRequestPages(engine.inbox).rowByMemberId[compositeId]
+            openRequest(row?.id ?: compositeId, compositeId)
+        }
+
+        fun clearSessionMark(item: InboxItem) {
+            val agentKey = item.view?.agentKey ?: return
+            scope.launch {
+                try {
+                    backend.editSessionMark(item.macId, agentKey, null)
+                } catch (error: Exception) {
+                    val reason = sessionEditFailureRes(error)
+                    activeBanner = BannerEvent(
+                        data = InAppBannerData(
+                            id = "clear-mark-${System.currentTimeMillis()}",
+                            kind = InAppBannerKind.Warning,
+                            title = context.getString(DesignR.string.the_mark_could_not_be_cleared),
+                            subtitle = context.getString(reason),
+                        ),
+                    )
+                }
+            }
         }
 
         val openSessionMarkByKey: (String, String) -> Unit = { macId, agentKey ->
@@ -377,8 +447,11 @@ fun AskHumanApp(
             deviceIconOverride,
             quickReplies,
             notifPermission,
+            requestsEnabled,
+            alertImportance,
             overrides.theme,
             overrides.developerOverlay,
+            connectionLifecycle.service,
             engine.macs,
         ) {
             container.buildMacsSettingsState(
@@ -394,13 +467,18 @@ fun AskHumanApp(
             )
         }
 
-        val settingsCallbacks = remember(container, context, onRecreateForLocale) {
+        val settingsCallbacks = remember(container, context, onRecreateForLocale, settingsState.language, notifPermission, session.mode) {
             MacsSettingsCallbacks(
-                onPairNewMac = { showPairingSheet = true },
-                onThemeChanged = { container.setThemeMode(it) },
+                onPairNewMac = pairMac,
+                onThemeChanged = {
+                    container.setThemeMode(it)
+                    onClearThemeOverride()
+                },
                 onLanguageChanged = { option ->
-                    container.setLanguage(option)
-                    onRecreateForLocale()
+                    if (option != settingsState.language) {
+                        container.setLanguage(option)
+                        onRecreateForLocale()
+                    }
                 },
                 onAutoAdvanceChanged = { container.setAutoAdvance(it) },
                 onToggleBackgroundService = { container.setBackgroundServiceEnabled(it) },
@@ -411,19 +489,8 @@ fun AskHumanApp(
                         container.refreshNotificationPermission()
                     }
                 },
-                onOpenNotificationSettings = {
-                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    runCatching { context.startActivity(intent) }.onFailure {
-                        val fallback = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", context.packageName, null),
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        runCatching { context.startActivity(fallback) }
-                    }
-                },
+                onOpenNotificationSettings = { context.openNotificationSettings() },
+                onOpenAlertChannel = { context.openNotificationSettings(NotificationChannels.CHANNEL_ALERTS) },
                 onQuickRepliesChanged = { container.setQuickReplies(it) },
                 onDeviceNameChanged = { container.setDeviceName(it) },
                 onDeviceIconChanged = { container.setDeviceIcon(it) },
@@ -431,19 +498,31 @@ fun AskHumanApp(
                 onToggleDemoMode = { container.toggleDemoMode(it) },
                 onDeveloperModeChanged = { container.setDeveloperMode(it) },
                 onCopyDiagnostics = { text ->
-                    ClipboardHelper.copyText(context, text, label = "AskHuman Diagnostics")
-                    activeBanner = BannerEvent(
-                        data = InAppBannerData(
-                            id = "diag-${System.currentTimeMillis()}",
-                            kind = InAppBannerKind.Info,
-                            title = context.getString(DesignR.string.diagnostics_copied),
-                            subtitle = null,
-                        ),
-                    )
+                    val copied = ClipboardHelper.copyText(context, text, label = context.getString(R.string.diagnostics_label))
+                    // Android 13 and later show a system clipboard confirmation.
+                    if (!copied || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        activeBanner = BannerEvent(
+                            data = InAppBannerData(
+                                id = "diag-${System.currentTimeMillis()}",
+                                kind = if (copied) InAppBannerKind.Info else InAppBannerKind.Warning,
+                                title = context.getString(
+                                    if (copied) DesignR.string.diagnostics_copied else R.string.diagnostics_copy_failed,
+                                ),
+                                subtitle = null,
+                            ),
+                        )
+                    }
+                },
+                onShareDiagnostics = { text ->
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(Intent.createChooser(send, context.getString(R.string.diagnostics_label)))
                 },
                 onOpenLink = handleLink,
                 onForgotAll = {
-                    selectedRequestId = null
+                    openRequest(null)
                     selectedAgent = null
                     selectedTaskId = null
                     macsDetailTarget = null
@@ -455,7 +534,7 @@ fun AskHumanApp(
             if (tab == currentTab) {
                 when (tab) {
                     AppTab.INBOX -> {
-                        selectedRequestId = null
+                        openRequest(null)
                         showInboxOverlay = true
                     }
                     AppTab.AGENTS -> {
@@ -473,14 +552,14 @@ fun AskHumanApp(
         }
 
         // Android system Back gesture pops detail views before exiting the app.
-        BackHandler(
+        val navigationPreview = backPreview(
             enabled = (currentTab == AppTab.INBOX && selectedRequestId != null) ||
                 (currentTab == AppTab.AGENTS && (selectedTaskId != null || selectedAgent != null)) ||
                 (currentTab == AppTab.MACS && macsDetailTarget != null) ||
                 currentTab != AppTab.INBOX,
         ) {
             when {
-                currentTab == AppTab.INBOX && selectedRequestId != null -> selectedRequestId = null
+                currentTab == AppTab.INBOX && selectedRequestId != null -> openRequest(null)
                 currentTab == AppTab.AGENTS && selectedTaskId != null -> selectedTaskId = null
                 currentTab == AppTab.AGENTS && selectedAgent != null -> selectedAgent = null
                 currentTab == AppTab.MACS && macsDetailTarget != null -> macsDetailTarget = null
@@ -488,21 +567,31 @@ fun AskHumanApp(
             }
         }
 
-        val inboxBadgeCount = snapshot.orderedRows.size
+        val inboxBadgeCount = snapshot.totalPendingPageCount
         val colors = AskHumanTheme.colors
         val fontScale = LocalDensity.current.fontScale
 
         BoxWithConstraints(
-            modifier = Modifier
+            modifier = navigationPreview
                 .fillMaxSize()
                 .background(colors.groupedBackground),
         ) {
-            val layoutMode = computeAdaptiveLayoutMode(
-                widthDp = maxWidth.value,
-                fontScale = fontScale,
-            )
-            val useRail = layoutMode == AdaptiveLayoutMode.Tiled
-            val isCompactDetailOpen = !useRail && (
+            val layout = shellLayout(maxWidth.value, fontScale)
+            val layoutMode = layout.mode
+            val useRail = layout.rail
+            val narrow = layoutMode == AdaptiveLayoutMode.NarrowOverlay
+            val exposed = windowFocused && !blocked && pendingDeepLink == null
+            val visibleRequest = (focusMemberId ?: selectedRequestId)?.takeIf { id ->
+                currentTab == AppTab.INBOX && exposed && !(narrow && showInboxOverlay) &&
+                    engine.inbox.any { it.id == id }
+            }
+            val visibleAgent = selectedAgent?.takeIf {
+                currentTab == AppTab.AGENTS && selectedTaskId == null && exposed && !(narrow && showAgentsOverlay)
+            }?.let { AgentItem.key(it.first, it.second) }
+            LaunchedEffect(session, currentTab, visibleRequest, visibleAgent) {
+                container.updateForegroundNavigationContext(currentTab, visibleRequest, visibleAgent)
+            }
+            val isCompactDetailOpen = layoutMode != AdaptiveLayoutMode.Tiled && (
                 (currentTab == AppTab.INBOX && selectedRequestId != null) ||
                     (currentTab == AppTab.AGENTS && (selectedAgent != null || selectedTaskId != null)) ||
                     (currentTab == AppTab.TODOS && isTodosDetailOpen) ||
@@ -517,148 +606,161 @@ fun AskHumanApp(
             }
             val showRootAwayStrip = !isCompactDetailOpen && engine.awayOverview.isGlobal
 
+            // Tiled layouts measure the strip as a sibling of both panes. Only compact
+            // layouts overlay content and need the measured height added to scroll padding.
+            val overlayAway = showRootAwayStrip && layoutMode != AdaptiveLayoutMode.Tiled
+            var stripHeightPx by remember(overlayAway) { mutableIntStateOf(0) }
+            val macsBottomInset = when {
+                layoutMode == AdaptiveLayoutMode.Tiled -> 0.dp
+                overlayAway -> FloatingPillTabBarDefaults.AwayStripBottomOffset +
+                    with(LocalDensity.current) { stripHeightPx.toDp() }
+                else -> floatingBarInset
+            }
+
             val tabContent: @Composable (Modifier) -> Unit = { contentModifier ->
-                Box(modifier = contentModifier.fillMaxSize()) {
-                    when (currentTab) {
-                        AppTab.INBOX -> {
-                            if (engine.macs.isEmpty()) {
-                                OnboardingScreen(
-                                    onPairMac = { showPairingSheet = true },
-                                    onStartDemoMode = { container.enterDemoMode(MockScenario.DEMO) },
-                                )
-                            } else {
-                                InboxTabHost(
+                tabState.SaveableStateProvider(currentTab.routeKey) {
+                    TabSurface(contentModifier, session.mode.isDemo, container::exitDemoMode) {
+                        when (currentTab) {
+                            AppTab.INBOX -> {
+                                if (engine.macs.isEmpty()) {
+                                    OnboardingScreen(
+                                        onPairMac = pairMac,
+                                        onStartDemoMode = { container.enterDemoMode(MockScenario.DEMO) },
+                                    )
+                                } else {
+                                    InboxTabHost(
+                                        session = session,
+                                        selectedRequestId = selectedRequestId,
+                                        focusMemberId = focusMemberId,
+                                        focusEpoch = focusEpoch,
+                                        isExposed = exposed && !(narrow && showInboxOverlay),
+                                        showOverlayList = showInboxOverlay,
+                                        onRevealOverlayList = { showInboxOverlay = true },
+                                        onDismissOverlayList = { showInboxOverlay = false },
+                                        isTiled = layoutMode == AdaptiveLayoutMode.Tiled,
+                                        autoAdvance = autoAdvance,
+                                        quickReplies = quickReplies,
+                                        trafficReminderStep = TrafficReminderStep.fromGigabytes(prefs.trafficReminderStepGb),
+                                        closedTrafficReminder = ClosedTrafficReminder.parse(prefs.closedTrafficReminder),
+                                        onDismissTrafficReminder = { container.dismissTrafficReminder(it) },
+                                        draftStore = session.drafts,
+                                        onSelectRequest = { rowId -> openRequest(rowId) },
+                                        onCloseRequest = { openRequest(null) },
+                                        onOpenMacs = { currentTab = AppTab.MACS },
+                                        onOpenTraffic = {
+                                            currentTab = AppTab.MACS
+                                            macsDetailTarget = MacsDetailTarget.Traffic
+                                        },
+                                        onStartDemoMode = { container.enterDemoMode(MockScenario.DEMO) },
+                                        onRequestPairMac = pairMac,
+                                        onOpenTodoRef = openTodoRef,
+                                        onOpenAgent = navigateToAgent,
+                                        onOpenSessionMarkEditor = openSessionMarkByKey,
+                                        onClearSessionMark = ::clearSessionMark,
+                                        onOpenLink = handleLink,
+                                    )
+                                }
+                            }
+
+                            AppTab.AGENTS -> {
+                                AgentsTabHost(
                                     session = session,
-                                    selectedRequestId = selectedRequestId,
-                                    showOverlayList = showInboxOverlay,
-                                    onRevealOverlayList = { showInboxOverlay = true },
-                                    onDismissOverlayList = { showInboxOverlay = false },
-                                    isTiled = layoutMode == AdaptiveLayoutMode.Tiled,
-                                    autoAdvance = autoAdvance,
-                                    trafficReminderStep = TrafficReminderStep.fromGigabytes(prefs.trafficReminderStepGb),
-                                    closedTrafficReminder = ClosedTrafficReminder.parse(prefs.closedTrafficReminder),
-                                    onDismissTrafficReminder = { container.dismissTrafficReminder(it) },
-                                    reinstallLeftoverCount = leftoverPairings,
-                                    onKeepLeftoverPairings = { container.markLeftoverPairingsHandled() },
-                                    onRemoveLeftoverPairings = { container.markLeftoverPairingsHandled() },
                                     draftStore = container.localStore.drafts,
-                                    onSelectRequest = { rowId ->
-                                        selectedRequestId = rowId
-                                        showInboxOverlay = false
+                                    selectedAgent = selectedAgent,
+                                    selectedTaskId = selectedTaskId,
+                                    showOverlayList = showAgentsOverlay,
+                                    onDismissOverlayList = { showAgentsOverlay = false },
+                                    isTiled = layoutMode == AdaptiveLayoutMode.Tiled,
+                                    onSelectAgent = { macId, agentKey ->
+                                        selectedTaskId = null
+                                        selectedAgent = macId to agentKey
+                                        showAgentsOverlay = false
                                     },
-                                    onCloseRequest = { selectedRequestId = null },
-                                    onOpenMacs = { currentTab = AppTab.MACS },
-                                    onOpenTraffic = {
-                                        currentTab = AppTab.MACS
-                                        macsDetailTarget = MacsDetailTarget.Traffic
+                                    onClearDetail = {
+                                        selectedAgent = null
+                                        selectedTaskId = null
                                     },
-                                    onStartDemoMode = { container.enterDemoMode(MockScenario.DEMO) },
-                                    onRequestPairMac = { showPairingSheet = true },
-                                    onOpenTodoRef = openTodoRef,
-                                    onOpenAgent = navigateToAgent,
-                                    onOpenSessionMarkEditor = openSessionMarkByKey,
-                                    onClearSessionMark = { item ->
-                                        val agentKey = item.view?.agentKey ?: return@InboxTabHost
-                                        scope.launch {
-                                            runCatching { backend.editSessionMark(item.macId, agentKey, null) }
-                                        }
+                                    onOpenPendingRequest = { macId, reqId ->
+                                        navigateToRequest(InboxItem.key(macId, reqId))
                                     },
+                                    onOpenTaskProgress = { taskId ->
+                                        selectedTaskId = taskId
+                                        showAgentsOverlay = false
+                                    },
+                                    onOpenNewTask = { macId ->
+                                        newTaskRequest = NewTaskRequest(preferredMacId = macId)
+                                    },
+                                    onOpenSessionHistory = { macId, agentKey ->
+                                        val agent = engine.agent(macId, agentKey)
+                                        sessionHistoryTarget = SessionHistoryModalTarget(
+                                            macId = macId,
+                                            agentKey = agentKey,
+                                            sessionTitle = agent?.view?.title?.ifBlank { agent.view.kindLabel },
+                                        )
+                                    },
+                                    onEditMarkAndTitle = { agent ->
+                                        markModalTarget = SessionMarkModalTarget(
+                                            macId = agent.macId,
+                                            agentKey = agent.agentKey,
+                                            agentKind = agent.view.kind,
+                                            agentLabel = agent.view.kindLabel,
+                                            title = agent.view.title,
+                                            agentItem = agent,
+                                        )
+                                    },
+                                    onOpenTodoRef = { macId, todoId -> openTodoRef(macId, todoId) },
                                     onOpenLink = handleLink,
                                 )
                             }
-                        }
 
-                        AppTab.AGENTS -> {
-                            AgentsTabHost(
-                                session = session,
-                                selectedAgent = selectedAgent,
-                                selectedTaskId = selectedTaskId,
-                                showOverlayList = showAgentsOverlay,
-                                onDismissOverlayList = { showAgentsOverlay = false },
-                                isTiled = layoutMode == AdaptiveLayoutMode.Tiled,
-                                onSelectAgent = { macId, agentKey ->
-                                    selectedTaskId = null
-                                    selectedAgent = macId to agentKey
-                                    showAgentsOverlay = false
-                                },
-                                onClearDetail = {
-                                    selectedAgent = null
-                                    selectedTaskId = null
-                                },
-                                onOpenPendingRequest = { macId, reqId ->
-                                    navigateToRequest(InboxItem.key(macId, reqId))
-                                },
-                                onOpenTaskProgress = { taskId ->
-                                    selectedTaskId = taskId
-                                    showAgentsOverlay = false
-                                },
-                                onOpenNewTask = { macId ->
-                                    newTaskRequest = NewTaskRequest(preferredMacId = macId)
-                                },
-                                onOpenSessionHistory = { macId, agentKey ->
-                                    val agent = engine.agent(macId, agentKey)
-                                    sessionHistoryTarget = SessionHistoryModalTarget(
-                                        macId = macId,
-                                        agentKey = agentKey,
-                                        sessionTitle = agent?.view?.title?.ifBlank { agent.view.kindLabel },
-                                    )
-                                },
-                                onEditMarkAndTitle = { agent ->
-                                    markModalTarget = SessionMarkModalTarget(
-                                        macId = agent.macId,
-                                        agentKey = agent.agentKey,
-                                        agentKind = agent.view.kind,
-                                        agentLabel = agent.view.kindLabel,
-                                        title = agent.view.title,
-                                        agentItem = agent,
-                                    )
-                                },
-                                onOpenTodoRef = { macId, todoId -> openTodoRef(macId, todoId) },
-                                onOpenLink = handleLink,
-                            )
-                        }
+                            AppTab.TODOS -> {
+                                TodosScreen(
+                                    todosStore = session.todosStore,
+                                    backend = backend,
+                                    onStartTaskFromTodo = { macId, projectId, todoId ->
+                                        newTaskRequest = NewTaskRequest(
+                                            preferredMacId = macId,
+                                            workspaceId = projectId,
+                                            todoId = todoId,
+                                        )
+                                    },
+                                    onOpenAgent = navigateToAgent,
+                                    onOpenLink = handleLink,
+                                    onOpenTodoRef = openTodoRef,
+                                    onPairMac = pairMac,
+                                    onOpenRequest = { macId, requestId ->
+                                        navigateToRequest(InboxItem.key(macId, requestId))
+                                    },
+                                    showSidebarOverlay = showTodosOverlay,
+                                    onDismissSidebarOverlay = { showTodosOverlay = false },
+                                    onProjectOpenChanged = { isTodosDetailOpen = it },
+                                )
+                            }
 
-                        AppTab.TODOS -> {
-                            TodosScreen(
-                                todosStore = session.todosStore,
-                                backend = backend,
-                                onStartTaskFromTodo = { macId, projectId, todoId ->
-                                    newTaskRequest = NewTaskRequest(
-                                        preferredMacId = macId,
-                                        workspaceId = projectId,
-                                        todoId = todoId,
-                                    )
-                                },
-                                onOpenAgent = navigateToAgent,
-                                onOpenLink = handleLink,
-                                onOpenTodoRef = openTodoRef,
-                                onPairMac = { showPairingSheet = true },
-                                showSidebarOverlay = showTodosOverlay,
-                                onDismissSidebarOverlay = { showTodosOverlay = false },
-                                onProjectOpenChanged = { isTodosDetailOpen = it },
-                            )
-                        }
+                            AppTab.HISTORY -> {
+                                HistoryScreen(
+                                    store = session.appStore,
+                                    revealSidebarRequestKey = historyRevealTick,
+                                    onOpenTodoRef = openTodoRef,
+                                    onOpenAgent = navigateToAgent,
+                                    onOpenLink = handleLink,
+                                    onSelectionChanged = { isHistoryDetailOpen = it != null },
+                                )
+                            }
 
-                        AppTab.HISTORY -> {
-                            HistoryScreen(
-                                store = session.appStore,
-                                revealSidebarRequestKey = historyRevealTick,
-                                onOpenTodoRef = openTodoRef,
-                                onOpenAgent = navigateToAgent,
-                                onOpenLink = handleLink,
-                                onSelectionChanged = { isHistoryDetailOpen = it != null },
-                            )
-                        }
-
-                        AppTab.MACS -> {
-                            MacsScreen(
-                                engine = engine,
-                                backend = backend,
-                                settings = settingsState,
-                                callbacks = settingsCallbacks,
-                                selectedTarget = macsDetailTarget,
-                                onSelectTarget = { macsDetailTarget = it },
-                            )
+                            AppTab.MACS -> {
+                                MacsScreen(
+                                    engine = engine,
+                                    backend = backend,
+                                    settings = settingsState,
+                                    callbacks = settingsCallbacks,
+                                    pendingPages = snapshot.unfilteredRows,
+                                    traffic = session.traffic,
+                                    bottomInset = macsBottomInset,
+                                    selectedTarget = macsDetailTarget,
+                                    onSelectTarget = { macsDetailTarget = it },
+                                )
+                            }
                         }
                     }
                 }
@@ -683,6 +785,7 @@ fun AskHumanApp(
                             containerColor = colors.surface,
                             modifier = Modifier
                                 .fillMaxHeight()
+                                .width(RAIL_WIDTH_DP.dp)
                                 .semantics { testTag = "app-nav-rail" },
                         ) {
                             Spacer(modifier = Modifier.weight(0.1f))
@@ -713,26 +816,33 @@ fun AskHumanApp(
                         }
                         Box(
                             modifier = Modifier
-                                .width(0.5.dp)
+                                .width(DIVIDER_WIDTH_DP.dp)
                                 .fillMaxHeight()
                                 .background(colors.separator),
                         )
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            tabContent(Modifier.fillMaxSize())
+                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            tabContent(Modifier.weight(1f).fillMaxWidth())
                             if (showRootAwayStrip) {
                                 InboxAwayStrip(
                                     away = engine.awayOverview,
                                     backend = backend,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .navigationBarsPadding(),
+                                    modifier = Modifier.navigationBarsPadding(),
                                 )
                             }
                         }
                     }
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        tabContent(Modifier.fillMaxSize())
+                        if (layoutMode == AdaptiveLayoutMode.Tiled) {
+                            Column(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = floatingBarInset)) {
+                                tabContent(Modifier.weight(1f).fillMaxWidth())
+                                if (showRootAwayStrip) {
+                                    InboxAwayStrip(away = engine.awayOverview, backend = backend)
+                                }
+                            }
+                        } else {
+                            tabContent(Modifier.fillMaxSize())
+                        }
 
                         if (showFloatingTabBar) {
                             val tabItems = AppTab.entries.map { tab ->
@@ -754,7 +864,7 @@ fun AskHumanApp(
                             )
                         }
 
-                        if (showRootAwayStrip) {
+                        if (overlayAway) {
                             InboxAwayStrip(
                                 away = engine.awayOverview,
                                 backend = backend,
@@ -768,7 +878,8 @@ fun AskHumanApp(
                                         } else {
                                             0.dp
                                         },
-                                    ),
+                                    )
+                                    .onSizeChanged { stripHeightPx = it.height },
                             )
                         }
                     }
@@ -785,7 +896,7 @@ fun AskHumanApp(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 val receipt = snapshot.sentReceipt
-                val remaining = snapshot.orderedRows.size
+                val remaining = snapshot.totalPendingPageCount
                 val sentText = receipt?.let {
                     if (remaining > 0) {
                         stringResource(DesignR.string.sent_arg_left, remaining)
@@ -814,12 +925,18 @@ fun AskHumanApp(
             }
 
             // Z-order 3: Global modal sheets reachable from any screen.
-            if (showPairingSheet || engine.pairing != null) {
+            if (!session.mode.isDemo && (showPairingSheet || engine.pairing != null)) {
                 PairingSheet(
                     pairing = engine.pairing,
                     brokerHost = engine.brokerHost,
                     backend = backend,
                     onDismiss = { showPairingSheet = false },
+                    onNotificationResult = onNotificationResult,
+                    onNotificationPermissionChanged = { container.refreshNotificationPermission() },
+                    onOpenInbox = {
+                        showPairingSheet = false
+                        currentTab = AppTab.INBOX
+                    },
                     onOpenMacs = {
                         showPairingSheet = false
                         currentTab = AppTab.MACS
@@ -837,6 +954,7 @@ fun AskHumanApp(
 
             newTaskRequest?.let { req ->
                 NewTaskSheet(
+                    draftStore = session.drafts,
                     engineState = engine,
                     backend = backend,
                     onDismiss = { newTaskRequest = null },
@@ -900,6 +1018,10 @@ fun AskHumanApp(
                         todoId = todoId,
                     )
                 },
+                onOpenRequest = { macId, requestId ->
+                    todoRefTarget = null
+                    navigateToRequest(InboxItem.key(macId, requestId))
+                },
                 onOpenAgent = { macId, agentKey ->
                     todoRefTarget = null
                     navigateToAgent(macId, agentKey)
@@ -943,15 +1065,120 @@ fun AskHumanApp(
                 backgroundServiceEnabled = settingsState.backgroundServiceEnabled,
                 activeRoute = activeRouteLabel,
                 onCopyDiagnostics = settingsCallbacks.onCopyDiagnostics,
+                onShareDiagnostics = settingsCallbacks.onShareDiagnostics,
             )
         }
     }
 }
 
 @Composable
+private fun TabSurface(
+    modifier: Modifier,
+    demo: Boolean,
+    onExitDemo: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Column(modifier.fillMaxSize().imePadding().then(if (demo) Modifier.statusBarsPadding() else Modifier)) {
+        if (demo) {
+            val colors = AskHumanTheme.colors
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.demo_paused),
+                    color = colors.foreground,
+                    style = AskHumanTextStyles.footnote,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onExitDemo) {
+                    Text(stringResource(R.string.route_exit_demo))
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+    }
+}
+
+private fun Context.openNotificationSettings(channel: String? = null) {
+    val action = if (channel == null) Settings.ACTION_APP_NOTIFICATION_SETTINGS else Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+    val intent = Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+    if (channel != null) intent.putExtra(Settings.EXTRA_CHANNEL_ID, channel)
+    try {
+        startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+}
+
+@Composable
+private fun RestoredPairingsDialog(count: Int, container: AppContainer) {
+    val removal by container.leftoverRemoval.collectAsState()
+    val removing = removal == LeftoverRemoval.REMOVING
+    AlertDialog(
+        // Back and outside taps must never authorize a connection.
+        onDismissRequest = {},
+        title = { Text(stringResource(DesignR.string.pairings_from_a_previous_install)) },
+        text = {
+            Column {
+                Text(pluralStringResource(DesignR.plurals.this_phone_still_holds_arg_pairing_s_from_before_a4be6c, count, count))
+                if (removal == LeftoverRemoval.FAILED) {
+                    Text(stringResource(R.string.remove_restored_failed), color = AskHumanTheme.colors.dangerInk)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = container::markLeftoverPairingsHandled,
+                enabled = !removing,
+                modifier = Modifier.semantics { testTag = "leftover-keep" },
+            ) { Text(stringResource(DesignR.string.keep_them)) }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !removing,
+                modifier = Modifier.semantics { testTag = "leftover-remove" },
+                onClick = container::removeLeftoverPairings,
+            ) { Text(stringResource(DesignR.string.remove_them), color = AskHumanTheme.colors.dangerInk) }
+        },
+    )
+}
+
+@Composable
+private fun PendingDestinationDialog(state: DestinationState, exitDemo: () -> Unit, dismiss: () -> Unit) {
+    val message = when (state) {
+        DestinationState.ExitDemo -> R.string.route_demo_body
+        DestinationState.Waiting -> R.string.route_waiting
+        DestinationState.Offline -> R.string.route_offline
+        DestinationState.Unpaired -> R.string.route_unpaired
+        DestinationState.Ended -> R.string.route_ended
+        DestinationState.Open -> return
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        text = { Text(stringResource(message)) },
+        confirmButton = {
+            if (state == DestinationState.ExitDemo) {
+                TextButton(onClick = exitDemo) { Text(stringResource(R.string.route_exit_demo)) }
+            } else {
+                TextButton(onClick = dismiss) { Text(stringResource(DesignR.string.ok)) }
+            }
+        },
+        dismissButton = {
+            if (state == DestinationState.ExitDemo) {
+                TextButton(onClick = dismiss) { Text(stringResource(DesignR.string.cancel)) }
+            }
+        },
+    )
+}
+
+@Composable
 private fun InboxTabHost(
     session: ActiveSession,
     selectedRequestId: String?,
+    focusMemberId: String?,
+    focusEpoch: Long,
+    isExposed: Boolean,
     showOverlayList: Boolean,
     onRevealOverlayList: () -> Unit,
     onDismissOverlayList: () -> Unit,
@@ -960,10 +1187,8 @@ private fun InboxTabHost(
     trafficReminderStep: TrafficReminderStep,
     closedTrafficReminder: ClosedTrafficReminder?,
     onDismissTrafficReminder: (ClosedTrafficReminder) -> Unit,
-    reinstallLeftoverCount: Int,
-    onKeepLeftoverPairings: () -> Unit,
-    onRemoveLeftoverPairings: () -> Unit,
-    draftStore: com.naituw.humaninloop.store.DraftStore,
+    quickReplies: List<String>,
+    draftStore: DraftStore,
     onSelectRequest: (String) -> Unit,
     onCloseRequest: () -> Unit,
     onOpenMacs: () -> Unit,
@@ -990,9 +1215,6 @@ private fun InboxTabHost(
             trafficReminderStep = trafficReminderStep,
             closedTrafficReminder = closedTrafficReminder,
             onDismissTrafficReminder = onDismissTrafficReminder,
-            reinstallLeftoverCount = reinstallLeftoverCount,
-            onKeepLeftoverPairings = onKeepLeftoverPairings,
-            onRemoveLeftoverPairings = onRemoveLeftoverPairings,
             onEditSessionMark = { item ->
                 val agentKey = item.view?.agentKey ?: return@InboxScreen
                 onOpenSessionMarkEditor(item.macId, agentKey)
@@ -1013,6 +1235,9 @@ private fun InboxTabHost(
             if (selectedRequestId != null) {
                 RequestDetailScreen(
                     rowId = selectedRequestId,
+                    focusMemberId = focusMemberId,
+                    focusEpoch = focusEpoch,
+                    isExposed = isExposed,
                     appStore = session.appStore,
                     onBack = onCloseRequest,
                     onSelectNeighbor = onSelectRequest,
@@ -1022,6 +1247,7 @@ private fun InboxTabHost(
                     onOpenLink = onOpenLink,
                     draftStore = draftStore,
                     showBackButton = !isTiled,
+                    localQuickReplies = quickReplies,
                     autoAdvance = autoAdvance,
                 )
             } else {
@@ -1037,6 +1263,9 @@ private fun InboxTabHost(
             if (selectedRequestId != null) {
                 RequestDetailScreen(
                     rowId = selectedRequestId,
+                    focusMemberId = focusMemberId,
+                    focusEpoch = focusEpoch,
+                    isExposed = isExposed,
                     appStore = session.appStore,
                     onBack = onCloseRequest,
                     onSelectNeighbor = onSelectRequest,
@@ -1046,6 +1275,7 @@ private fun InboxTabHost(
                     onOpenLink = onOpenLink,
                     draftStore = draftStore,
                     showBackButton = true,
+                    localQuickReplies = quickReplies,
                     autoAdvance = autoAdvance,
                 )
             } else {
@@ -1058,6 +1288,7 @@ private fun InboxTabHost(
 @Composable
 private fun AgentsTabHost(
     session: ActiveSession,
+    draftStore: DraftStore,
     selectedAgent: Pair<String, String>?,
     selectedTaskId: String?,
     showOverlayList: Boolean,
@@ -1096,10 +1327,12 @@ private fun AgentsTabHost(
             selectedTaskId != null -> TaskProgressScreen(
                 task = engine.tasks.firstOrNull { it.id == selectedTaskId },
                 backend = session.backend,
+                draftStore = draftStore,
                 onBack = onClearDetail,
                 onOpenAgent = { macId, agentKey -> onSelectAgent(macId, agentKey) },
             )
             selectedAgent != null -> AgentDetailScreen(
+                draftStore = session.drafts,
                 macId = selectedAgent.first,
                 agentKey = selectedAgent.second,
                 engineState = engine,
@@ -1139,6 +1372,20 @@ private fun AgentsTabHost(
     )
 }
 
+internal fun sessionEditFailureRes(error: Exception): Int = when (error) {
+    is CancellationException -> throw error
+    is BackendException.MacOffline -> DesignR.string.the_mac_is_offline_try_again_when_it_is_back
+    is BackendException.UnknownMac -> DesignR.string.this_mac_is_no_longer_paired
+    is BackendException.TimedOut -> DesignR.string.the_mac_did_not_answer_in_time
+    is BackendException.Cancelled -> DesignR.string.cancelled
+    is BackendException.Rejected -> if (error.reason == "unsupported") {
+        DesignR.string.update_the_mac_to_edit_marks_and_titles
+    } else {
+        DesignR.string.the_mac_could_not_save_that
+    }
+    else -> DesignR.string.could_not_save
+}
+
 @Composable
 private fun GlobalKeyedSessionMarkEditor(
     target: SessionMarkModalTarget,
@@ -1148,9 +1395,16 @@ private fun GlobalKeyedSessionMarkEditor(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val (canEdit, disabledReason) = remember(mac) {
-        AgentCapabilityGating.sessionMarkEditAvailability(mac)
+    val context = LocalContext.current
+    val macName = mac?.name?.takeIf { it.isNotBlank() } ?: stringResource(DesignR.string.this_mac)
+    val disabledReason = when (AgentCapabilityGating.sessionMarkEditBlockReason(mac)) {
+        null -> null
+        SessionMarkEditBlockReason.MAC_UNAVAILABLE -> stringResource(AgentsR.string.agents_mac_not_available)
+        SessionMarkEditBlockReason.MAC_OFFLINE -> stringResource(AgentsR.string.agents_mark_edit_offline, macName)
+        SessionMarkEditBlockReason.UNSUPPORTED_MAC -> stringResource(AgentsR.string.agents_mark_edit_unsupported, macName)
     }
+    val markLabel = stringResource(AgentsR.string.agents_session_mark)
+    val titleLabel = stringResource(DesignR.string.title)
     var saving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var titleReport by remember { mutableStateOf<com.naituw.humaninloop.protocol.SessionTitleView?>(null) }
@@ -1164,7 +1418,7 @@ private fun GlobalKeyedSessionMarkEditor(
         initialTitle = target.title,
         markBook = markBook,
         titleEditable = true,
-        editingEnabled = canEdit && !saving,
+        editingEnabled = disabledReason == null && !saving,
         disabledReason = disabledReason,
         saving = saving,
         errorMessage = errorMessage,
@@ -1176,8 +1430,8 @@ private fun GlobalKeyedSessionMarkEditor(
                 try {
                     backend.editSessionMark(target.macId, target.agentKey, nextMark)
                     onDismiss()
-                } catch (err: Throwable) {
-                    errorMessage = err.message ?: "Failed to save session mark."
+                } catch (error: Exception) {
+                    errorMessage = "$markLabel · ${context.getString(sessionEditFailureRes(error))}"
                 } finally {
                     saving = false
                 }
@@ -1189,8 +1443,8 @@ private fun GlobalKeyedSessionMarkEditor(
                 errorMessage = null
                 try {
                     titleReport = backend.editSessionTitle(target.macId, target.agentKey, nextTitle)
-                } catch (err: Throwable) {
-                    errorMessage = err.message ?: "Failed to rename session."
+                } catch (error: Exception) {
+                    errorMessage = "$titleLabel · ${context.getString(sessionEditFailureRes(error))}"
                 } finally {
                     saving = false
                 }
@@ -1211,8 +1465,8 @@ private fun TabIconWithOptionalBadge(
         BadgedBox(
             badge = {
                 Badge(
-                    containerColor = colors.danger,
-                    contentColor = Color.White,
+                    containerColor = colors.badgeFill,
+                    contentColor = colors.badgeInk,
                 ) {
                     Text(badgeText)
                 }

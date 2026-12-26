@@ -8,6 +8,11 @@ import android.app.Application
 class AskHumanApplication : Application() {
     val container: AppContainer by lazy { AppContainer(applicationContext) }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        container.refreshLanguage()
+    }
+
     override fun onCreate() {
         super.onCreate()
         container.initialize()

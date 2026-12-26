@@ -12,7 +12,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,14 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -99,7 +97,7 @@ private enum class DeveloperSheetMode {
  * Root-level floating Developer Mode overlay exported for `:app`.
  *
  * Renders an edge-snapping draggable `44.dp` circular hammer button above all screens without
- * stealing focus from IME/sheets (`focusProperties { canFocus = false }`), riding cleanly above
+ * requesting focus from the IME, riding cleanly above
  * the soft keyboard, dimming to `0.5f` alpha when idle, and opening a compact Developer Tools
  * overlay sheet with live connection/broker/rev inspection, sanitized `Copy diagnostics`, and
  * [QuickTodoView].
@@ -116,12 +114,12 @@ fun DeveloperOverlayHost(
     backgroundServiceEnabled: Boolean = true,
     activeRoute: String? = null,
     onCopyDiagnostics: (String) -> Unit = {},
+    onShareDiagnostics: (String) -> Unit = {},
     diagnostics: AppDiagnostics = AppDiagnostics.shared,
 ) {
     if (!enabled) return
 
     val colors = AskHumanTheme.colors
-    val context = LocalContext.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val reduceMotion = LocalReduceMotion.current
@@ -173,9 +171,7 @@ fun DeveloperOverlayHost(
     val imeBottomPx = WindowInsets.ime.getBottom(density).toFloat()
 
     BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .focusProperties { canFocus = false },
+        modifier = modifier.fillMaxSize(),
     ) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
@@ -277,106 +273,75 @@ fun DeveloperOverlayHost(
             }
         }
 
-        // Draggable 44.dp circular floating hammer button hosted in a non-focusable Popup so M3
-        // ModalBottomSheet dialog windows never cover it and IME focus stays undisturbed.
+        // Keep the button in the activity window so keyboard focus can reach it. Clickable
+        // supplies the same semantic click to TalkBack and keyboard activation.
         val buttonCd = stringResource(DesignR.string.developer_tools)
-        val shadowPadPx = with(density) { 14.dp.roundToPx() }
-        Popup(
-            alignment = Alignment.TopStart,
-            offset = IntOffset(
-                x = (animatedX - buttonRadiusPx).roundToInt() - shadowPadPx,
-                y = (animatedY - buttonRadiusPx).roundToInt() - shadowPadPx,
-            ),
-            properties = PopupProperties(focusable = false, clippingEnabled = false),
-        ) {
-            val popupView = LocalView.current
-            Box(
-                modifier = Modifier
-                    .padding(14.dp)
-                    .size(DeveloperMetrics.BUTTON_SIZE_DP.dp)
-                    .graphicsLayer {
-                        scaleX = animatedScale
-                        scaleY = animatedScale
-                    }
-                    .alpha(animatedAlpha)
-                    .shadow(
-                        elevation = if (dragging) 12.dp else 6.dp,
-                        shape = CircleShape,
-                    )
-                    .background(colors.surface.copy(alpha = 0.94f), CircleShape)
-                    .border(0.75.dp, colors.separator, CircleShape)
-                    .focusProperties { canFocus = false }
-                    .pointerInput(layout) {
-                        detectTapGestures(
-                            onPress = {
-                                idleTick += 1
-                                tryAwaitRelease()
-                            },
-                            onTap = {
-                                idleTick += 1
-                                sheetMode = DeveloperSheetMode.DIAGNOSTICS
-                                sheetVisible = true
-                            },
-                        )
-                    }
-                    .pointerInput(layout) {
-                        val loc = IntArray(2)
-                        var lastScreenX = 0f
-                        var lastScreenY = 0f
-                        detectDragGestures(
-                            onDragStart = { startOffset ->
-                                dragging = true
-                                idleTick += 1
-                                popupView.getLocationOnScreen(loc)
-                                lastScreenX = loc[0] + startOffset.x
-                                lastScreenY = loc[1] + startOffset.y
-                                dragCenter = placement.displayedCenter(layout)
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                popupView.getLocationOnScreen(loc)
-                                val screenX = loc[0] + change.position.x
-                                val screenY = loc[1] + change.position.y
-                                val dx = screenX - lastScreenX
-                                val dy = screenY - lastScreenY
-                                lastScreenX = screenX
-                                lastScreenY = screenY
-                                val current = dragCenter ?: placement.displayedCenter(layout)
-                                dragCenter = DeveloperPlacement.clampedDragCenter(
-                                    DeveloperPoint(
-                                        x = current.x + dx,
-                                        y = current.y + dy,
-                                    ),
-                                    layout,
-                                )
-                            },
-                            onDragEnd = {
-                                val dropped = dragCenter ?: placement.displayedCenter(layout)
-                                placement = DeveloperPlacement.snapped(dropped, layout)
-                                dragging = false
-                                dragCenter = null
-                                idleTick += 1
-                            },
-                            onDragCancel = {
-                                dragging = false
-                                dragCenter = null
-                                idleTick += 1
-                            },
-                        )
-                    }
-                    .semantics {
-                        contentDescription = buttonCd
-                        testTag = "dev-button"
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Build,
-                    contentDescription = null,
-                    tint = colors.heading,
-                    modifier = Modifier.size(20.dp),
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset((animatedX - buttonRadiusPx).roundToInt(), (animatedY - buttonRadiusPx).roundToInt())
+                }
+                .size(DeveloperMetrics.BUTTON_SIZE_DP.dp)
+                .graphicsLayer {
+                    scaleX = animatedScale
+                    scaleY = animatedScale
+                }
+                .alpha(animatedAlpha)
+                .shadow(
+                    elevation = if (dragging) 12.dp else 6.dp,
+                    shape = CircleShape,
                 )
-            }
+                .background(colors.surface.copy(alpha = 0.94f), CircleShape)
+                .border(0.75.dp, colors.separator, CircleShape)
+                .clickable(role = Role.Button, onClickLabel = buttonCd) {
+                    idleTick += 1
+                    sheetMode = DeveloperSheetMode.DIAGNOSTICS
+                    sheetVisible = true
+                }
+                .pointerInput(layout) {
+                    detectDragGestures(
+                        onDragStart = {
+                            dragging = true
+                            idleTick += 1
+                            dragCenter = placement.displayedCenter(layout)
+                        },
+                        onDrag = { change, delta ->
+                            change.consume()
+                            val current = dragCenter ?: placement.displayedCenter(layout)
+                            dragCenter = DeveloperPlacement.clampedDragCenter(
+                                DeveloperPoint(
+                                    x = current.x + delta.x,
+                                    y = current.y + delta.y,
+                                ),
+                                layout,
+                            )
+                        },
+                        onDragEnd = {
+                            val dropped = dragCenter ?: placement.displayedCenter(layout)
+                            placement = DeveloperPlacement.snapped(dropped, layout)
+                            dragging = false
+                            dragCenter = null
+                            idleTick += 1
+                        },
+                        onDragCancel = {
+                            dragging = false
+                            dragCenter = null
+                            idleTick += 1
+                        },
+                    )
+                }
+                .semantics {
+                    contentDescription = buttonCd
+                    testTag = "dev-button"
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Build,
+                contentDescription = null,
+                tint = colors.heading,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 
@@ -386,7 +351,9 @@ fun DeveloperOverlayHost(
             skipPartiallyExpanded = true,
             confirmValueChange = { !quickTodoSending },
         )
-        val diagCopiedToast = stringResource(DesignR.string.diagnostics_copied)
+        val report = {
+            diagnostics.appReport(engine, appVersion, demoMode, backgroundServiceEnabled, activeRoute)
+        }
         val addedPrefix = stringResource(DesignR.string.added_to_arg, "%s")
 
         ModalBottomSheet(
@@ -404,22 +371,10 @@ fun DeveloperOverlayHost(
                         activeRoute = activeRoute,
                         diagnostics = diagnostics,
                         onCopyDiagnostics = {
-                            val summary = AppDiagnostics.formatEngineSummary(
-                                engine = engine,
-                                appVersion = appVersion,
-                                demoMode = demoMode,
-                                backgroundServiceEnabled = backgroundServiceEnabled,
-                                activeRoute = activeRoute,
-                            )
-                            val report = diagnostics.report(
-                                extraSections = listOf("App state" to summary),
-                            )
-                            diagnostics.note("dev", "diagnostics copied (${report.length} characters)")
-                            copyTextToClipboard(context, "AskHuman Diagnostics", report)
-                            onCopyDiagnostics(report)
+                            onCopyDiagnostics(report())
                             sheetVisible = false
-                            showToast(diagCopiedToast)
                         },
+                        onShareDiagnostics = { onShareDiagnostics(report()) },
                         onOpenQuickTodo = {
                             sheetMode = DeveloperSheetMode.QUICK_TODO
                         },
@@ -458,6 +413,7 @@ private fun DeveloperDiagnosticsSheetContent(
     activeRoute: String?,
     diagnostics: AppDiagnostics,
     onCopyDiagnostics: () -> Unit,
+    onShareDiagnostics: () -> Unit,
     onOpenQuickTodo: () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
@@ -465,12 +421,14 @@ private fun DeveloperDiagnosticsSheetContent(
         diagnostics.entries().takeLast(6).reversed()
     }
     val phaseText = when (val p = engine.phase) {
-        ConnectionPhase.Idle -> "Idle"
-        is ConnectionPhase.Connecting -> "Connecting (${p.via.uppercase()})"
-        is ConnectionPhase.Connected -> "Connected (${p.via.uppercase()})"
-        is ConnectionPhase.Backoff -> "Backoff"
-        is ConnectionPhase.Refused -> "Refused"
+        ConnectionPhase.Idle -> stringResource(DesignR.string.idle)
+        is ConnectionPhase.Connecting -> stringResource(R.string.ms_dev_connecting, p.via.uppercase())
+        is ConnectionPhase.Connected -> stringResource(R.string.ms_dev_connected, p.via.uppercase())
+        is ConnectionPhase.Backoff -> stringResource(R.string.ms_dev_backoff)
+        is ConnectionPhase.Refused -> stringResource(R.string.ms_broker_refused)
     }
+    val on = stringResource(DesignR.string.on)
+    val off = stringResource(DesignR.string.off)
     val onlineMacs = engine.macs.count { it.link == MacLink.ONLINE }
 
     Column(
@@ -555,6 +513,13 @@ private fun DeveloperDiagnosticsSheetContent(
             }
         }
 
+        OutlinedButton(
+            onClick = onShareDiagnostics,
+            modifier = Modifier.fillMaxWidth().semantics { testTag = "dev-share-diagnostics" },
+        ) {
+            Text(stringResource(R.string.ms_share_diagnostics))
+        }
+
         // Connection / Broker / Rev inspector card
         AHCard {
             Text(
@@ -575,12 +540,17 @@ private fun DeveloperDiagnosticsSheetContent(
             AHInsetDivider(startIndent = 0.dp)
             InspectorRow(
                 label = stringResource(R.string.ms_dev_foreground),
-                value = "ui=${engine.uiForeground} · svc=${engine.serviceActive} (pref=$backgroundServiceEnabled)",
+                value = stringResource(
+                    R.string.ms_dev_service_state,
+                    if (engine.uiForeground) on else off,
+                    if (engine.serviceActive) on else off,
+                    if (backgroundServiceEnabled) on else off,
+                ),
             )
             AHInsetDivider(startIndent = 0.dp)
             InspectorRow(
                 label = stringResource(R.string.ms_dev_macs_summary),
-                value = "$onlineMacs / ${engine.macs.size} online",
+                value = stringResource(R.string.ms_dev_online, onlineMacs, engine.macs.size),
             )
             AHInsetDivider(startIndent = 0.dp)
             InspectorRow(

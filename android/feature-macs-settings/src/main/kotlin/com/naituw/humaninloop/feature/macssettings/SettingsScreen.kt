@@ -1,8 +1,14 @@
 package com.naituw.humaninloop.feature.macssettings
 
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +21,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -22,8 +31,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -31,6 +38,7 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
@@ -41,6 +49,8 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +64,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +79,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
 import com.naituw.humaninloop.design.AHInsetDivider
@@ -79,9 +89,7 @@ import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.StatusDot
 import com.naituw.humaninloop.engine.EngineState
-import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.protocol.Wire
-import kotlinx.coroutines.launch
 import java.util.Locale
 import com.naituw.humaninloop.design.R as DesignR
 
@@ -110,7 +118,9 @@ internal fun BackgroundNotificationsSettingsSection(
         AHCard {
             // Background keepalive foreground service (`remoteMessaging`).
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .toggleable(settings.backgroundServiceEnabled, role = Role.Switch, onValueChange = callbacks.onToggleBackgroundService)
+                    .semantics { testTag = "background-service-toggle" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -118,24 +128,11 @@ internal fun BackgroundNotificationsSettingsSection(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.ms_background_service_title),
-                            color = colors.heading,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        )
-                        AHChip(
-                            text = if (engine.serviceActive) {
-                                stringResource(R.string.ms_background_service_active)
-                            } else {
-                                stringResource(R.string.ms_background_service_paused)
-                            },
-                            tint = if (engine.serviceActive) colors.successInk else colors.secondaryForeground,
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.ms_background_service_title),
+                        color = colors.heading,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    )
                     Text(
                         text = stringResource(R.string.ms_background_service_desc),
                         color = colors.secondaryForeground,
@@ -144,28 +141,106 @@ internal fun BackgroundNotificationsSettingsSection(
                 }
                 Switch(
                     checked = settings.backgroundServiceEnabled,
-                    onCheckedChange = callbacks.onToggleBackgroundService,
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = colors.accent,
                         checkedThumbColor = Color.White,
                     ),
-                    modifier = Modifier.semantics { testTag = "background-service-toggle" },
                 )
             }
 
+            KeepaliveDetails(
+                settings = settings,
+                paired = engine.macs.isNotEmpty(),
+                onRetry = { callbacks.onToggleBackgroundService(true) },
+            )
             Spacer(modifier = Modifier.height(10.dp))
             AHInsetDivider(startIndent = 0.dp)
             Spacer(modifier = Modifier.height(10.dp))
 
             NotificationPermissionBlock(
                 permission = settings.notificationPermission,
-                serviceActive = engine.serviceActive,
-                backgroundServiceEnabled = settings.backgroundServiceEnabled,
-                hasPairedMacs = engine.macs.isNotEmpty(),
+                requestsEnabled = settings.requestsEnabled,
+                importance = settings.alertImportance,
+                onOpenChannel = callbacks.onOpenAlertChannel,
                 onRequestPermission = callbacks.onRequestNotificationPermission,
                 onOpenSettings = callbacks.onOpenNotificationSettings,
             )
         }
+    }
+}
+
+@Composable
+private fun KeepaliveDetails(settings: MacsSettingsState, paired: Boolean, onRetry: () -> Unit) {
+    val colors = AskHumanTheme.colors
+    val state = settings.keepaliveState
+    val delivery = resolveAndroidDeliveryMode(state == KeepaliveState.ACTIVE, settings.backgroundServiceEnabled)
+    val canRetry = paired && !settings.demoModeEnabled && delivery == AndroidDeliveryMode.BACKGROUND_PAUSED &&
+        state != KeepaliveState.STARTING
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(delivery.labelRes),
+            color = when {
+                canRetry -> colors.warningInk
+                paired && state == KeepaliveState.ACTIVE -> colors.successInk
+                else -> colors.secondaryForeground
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        if (canRetry) {
+            TextButton(onClick = onRetry) { Text(stringResource(DesignR.string.try_again)) }
+        }
+    }
+    if (delivery == AndroidDeliveryMode.BACKGROUND_PAUSED && !settings.demoModeEnabled) {
+        val reason = when {
+            !paired -> R.string.ms_keepalive_status_pair_mac
+            state == KeepaliveState.STARTING -> R.string.ms_keepalive_starting
+            state == KeepaliveState.RESTRICTED -> R.string.ms_keepalive_restricted
+            state == KeepaliveState.NOT_PERMITTED -> R.string.ms_keepalive_not_permitted
+            else -> null
+        }
+        if (reason != null) Text(stringResource(reason), color = colors.secondaryForeground, style = AskHumanTextStyles.footnote)
+    }
+    val context = LocalContext.current
+    var exempt by remember(context) { mutableStateOf<Boolean?>(null) }
+    LifecycleResumeEffect(context) {
+        exempt = context.getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(context.packageName)
+        onPauseOrDispose {}
+    }
+    Text(
+        text = stringResource(
+            when (exempt) {
+                true -> R.string.ms_keepalive_battery_exempt
+                false -> R.string.ms_battery_optimized
+                null -> R.string.ms_battery_unknown
+            },
+        ),
+        color = colors.secondaryForeground,
+        style = AskHumanTextStyles.footnote,
+    )
+    Text(
+        stringResource(R.string.ms_battery_oem_hint),
+        color = colors.secondaryForeground,
+        style = AskHumanTextStyles.footnote,
+    )
+    TextButton(
+        modifier = Modifier.semantics { testTag = "keepalive-battery-settings" },
+        onClick = {
+            try {
+                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: ActivityNotFoundException) {
+                val uri = Uri.fromParts("package", context.packageName, null)
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri))
+            }
+        },
+    ) {
+        Text(stringResource(R.string.ms_keepalive_battery_settings))
     }
 }
 
@@ -219,7 +294,7 @@ internal fun AppearanceSettingsSection(
                     AppLanguageOption.SIMPLIFIED_CHINESE to stringResource(R.string.ms_language_zh_cn),
                 ),
                 selected = settings.language,
-                onSelect = callbacks.onLanguageChanged,
+                onSelect = { if (it != settings.language) callbacks.onLanguageChanged(it) },
                 testTagPrefix = "language",
             )
         }
@@ -243,7 +318,9 @@ internal fun GeneralSettingsSection(
         )
         AHCard {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .toggleable(settings.autoAdvance, role = Role.Switch, onValueChange = callbacks.onAutoAdvanceChanged)
+                    .semantics { testTag = "auto-advance-toggle" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -264,12 +341,11 @@ internal fun GeneralSettingsSection(
                 }
                 Switch(
                     checked = settings.autoAdvance,
-                    onCheckedChange = callbacks.onAutoAdvanceChanged,
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = colors.accent,
                         checkedThumbColor = Color.White,
                     ),
-                    modifier = Modifier.semantics { testTag = "auto-advance-toggle" },
                 )
             }
         }
@@ -281,6 +357,7 @@ internal fun QuickRepliesSettingsSection(
     settings: MacsSettingsState,
     callbacks: MacsSettingsCallbacks,
     onAddQuickReply: () -> Unit,
+    onDeleteQuickReply: (Int) -> Unit,
     onEditQuickReply: (index: Int, currentText: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -335,11 +412,7 @@ internal fun QuickRepliesSettingsSection(
                             )
                         },
                         onEdit = { onEditQuickReply(index, reply) },
-                        onDelete = {
-                            callbacks.onQuickRepliesChanged(
-                                QuickReplyValidator.remove(settings.quickReplies, index),
-                            )
-                        },
+                        onDelete = { onDeleteQuickReply(index) },
                     )
                 }
             }
@@ -395,7 +468,6 @@ internal fun QuickRepliesSettingsSection(
 
 @Composable
 internal fun DeviceIdentitySettingsSection(
-    backend: RemoteBackend,
     settings: MacsSettingsState,
     callbacks: MacsSettingsCallbacks,
     onCopiedFeedback: (String) -> Unit,
@@ -403,16 +475,12 @@ internal fun DeviceIdentitySettingsSection(
 ) {
     val colors = AskHumanTheme.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var deviceNameDraft by remember(settings.deviceName) { mutableStateOf(settings.deviceName) }
-
+    val name = deviceNameDraft.trim()
+    val limit = MacsSettingsState.DEVICE_NAME_LIMIT
+    val dirty = name.length in 1..limit && name != settings.deviceName
     val saveDeviceName: () -> Unit = {
-        val cleaned = deviceNameDraft.trim().ifEmpty { settings.deviceName }
-        deviceNameDraft = cleaned
-        if (cleaned != settings.deviceName) {
-            callbacks.onDeviceNameChanged(cleaned)
-            scope.launch { runCatching { backend.setDeviceName(cleaned) } }
-        }
+        if (dirty) callbacks.onDeviceNameChanged(name)
     }
 
     Column(
@@ -440,13 +508,14 @@ internal fun DeviceIdentitySettingsSection(
                     onValueChange = { deviceNameDraft = it },
                     placeholder = { Text(stringResource(DesignR.string.name)) },
                     singleLine = true,
+                    isError = name.length > limit,
+                    supportingText = { Text(stringResource(R.string.ms_character_count, name.length, limit)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { saveDeviceName() }),
                     modifier = Modifier
                         .weight(1f)
                         .semantics { testTag = "device-name-field" },
                 )
-                val dirty = deviceNameDraft.trim().isNotEmpty() && deviceNameDraft.trim() != settings.deviceName
                 TextButton(
                     onClick = saveDeviceName,
                     enabled = dirty,
@@ -469,11 +538,7 @@ internal fun DeviceIdentitySettingsSection(
                 defaultIcon = settings.detectedDeviceIcon,
                 defaultBadge = stringResource(DesignR.string.detected),
                 fallback = settings.detectedDeviceIcon,
-                onSelect = { chosen ->
-                    callbacks.onDeviceIconChanged(chosen)
-                    val effectiveWire = (chosen ?: settings.detectedDeviceIcon).wireValue
-                    scope.launch { runCatching { backend.setDeviceIcon(effectiveWire) } }
-                },
+                onSelect = callbacks.onDeviceIconChanged,
                 modifier = Modifier.semantics { testTag = "this-device-icon-picker" },
             )
 
@@ -485,7 +550,7 @@ internal fun DeviceIdentitySettingsSection(
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
                         .clickable {
-                            copyTextToClipboard(context, "Phone ID", settings.phoneId)
+                            copyTextToClipboard(context, context.getString(R.string.ms_phone_id), settings.phoneId)
                             onCopiedFeedback(copiedMsg)
                         }
                         .padding(vertical = 8.dp)
@@ -543,7 +608,9 @@ internal fun DeveloperSettingsSection(
         AHCard {
             // Demo / Mock Mode toggle
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .toggleable(settings.demoModeEnabled, role = Role.Switch, onValueChange = callbacks.onToggleDemoMode)
+                    .semantics { testTag = "demo-mode-toggle" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -570,12 +637,11 @@ internal fun DeveloperSettingsSection(
                 }
                 Switch(
                     checked = settings.demoModeEnabled,
-                    onCheckedChange = callbacks.onToggleDemoMode,
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = colors.annotationPurple,
                         checkedThumbColor = Color.White,
                     ),
-                    modifier = Modifier.semantics { testTag = "demo-mode-toggle" },
                 )
             }
 
@@ -585,7 +651,9 @@ internal fun DeveloperSettingsSection(
 
             // Developer Mode toggle (floating DeveloperOverlayHost)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .toggleable(settings.developerModeEnabled, role = Role.Switch, onValueChange = callbacks.onDeveloperModeChanged)
+                    .semantics { testTag = "developer-mode-toggle" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -606,12 +674,11 @@ internal fun DeveloperSettingsSection(
                 }
                 Switch(
                     checked = settings.developerModeEnabled,
-                    onCheckedChange = callbacks.onDeveloperModeChanged,
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(
                         checkedTrackColor = colors.accent,
                         checkedThumbColor = Color.White,
                     ),
-                    modifier = Modifier.semantics { testTag = "developer-mode-toggle" },
                 )
             }
         }
@@ -624,13 +691,13 @@ internal fun AboutSettingsSection(
     settings: MacsSettingsState,
     callbacks: MacsSettingsCallbacks,
     diagnostics: AppDiagnostics,
-    copiedFeedback: String?,
-    onCopiedFeedback: (String) -> Unit,
     onRequestForgetAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
-    val context = LocalContext.current
+    val report = {
+        diagnostics.appReport(engine, settings.appVersion, settings.demoModeEnabled, settings.backgroundServiceEnabled, "macs")
+    }
     val usesChinese = remember(settings.language) {
         when (settings.language) {
             AppLanguageOption.SIMPLIFIED_CHINESE -> true
@@ -725,41 +792,25 @@ internal fun AboutSettingsSection(
             // Privacy Policy link
             AHInsetDivider(startIndent = 0.dp)
             SettingsLinkRow(
-                title = stringResource(DesignR.string.privacy_policy),
+                title = stringResource(R.string.ms_android_privacy),
                 onClick = { callbacks.onOpenLink(AskHumanLinks.privacyPolicyUrl(usesChinese)) },
                 testTag = "privacy-policy",
             )
 
-            // Beta setup guide link
+            // Android setup guide
             AHInsetDivider(startIndent = 0.dp)
             SettingsLinkRow(
-                title = stringResource(DesignR.string.beta_setup_guide),
-                onClick = { callbacks.onOpenLink(AskHumanLinks.betaSetupGuideUrl(usesChinese)) },
+                title = stringResource(R.string.ms_android_setup),
+                onClick = { callbacks.onOpenLink(AskHumanLinks.setupGuideUrl(usesChinese)) },
                 testTag = "beta-setup-guide",
             )
 
             // Copy Diagnostics
             AHInsetDivider(startIndent = 0.dp)
-            val diagCopiedLabel = stringResource(DesignR.string.diagnostics_copied)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        val summary = AppDiagnostics.formatEngineSummary(
-                            engine = engine,
-                            appVersion = settings.appVersion,
-                            demoMode = settings.demoModeEnabled,
-                            backgroundServiceEnabled = settings.backgroundServiceEnabled,
-                            activeRoute = "macs",
-                        )
-                        val report = diagnostics.report(
-                            extraSections = listOf("App state" to summary),
-                        )
-                        diagnostics.note("macs", "diagnostics copied (${report.length} characters)")
-                        copyTextToClipboard(context, "AskHuman Diagnostics", report)
-                        callbacks.onCopyDiagnostics(report)
-                        onCopiedFeedback(diagCopiedLabel)
-                    }
+                    .clickable(role = Role.Button) { callbacks.onCopyDiagnostics(report()) }
                     .padding(vertical = 10.dp)
                     .semantics { testTag = "copy-diagnostics" },
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -788,14 +839,12 @@ internal fun AboutSettingsSection(
                 )
             }
 
-            // Inline copied feedback pill
-            if (copiedFeedback != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                AHChip(
-                    text = copiedFeedback,
-                    tint = colors.successInk,
-                )
-            }
+            AHInsetDivider(startIndent = 0.dp)
+            SettingsLinkRow(
+                title = stringResource(R.string.ms_share_diagnostics),
+                onClick = { callbacks.onShareDiagnostics(report()) },
+                testTag = "share-diagnostics",
+            )
         }
 
         // Forget All Macs & Data
@@ -938,66 +987,25 @@ internal fun QuickReplyEditorDialog(
 @Composable
 private fun NotificationPermissionBlock(
     permission: NotificationPermissionState,
-    serviceActive: Boolean,
-    backgroundServiceEnabled: Boolean,
-    hasPairedMacs: Boolean,
+    requestsEnabled: Boolean,
+    importance: Int?,
+    onOpenChannel: () -> Unit,
     onRequestPermission: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
     when (permission) {
         NotificationPermissionState.GRANTED -> {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val (statusLabel, statusColor) = when (
-                    resolveBackgroundKeepaliveStatus(
-                        serviceActive = serviceActive,
-                        backgroundServiceEnabled = backgroundServiceEnabled,
-                        hasPairedMacs = hasPairedMacs,
-                    )
-                ) {
-                    BackgroundKeepaliveStatus.ACTIVE ->
-                        stringResource(R.string.ms_keepalive_status_active) to colors.success
-                    BackgroundKeepaliveStatus.PAUSED ->
-                        stringResource(R.string.ms_keepalive_status_paused) to colors.secondaryForeground
-                    BackgroundKeepaliveStatus.PAIR_MAC_TO_ENABLE ->
-                        stringResource(R.string.ms_keepalive_status_pair_mac) to colors.secondaryForeground
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics { testTag = "push-status" },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(DesignR.string.notifications),
-                        color = colors.foreground,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        StatusDot(color = statusColor)
-                        Text(
-                            text = statusLabel,
-                            color = colors.secondaryForeground,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-                        .semantics { testTag = "open-notification-channels" },
-                ) {
-                    Text(text = stringResource(R.string.ms_notification_channels))
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth().semantics { testTag = "push-status" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusDot(color = colors.success)
+                Text(stringResource(R.string.ms_notifications_granted), color = colors.successInk)
             }
         }
-        NotificationPermissionState.NOT_DETERMINED -> {
+        NotificationPermissionState.NOT_DETERMINED, NotificationPermissionState.RETRY -> {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = stringResource(DesignR.string.turn_on_notifications_so_a_new_question_reaches_you_7faf82),
@@ -1011,6 +1019,11 @@ private fun NotificationPermissionBlock(
                         .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget),
                 ) {
                     Text(text = stringResource(DesignR.string.turn_on_notifications))
+                }
+                if (permission == NotificationPermissionState.RETRY) {
+                    OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(DesignR.string.open_settings))
+                    }
                 }
             }
         }
@@ -1048,6 +1061,20 @@ private fun NotificationPermissionBlock(
             }
         }
     }
+    val channelLabel = when {
+        !requestsEnabled || importance == NotificationManager.IMPORTANCE_NONE -> R.string.ms_channel_blocked
+        importance == NotificationManager.IMPORTANCE_MIN -> R.string.ms_channel_min
+        importance == NotificationManager.IMPORTANCE_LOW -> R.string.ms_channel_low
+        importance == NotificationManager.IMPORTANCE_DEFAULT -> R.string.ms_channel_default
+        importance == NotificationManager.IMPORTANCE_HIGH || importance == NotificationManager.IMPORTANCE_MAX ->
+            R.string.ms_channel_high
+        else -> R.string.ms_channel_unknown
+    }
+    SettingsLinkRow(
+        title = stringResource(channelLabel),
+        onClick = onOpenChannel,
+        testTag = "open-notification-channels",
+    )
 }
 
 @Composable
@@ -1075,38 +1102,11 @@ private fun QuickReplyItemRow(
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .clickable(onClick = onEdit)
-                .padding(vertical = 4.dp),
+            modifier = Modifier.weight(1f),
         )
         IconButton(
-            onClick = onMoveUp,
-            enabled = canMoveUp,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowUpward,
-                contentDescription = stringResource(R.string.ms_move_up),
-                tint = if (canMoveUp) colors.secondaryForeground else colors.hairline,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        IconButton(
-            onClick = onMoveDown,
-            enabled = canMoveDown,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowDownward,
-                contentDescription = stringResource(R.string.ms_move_down),
-                tint = if (canMoveDown) colors.secondaryForeground else colors.hairline,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        IconButton(
             onClick = onEdit,
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(48.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Edit,
@@ -1117,14 +1117,42 @@ private fun QuickReplyItemRow(
         }
         IconButton(
             onClick = onDelete,
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(48.dp),
         ) {
             Icon(
                 imageVector = Icons.Rounded.Delete,
                 contentDescription = stringResource(DesignR.string.delete),
-                tint = colors.danger,
-                modifier = Modifier.size(16.dp),
+                tint = colors.dangerInk,
+                modifier = Modifier.size(18.dp),
             )
+        }
+        if (canMoveUp || canMoveDown) {
+            var expanded by remember(text) { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(DesignR.string.more))
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    if (canMoveUp) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.ms_move_up)) },
+                            onClick = {
+                                expanded = false
+                                onMoveUp()
+                            },
+                        )
+                    }
+                    if (canMoveDown) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.ms_move_down)) },
+                            onClick = {
+                                expanded = false
+                                onMoveDown()
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1143,6 +1171,7 @@ private fun <T> SegmentedPillRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .selectableGroup()
             .clip(containerShape)
             .background(containerFill, containerShape)
             .padding(3.dp),
@@ -1154,10 +1183,10 @@ private fun <T> SegmentedPillRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 36.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(pillShape)
                     .background(if (isSelected) selectedFill else Color.Transparent, pillShape)
-                    .clickable(role = Role.RadioButton) { onSelect(option) }
+                    .selectable(selected = isSelected, role = Role.RadioButton) { onSelect(option) }
                     .padding(horizontal = 8.dp, vertical = 6.dp)
                     .semantics { testTag = "$testTagPrefix-${option.toString().lowercase(Locale.ROOT)}" },
                 contentAlignment = Alignment.Center,
@@ -1188,7 +1217,7 @@ private fun SettingsLinkRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 8.dp)
             .semantics { this.testTag = testTag },
         verticalAlignment = Alignment.CenterVertically,

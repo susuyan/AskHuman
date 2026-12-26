@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.feature.macssettings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,11 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
@@ -66,14 +69,15 @@ import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.StatusDot
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
-import com.naituw.humaninloop.engine.ConnectionPhase
+import com.naituw.humaninloop.engine.AwayNote
+import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
-import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.protocol.Caps
 import com.naituw.humaninloop.protocol.DeviceIcon
 import com.naituw.humaninloop.protocol.Wire
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -99,6 +103,9 @@ fun MacDetailScreen(
     protocolDetails: MacProtocolDetails? = null,
     backgroundServiceEnabled: Boolean = engine.serviceActive,
     onUnpaired: () -> Unit = onBack,
+    keepaliveState: KeepaliveState = if (engine.serviceActive) KeepaliveState.ACTIVE else KeepaliveState.PAUSED,
+    pendingCount: Int = pendingPageCounts(engine)[macId] ?: 0,
+    bottomInset: Dp = 0.dp,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
@@ -113,7 +120,17 @@ fun MacDetailScreen(
     var awayBusy by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
     var takingSlot by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var failure by remember { mutableStateOf<MacActionFailure?>(null) }
+
+    suspend fun performAction(title: Int, action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            failure = MacActionFailure(title, macFailureLabel(error))
+        }
+    }
 
     Scaffold(
         modifier = modifier
@@ -154,8 +171,10 @@ fun MacDetailScreen(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    horizontal = AskHumanSpacing.pageMargin,
-                    vertical = 12.dp,
+                    start = AskHumanSpacing.pageMargin,
+                    end = AskHumanSpacing.pageMargin,
+                    top = 12.dp,
+                    bottom = 12.dp + bottomInset,
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -201,7 +220,7 @@ fun MacDetailScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-                                    .clickable {
+                                    .clickable(role = Role.Button) {
                                         aliasDraft = mac.alias.orEmpty()
                                         showRenameDialog = true
                                     }
@@ -254,7 +273,7 @@ fun MacDetailScreen(
                                 fallback = DeviceIcon.IMAC,
                                 onSelect = { chosen ->
                                     scope.launch {
-                                        runCatching { backend.setMacIcon(mac.id, chosen?.wireValue) }
+                                        performAction(DesignR.string.could_not_save) { backend.setMacIcon(mac.id, chosen?.wireValue) }
                                     }
                                 },
                             )
@@ -274,12 +293,27 @@ fun MacDetailScreen(
                         SectionHeader(
                             title = stringResource(DesignR.string.away_mode),
                             icon = Icons.Rounded.DarkMode,
-                            tint = if (isAway) colors.awayTint else colors.secondaryForeground,
+                            tint = if (isAway) colors.awayInk else colors.secondaryForeground,
                         )
                         AHCard(tint = if (isAway) colors.awayTint else null) {
                             val canToggleAway = mac.caps.away && mac.link == MacLink.ONLINE && !awayBusy
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth()
+                                    .toggleable(value = isAway, enabled = canToggleAway, role = Role.Switch) { wantOn ->
+                                        if (wantOn) {
+                                            awayNoteDraft = mac.away?.global?.note.orEmpty()
+                                            showAwayNoteDialog = true
+                                        } else {
+                                            scope.launch {
+                                                awayBusy = true
+                                                performAction(DesignR.string.could_not_end_away_mode) {
+                                                    backend.setAway(mac.id, on = false, note = null)
+                                                }
+                                                awayBusy = false
+                                            }
+                                        }
+                                    }
+                                    .semantics { testTag = "mac-away-toggle" },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -313,24 +347,11 @@ fun MacDetailScreen(
                                     Switch(
                                         checked = isAway,
                                         enabled = canToggleAway,
-                                        onCheckedChange = { wantOn ->
-                                            if (wantOn) {
-                                                awayNoteDraft = mac.away?.global?.note.orEmpty()
-                                                showAwayNoteDialog = true
-                                            } else {
-                                                scope.launch {
-                                                    awayBusy = true
-                                                    runCatching { backend.setAway(mac.id, on = false, note = null) }
-                                                        .onFailure { errorMessage = it.message ?: it.javaClass.simpleName }
-                                                    awayBusy = false
-                                                }
-                                            }
-                                        },
+                                        onCheckedChange = null,
                                         colors = SwitchDefaults.colors(
                                             checkedTrackColor = colors.awayTint,
                                             checkedThumbColor = Color.White,
                                         ),
-                                        modifier = Modifier.semantics { testTag = "mac-away-toggle" },
                                     )
                                 }
                             }
@@ -365,7 +386,7 @@ fun MacDetailScreen(
                         AHCard {
                             DetailKeyValueRow(
                                 label = stringResource(DesignR.string.waiting_for_you),
-                                value = mac.pendingCount.toString(),
+                                value = pendingCount.toString(),
                             )
                             mac.slot?.let { slot ->
                                 AHInsetDivider(startIndent = 0.dp)
@@ -385,8 +406,7 @@ fun MacDetailScreen(
                                             onClick = {
                                                 scope.launch {
                                                     takingSlot = true
-                                                    runCatching { backend.takeSlot(mac.id) }
-                                                        .onFailure { errorMessage = it.message ?: it.javaClass.simpleName }
+                                                    performAction(DesignR.string.could_not_switch) { backend.takeSlot(mac.id) }
                                                     takingSlot = false
                                                 }
                                             },
@@ -400,7 +420,7 @@ fun MacDetailScreen(
                                                 CircularProgressIndicator(
                                                     modifier = Modifier.size(16.dp),
                                                     strokeWidth = 2.dp,
-                                                    color = Color.White,
+                                                    color = MaterialTheme.colorScheme.onPrimary,
                                                 )
                                             } else {
                                                 Icon(
@@ -513,19 +533,15 @@ fun MacDetailScreen(
                             }
                             AHInsetDivider(startIndent = 0.dp)
                             val deliveryMode = resolveAndroidDeliveryMode(
-                                serviceActive = engine.serviceActive,
+                                serviceActive = keepaliveState == KeepaliveState.ACTIVE,
                                 backgroundServiceEnabled = backgroundServiceEnabled,
                             )
                             DetailKeyValueRow(
                                 label = stringResource(R.string.ms_delivery_mode),
-                                value = when (deliveryMode) {
-                                    AndroidDeliveryMode.LIVE_MQTT_KEEPALIVE ->
-                                        stringResource(R.string.ms_delivery_live_mqtt)
-                                    AndroidDeliveryMode.FOREGROUND_ONLY ->
-                                        stringResource(R.string.ms_delivery_foreground_only)
-                                },
+                                value = stringResource(deliveryMode.labelRes),
                                 valueColor = when (deliveryMode) {
                                     AndroidDeliveryMode.LIVE_MQTT_KEEPALIVE -> colors.successInk
+                                    AndroidDeliveryMode.BACKGROUND_PAUSED -> colors.warningInk
                                     AndroidDeliveryMode.FOREGROUND_ONLY -> colors.secondaryForeground
                                 },
                             )
@@ -569,7 +585,7 @@ fun MacDetailScreen(
                             }
                         }
                         Text(
-                            text = stringResource(DesignR.string.the_mac_is_told_and_its_keys_are_removed_from_this_39e5d5),
+                            text = stringResource(R.string.ms_offline_unpair),
                             color = colors.secondaryForeground,
                             style = AskHumanTextStyles.footnote,
                             modifier = Modifier.padding(horizontal = 4.dp),
@@ -606,7 +622,7 @@ fun MacDetailScreen(
                             val next = aliasDraft.trim().ifEmpty { null }
                             showRenameDialog = false
                             scope.launch {
-                                runCatching { backend.renameMac(mac.id, next) }
+                                performAction(DesignR.string.could_not_save) { backend.renameMac(mac.id, next) }
                             }
                         },
                     ) {
@@ -631,6 +647,8 @@ fun MacDetailScreen(
 
         // Turn on Away Mode dialog (allows optional away note)
         if (showAwayNoteDialog) {
+            val length = awayNoteDraft.trim().length
+            val valid = length <= AwayNote.MAX_CHARS
             AlertDialog(
                 onDismissRequest = { showAwayNoteDialog = false },
                 title = { Text(stringResource(DesignR.string.turn_on_away_mode)) },
@@ -645,6 +663,8 @@ fun MacDetailScreen(
                             value = awayNoteDraft,
                             onValueChange = { awayNoteDraft = it },
                             placeholder = { Text(stringResource(DesignR.string.note_for_the_agents_optional)) },
+                            isError = !valid,
+                            supportingText = { Text(stringResource(R.string.ms_character_count, length, AwayNote.MAX_CHARS)) },
                             minLines = 2,
                             maxLines = 4,
                             modifier = Modifier.fillMaxWidth(),
@@ -653,20 +673,20 @@ fun MacDetailScreen(
                 },
                 confirmButton = {
                     TextButton(
+                        enabled = valid && !awayBusy,
                         onClick = {
                             val cleaned = awayNoteDraft.trim().ifEmpty { null }
                             showAwayNoteDialog = false
                             scope.launch {
                                 awayBusy = true
-                                runCatching { backend.setAway(mac.id, on = true, note = cleaned) }
-                                    .onFailure { errorMessage = it.message ?: it.javaClass.simpleName }
+                                performAction(R.string.ms_away_failed) { backend.setAway(mac.id, on = true, note = cleaned) }
                                 awayBusy = false
                             }
                         },
                     ) {
                         Text(
                             text = stringResource(DesignR.string.turn_on_away_mode),
-                            color = colors.awayTint,
+                            color = colors.awayInk,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -683,37 +703,83 @@ fun MacDetailScreen(
             )
         }
 
-        // Slot / Away failure alert
-        if (errorMessage != null) {
+        failure?.let { error ->
             AlertDialog(
-                onDismissRequest = { errorMessage = null },
-                title = { Text(stringResource(DesignR.string.could_not_switch)) },
-                text = { Text(errorMessage.orEmpty()) },
+                onDismissRequest = { failure = null },
+                title = { Text(stringResource(error.title)) },
+                text = { Text(stringResource(error.message)) },
                 confirmButton = {
-                    TextButton(onClick = { errorMessage = null }) {
-                        Text(stringResource(DesignR.string.ok))
-                    }
+                    TextButton(onClick = { failure = null }) { Text(stringResource(DesignR.string.ok)) }
                 },
                 containerColor = colors.surface,
             )
         }
 
-        // Unpair destructive confirmation
-        DestructiveConfirmDialog(
-            visible = confirmUnpair,
-            title = stringResource(DesignR.string.unpair_arg, mac.name),
-            message = stringResource(DesignR.string.usage_already_recorded_this_month_is_kept_in_the_c0720c),
-            confirmLabel = stringResource(DesignR.string.unpair),
-            onConfirm = {
-                confirmUnpair = false
-                scope.launch {
-                    runCatching { backend.unpair(mac.id) }
-                    onUnpaired()
-                }
-            },
-            onDismiss = { confirmUnpair = false },
-        )
+        if (confirmUnpair) {
+            PairingRemovalDialog(
+                title = stringResource(DesignR.string.unpair_arg, mac.name),
+                message = stringResource(R.string.ms_unpair_details),
+                confirmLabel = stringResource(DesignR.string.unpair),
+                remove = { backend.unpair(mac.id) },
+                onRemoved = onUnpaired,
+                onDismiss = { confirmUnpair = false },
+            )
+        }
     }
+}
+
+private data class MacActionFailure(val title: Int, val message: Int)
+
+private fun macFailureLabel(error: Exception): Int = when (error) {
+    is BackendException.MacOffline -> DesignR.string.the_mac_is_offline_try_again_when_it_is_back
+    is BackendException.UnknownMac -> DesignR.string.this_mac_is_no_longer_paired
+    is BackendException.TimedOut -> DesignR.string.the_mac_did_not_answer_in_time_check_that_it_is_7124fd
+    is BackendException.Cancelled -> DesignR.string.cancelled
+    is BackendException.Rejected -> R.string.ms_action_rejected
+    is BackendException.Unavailable -> R.string.ms_action_unavailable
+    is java.io.IOException -> R.string.ms_storage_failed
+    else -> R.string.ms_action_failed
+}
+
+@Composable
+internal fun PairingRemovalDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    remove: suspend () -> Unit,
+    onRemoved: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<Int?>(null) }
+    DestructiveConfirmDialog(
+        visible = true,
+        title = title,
+        message = failure?.let { stringResource(it) + "\n\n" }.orEmpty() + message,
+        details = listOf(stringResource(R.string.ms_usage_kept), stringResource(R.string.ms_offline_unpair)),
+        confirmLabel = if (busy) stringResource(R.string.ms_removing) else confirmLabel,
+        onConfirm = {
+            if (!busy) {
+                busy = true
+                failure = null
+                scope.launch {
+                    try {
+                        remove()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        failure = macFailureLabel(error)
+                        return@launch
+                    } finally {
+                        busy = false
+                    }
+                    onRemoved()
+                }
+            }
+        },
+        onDismiss = { if (!busy) onDismiss() },
+    )
 }
 
 /** Shared status pill rendering live connection / slot / broker state with color-coded dot. */
@@ -724,12 +790,12 @@ fun MacStatusPill(
 ) {
     val colors = AskHumanTheme.colors
     val (label, tint) = when (kind) {
-        MacStatusPillKind.CONNECTED -> stringResource(DesignR.string.connected) to colors.successInk
+        MacStatusPillKind.CONNECTED -> stringResource(DesignR.string.connected) to colors.success
         MacStatusPillKind.CONNECTING -> stringResource(DesignR.string.connecting) to colors.warningInk
         MacStatusPillKind.UPDATING -> stringResource(DesignR.string.updating) to colors.secondaryForeground
         MacStatusPillKind.UPDATE_PENDING -> stringResource(DesignR.string.update_pending) to colors.warningInk
         MacStatusPillKind.SLOT_TAKEN -> stringResource(R.string.ms_slot_taken) to colors.warningInk
-        MacStatusPillKind.OFFLINE -> stringResource(DesignR.string.mac_offline) to colors.systemGray
+        MacStatusPillKind.OFFLINE -> stringResource(DesignR.string.mac_offline) to colors.foreground
         MacStatusPillKind.BROKER_REFUSED -> stringResource(R.string.ms_broker_refused) to colors.dangerInk
         MacStatusPillKind.BROKER_UNREACHABLE -> stringResource(DesignR.string.broker_unreachable) to colors.dangerInk
     }
@@ -795,12 +861,14 @@ private fun DetailKeyValueRow(
         Text(
             text = value,
             color = valueColor,
+            modifier = Modifier.weight(1.5f),
+            textAlign = TextAlign.End,
             style = if (monospaced) {
                 AskHumanTextStyles.code
             } else {
                 MaterialTheme.typography.bodyMedium
             },
-            maxLines = 1,
+            maxLines = if (monospaced) 1 else 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="route_demo_body">这条通知来自真实的 Mac，请退出演示模式后查看。</string>
+    <string name="route_exit_demo">退出演示模式</string>
+    <string name="route_waiting">正在与 Mac 同步…</string>
+    <string name="route_offline">Mac 当前离线，重新连接后将打开请求。</string>
+    <string name="route_unpaired">这台 Mac 已解除配对。</string>
+    <string name="route_ended">此请求已结束。</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ms_keepalive_starting">Starting background keepalive…</string>
+    <string name="ms_keepalive_restricted">Android blocked the background service. Try again while AskHuman is open.</string>
+    <string name="ms_keepalive_not_permitted">Android denied permission to start the background service.</string>
+    <string name="ms_keepalive_battery_exempt">Battery optimization is off for AskHuman.</string>
+    <string name="ms_keepalive_battery_hint">Battery optimization can delay alerts. If alerts arrive late, allow background activity and check auto-start settings on your phone.</string>
+    <string name="ms_keepalive_battery_settings">Battery optimization settings</string>
+</resources>

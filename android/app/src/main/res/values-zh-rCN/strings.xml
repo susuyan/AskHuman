@@ -15,6 +15,12 @@
     <string name="service_connected_many">已连接 %1$d 台 Mac</string>
     <string name="service_connected_partial">已连接 %1$d / %2$d 台 Mac</string>
     <string name="service_waiting_macs">等待已配对的 Mac 上线</string>
-    <string name="service_disconnected">后台连接已暂停</string>
-    <string name="service_action_disconnect">断开连接</string>
+    <string name="service_disconnected">未连接到消息服务器</string>
+    <string name="service_action_disconnect">关闭后台保活</string>
+    <string name="service_broker_unreachable">无法连接消息服务器，请检查网络和服务器设置。</string>
+    <string name="service_broker_connecting">正在连接消息服务器…</string>
+    <string name="demo_paused">演示模式 · 真实消息和通知已暂停</string>
+    <string name="diagnostics_label">AskHuman 诊断信息</string>
+    <string name="diagnostics_copy_failed">无法复制诊断信息。</string>
+    <string name="remove_restored_failed">未能移除所有配对，请重试。</string>
 </resources>

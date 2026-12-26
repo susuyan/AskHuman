@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ms_keepalive_starting">正在启动后台保活…</string>
+    <string name="ms_keepalive_restricted">Android 限制了后台服务启动。请在 AskHuman 打开时重试。</string>
+    <string name="ms_keepalive_not_permitted">Android 未授予启动后台服务的权限。</string>
+    <string name="ms_keepalive_battery_exempt">AskHuman 已免于电池优化。</string>
+    <string name="ms_keepalive_battery_hint">电池优化可能导致提醒延迟。若提醒不及时，请允许后台运行，并检查手机的自启动设置。</string>
+    <string name="ms_keepalive_battery_settings">电池优化设置</string>
+</resources>

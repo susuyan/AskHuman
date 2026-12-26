@@ -46,6 +46,7 @@ enum class AppLanguageOption(val prefValue: String) {
 enum class NotificationPermissionState {
     GRANTED,
     NOT_DETERMINED,
+    RETRY,
     DENIED,
 }
 
@@ -88,6 +89,9 @@ data class MacsSettingsState(
     val language: AppLanguageOption = AppLanguageOption.SYSTEM,
     val autoAdvance: Boolean = true,
     val backgroundServiceEnabled: Boolean = true,
+    val keepaliveState: KeepaliveState = KeepaliveState.PAUSED,
+    val requestsEnabled: Boolean = true,
+    val alertImportance: Int? = null,
     val notificationPermission: NotificationPermissionState = NotificationPermissionState.GRANTED,
     val deviceName: String = "Android",
     val deviceIconOverride: DeviceIcon? = null,
@@ -100,7 +104,12 @@ data class MacsSettingsState(
     val developerModeEnabled: Boolean = false,
     val appVersion: String = "1.0.0",
     val protocolDetailsByMacId: Map<String, MacProtocolDetails> = emptyMap(),
-)
+) {
+    companion object {
+        // Match the UTF-16 limit in PhoneEngine.setDeviceName.
+        const val DEVICE_NAME_LIMIT = 60
+    }
+}
 
 /**
  * Cross-feature and app-shell callbacks keeping `:feature-macs-settings` decoupled from `:app`.
@@ -114,6 +123,7 @@ data class MacsSettingsCallbacks(
     val onToggleBackgroundService: (Boolean) -> Unit = {},
     val onRequestNotificationPermission: () -> Unit = {},
     val onOpenNotificationSettings: () -> Unit = {},
+    val onOpenAlertChannel: () -> Unit = {},
     val onQuickRepliesChanged: (List<String>) -> Unit = {},
     val onDeviceNameChanged: (String) -> Unit = {},
     val onDeviceIconChanged: (DeviceIcon?) -> Unit = {},
@@ -121,6 +131,7 @@ data class MacsSettingsCallbacks(
     val onToggleDemoMode: (Boolean) -> Unit = {},
     val onDeveloperModeChanged: (Boolean) -> Unit = {},
     val onCopyDiagnostics: (String) -> Unit = {},
+    val onShareDiagnostics: (String) -> Unit = {},
     val onOpenLink: (String) -> Unit = {},
     val onForgotAll: () -> Unit = {},
 )
@@ -167,21 +178,37 @@ fun resolveTransportLabel(phase: ConnectionPhase, fallback: String? = null): Str
     return raw.uppercase(Locale.ROOT)
 }
 
+enum class KeepaliveState {
+    PAUSED,
+    STARTING,
+    ACTIVE,
+    RESTRICTED,
+    NOT_PERMITTED,
+}
+
 /** Delivery mode surfaced in [MacDetailScreen] for Android's zero-FCM MQTT connection. */
 enum class AndroidDeliveryMode {
     LIVE_MQTT_KEEPALIVE,
+    BACKGROUND_PAUSED,
     FOREGROUND_ONLY,
 }
+
+internal val AndroidDeliveryMode.labelRes: Int
+    get() = when (this) {
+        AndroidDeliveryMode.LIVE_MQTT_KEEPALIVE -> R.string.ms_keepalive_status_active
+        AndroidDeliveryMode.BACKGROUND_PAUSED -> R.string.ms_keepalive_status_paused
+        AndroidDeliveryMode.FOREGROUND_ONLY -> R.string.ms_keepalive_status_off
+    }
 
 /** Resolves the accurate Android notification delivery mode for a paired Mac detail card. */
 fun resolveAndroidDeliveryMode(
     serviceActive: Boolean,
     backgroundServiceEnabled: Boolean = serviceActive,
 ): AndroidDeliveryMode =
-    if (serviceActive || backgroundServiceEnabled) {
-        AndroidDeliveryMode.LIVE_MQTT_KEEPALIVE
-    } else {
-        AndroidDeliveryMode.FOREGROUND_ONLY
+    when {
+        serviceActive -> AndroidDeliveryMode.LIVE_MQTT_KEEPALIVE
+        backgroundServiceEnabled -> AndroidDeliveryMode.BACKGROUND_PAUSED
+        else -> AndroidDeliveryMode.FOREGROUND_ONLY
     }
 
 /** Accurate Android background keepalive status surfaced in Settings -> Notifications. */
@@ -284,6 +311,12 @@ object QuickReplyValidator {
         return existing.toMutableList().apply { removeAt(index) }
     }
 
+    /** Restore into the current list so undo cannot overwrite edits made after deletion. */
+    fun restore(existing: List<String>, index: Int, text: String): List<String>? {
+        val valid = validate(text, existing) as? QuickReplyValidationResult.Valid ?: return null
+        return existing.toMutableList().apply { add(index.coerceIn(0, size), valid.cleaned) }
+    }
+
     /** Moves template from [fromIndex] to [toIndex] cleanly. */
     fun move(existing: List<String>, fromIndex: Int, toIndex: Int): List<String> {
         if (fromIndex !in existing.indices || toIndex !in existing.indices || fromIndex == toIndex) {
@@ -342,13 +375,12 @@ object TrafficByteFormatter {
     }
 }
 
-/** External documentation URLs matching iOS `MacsScreen.swift`. */
+/** The mobile guide includes Android setup and the direct MQTT privacy model. */
 object AskHumanLinks {
-    fun privacyPolicyUrl(usesChinese: Boolean): String =
-        if (usesChinese) "https://naituw.github.io/AskHuman/privacy-zh/"
-        else "https://naituw.github.io/AskHuman/privacy/"
+    private const val GUIDE = "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup"
 
-    fun betaSetupGuideUrl(usesChinese: Boolean): String =
-        if (usesChinese) "https://naituw.github.io/AskHuman/beta-zh/"
-        else "https://naituw.github.io/AskHuman/beta/"
+    fun setupGuideUrl(usesChinese: Boolean): String = if (usesChinese) "$GUIDE.md" else "$GUIDE.en.md"
+
+    fun privacyPolicyUrl(usesChinese: Boolean): String =
+        setupGuideUrl(usesChinese) + if (usesChinese) "#%E5%AE%83%E6%80%8E%E4%B9%88%E5%B7%A5%E4%BD%9C%E4%BB%A5%E5%8F%8A%E8%B0%81%E8%83%BD%E7%9C%8B%E5%88%B0%E4%BB%80%E4%B9%88" else "#how-it-works-and-who-can-see-what"
 }

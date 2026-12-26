@@ -20,13 +20,13 @@ class AndroidDeliveryStatusTest {
     }
 
     @Test
-    fun resolveAndroidDeliveryModeCoversKeepaliveAndForegroundOnly() {
+    fun resolveAndroidDeliveryModeSeparatesActivePausedAndForegroundOnly() {
         assertEquals(
             AndroidDeliveryMode.LIVE_MQTT_KEEPALIVE,
             resolveAndroidDeliveryMode(serviceActive = true, backgroundServiceEnabled = true),
         )
         assertEquals(
-            AndroidDeliveryMode.LIVE_MQTT_KEEPALIVE,
+            AndroidDeliveryMode.BACKGROUND_PAUSED,
             resolveAndroidDeliveryMode(serviceActive = false, backgroundServiceEnabled = true),
         )
         assertEquals(

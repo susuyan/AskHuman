@@ -32,19 +32,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
@@ -67,10 +71,86 @@ import com.naituw.humaninloop.store.RollingTrafficSummary
 import com.naituw.humaninloop.store.TrafficLedger
 import com.naituw.humaninloop.store.TrafficReminder
 import com.naituw.humaninloop.store.TrafficReminderStep
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.text.DateFormat
 import java.util.Date
 import com.naituw.humaninloop.design.R as DesignR
+
+internal enum class TrafficResult { IDLE, REFRESHING, WAITING, RECEIVED, THROTTLED, OFFLINE, FAILED }
+
+/** Session-scoped so switching between the summary and detail does not reset the engine cooldown. */
+class TrafficRefreshState(initialLedger: TrafficLedger? = null) {
+    private val currentLedger = MutableStateFlow(initialLedger)
+    internal val ledger = currentLedger.asStateFlow()
+    private val currentResult = MutableStateFlow(TrafficResult.IDLE)
+    internal val result = currentResult.asStateFlow()
+    private val lastRequested = mutableMapOf<String, Long>()
+
+    fun ledgerChanged(ledger: TrafficLedger) {
+        currentLedger.value = ledger
+    }
+
+    fun receivedUsage() {
+        currentResult.value = TrafficResult.RECEIVED
+    }
+
+    internal suspend fun refresh(
+        targets: List<String>,
+        manual: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+        fetch: suspend () -> Unit,
+    ) {
+        if (currentResult.value == TrafficResult.REFRESHING) return
+        val due = targets.filter { id -> lastRequested[id]?.let { nowMs - it >= 60_000L } ?: true }
+        if (!manual && due.isEmpty()) {
+            if (targets.isEmpty()) {
+                currentResult.value = TrafficResult.OFFLINE
+            } else {
+                currentResult.compareAndSet(TrafficResult.OFFLINE, TrafficResult.THROTTLED)
+            }
+            return
+        }
+
+        // PhoneEngine always persists local counters, but asks each Mac at most once per minute.
+        // A completed call alone is not a remote response.
+        currentResult.value = TrafficResult.REFRESHING
+        try {
+            fetch()
+            due.forEach { lastRequested[it] = nowMs }
+            val next = when {
+                targets.isEmpty() -> TrafficResult.OFFLINE
+                due.isEmpty() -> TrafficResult.THROTTLED
+                else -> TrafficResult.WAITING
+            }
+            currentResult.compareAndSet(TrafficResult.REFRESHING, next)
+        } catch (cancelled: CancellationException) {
+            currentResult.compareAndSet(TrafficResult.REFRESHING, TrafficResult.IDLE)
+            throw cancelled
+        } catch (_: Exception) {
+            currentResult.value = TrafficResult.FAILED
+        }
+    }
+}
+
+@Composable
+private fun TrafficFeedback(result: TrafficResult) {
+    val label = when (result) {
+        TrafficResult.IDLE, TrafficResult.REFRESHING -> return
+        TrafficResult.WAITING -> DesignR.string.waiting_for_mac_usage
+        TrafficResult.RECEIVED -> R.string.ms_traffic_received
+        TrafficResult.THROTTLED -> R.string.ms_traffic_throttled
+        TrafficResult.OFFLINE -> R.string.ms_traffic_offline
+        TrafficResult.FAILED -> R.string.ms_traffic_failed
+    }
+    Text(
+        stringResource(label),
+        style = AskHumanTextStyles.footnote,
+        color = if (result == TrafficResult.FAILED) AskHumanTheme.colors.dangerInk else AskHumanTheme.colors.foreground,
+        modifier = Modifier.padding(vertical = 4.dp),
+    )
+}
 
 /**
  * Compact Data Usage summary card rendered inline on [MacsScreen]:
@@ -84,11 +164,12 @@ fun TrafficSection(
     reminderStep: TrafficReminderStep,
     onReminderStepChanged: (TrafficReminderStep) -> Unit,
     onRefreshTraffic: () -> Unit,
+    refreshState: TrafficRefreshState,
     modifier: Modifier = Modifier,
-    refreshing: Boolean = false,
     onOpenDetail: (() -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
+    val result by refreshState.result.collectAsState()
     val brokerTraffic = engine.brokerTraffic
     val hasCompleteHistory = remember(brokerTraffic) {
         hasCompleteMonthlyHistory(brokerTraffic?.month, brokerTraffic?.records.orEmpty())
@@ -107,12 +188,13 @@ fun TrafficSection(
             icon = Icons.Rounded.DataUsage,
             trailing = {
                 TrafficRefreshButton(
-                    refreshing = refreshing,
+                    refreshing = result == TrafficResult.REFRESHING,
                     onClick = onRefreshTraffic,
                 )
             },
         )
         AHCard {
+            TrafficFeedback(result)
             if (brokerTraffic != null) {
                 TrafficKeyValueRow(
                     label = stringResource(DesignR.string.recorded_message_traffic),
@@ -132,9 +214,9 @@ fun TrafficSection(
                         modifier = Modifier.padding(vertical = 4.dp),
                     )
                 }
-            } else {
+            } else if (result == TrafficResult.IDLE) {
                 Text(
-                    text = stringResource(DesignR.string.waiting_for_mac_usage),
+                    text = stringResource(R.string.ms_traffic_empty),
                     color = colors.secondaryForeground,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -225,20 +307,23 @@ fun TrafficSection(
  */
 @Composable
 fun TrafficDetailScreen(
-    engine: EngineState,
     backend: RemoteBackend,
+    refreshState: TrafficRefreshState,
+    onRefreshTraffic: () -> Unit,
     reminderStep: TrafficReminderStep,
     onReminderStepChanged: (TrafficReminderStep) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     showBackButton: Boolean = true,
-    trafficLedger: TrafficLedger? = null,
+    bottomInset: Dp = 0.dp,
 ) {
     val colors = AskHumanTheme.colors
-    val scope = rememberCoroutineScope()
+    val engine by backend.state.collectAsState()
+    val trafficLedger by refreshState.ledger.collectAsState()
+    val result by refreshState.result.collectAsState()
     val listState = rememberLazyListState()
     val isScrolled = rememberIsHeaderScrolled(listState)
-    var refreshing by remember { mutableStateOf(false) }
+    val refreshing = result == TrafficResult.REFRESHING
 
     val brokerTraffic = engine.brokerTraffic
     val brokerId = engine.brokerHost?.let(TrafficRecord::brokerId) ?: brokerTraffic?.broker
@@ -246,24 +331,10 @@ fun TrafficDetailScreen(
         hasCompleteMonthlyHistory(brokerTraffic?.month, brokerTraffic?.records.orEmpty())
     }
     val rolling = remember(trafficLedger, brokerId) {
-        if (trafficLedger != null && brokerId != null) {
-            trafficLedger.rollingSummary(broker = brokerId, days = 30)
-        } else {
-            null
-        }
+        brokerId?.let { trafficLedger?.rollingSummary(broker = it, days = 30) }
     }
     val due = remember(brokerTraffic?.totalBytes, reminderStep) {
         TrafficReminder.due(brokerTraffic?.totalBytes ?: 0L, reminderStep)
-    }
-
-    val triggerRefresh: () -> Unit = {
-        if (!refreshing) {
-            scope.launch {
-                refreshing = true
-                runCatching { backend.refreshTraffic() }
-                refreshing = false
-            }
-        }
     }
 
     Scaffold(
@@ -279,7 +350,7 @@ fun TrafficDetailScreen(
                     AHGlassIconButton(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = stringResource(R.string.ms_traffic_refresh),
-                        onClick = triggerRefresh,
+                        onClick = onRefreshTraffic,
                         enabled = !refreshing,
                         loading = refreshing,
                         iconTint = colors.accent,
@@ -301,7 +372,7 @@ fun TrafficDetailScreen(
                     start = AskHumanSpacing.pageMargin,
                     top = 12.dp,
                     end = AskHumanSpacing.pageMargin,
-                    bottom = 24.dp,
+                    bottom = 24.dp + bottomInset,
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -310,6 +381,7 @@ fun TrafficDetailScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         SectionHeader(title = stringResource(DesignR.string.this_month))
                         AHCard {
+                            TrafficFeedback(result)
                             if (brokerTraffic != null) {
                                 TrafficKeyValueRow(
                                     label = stringResource(DesignR.string.recorded_devices),
@@ -329,9 +401,9 @@ fun TrafficDetailScreen(
                                         modifier = Modifier.padding(vertical = 4.dp),
                                     )
                                 }
-                            } else {
+                            } else if (result == TrafficResult.IDLE) {
                                 Text(
-                                    text = stringResource(DesignR.string.waiting_for_mac_usage),
+                                    text = stringResource(R.string.ms_traffic_empty),
                                     color = colors.secondaryForeground,
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.padding(vertical = 4.dp),
@@ -439,7 +511,7 @@ fun TrafficDetailScreen(
                         AHCard {
                             if (brokerTraffic == null || brokerTraffic.records.isEmpty()) {
                                 Text(
-                                    text = stringResource(DesignR.string.waiting_for_mac_usage),
+                                    text = stringResource(R.string.ms_traffic_empty),
                                     color = colors.secondaryForeground,
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.padding(vertical = 6.dp),
@@ -547,7 +619,7 @@ private fun TrafficReminderStepRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-            .clickable { expanded = true }
+            .clickable(role = Role.Button) { expanded = true }
             .semantics { testTag = "traffic-reminder-step" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -720,10 +792,15 @@ private fun TrafficRefreshButton(
     onClick: () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(AskHumanRadii.markPill))
-            .clickable(enabled = !refreshing, onClick = onClick)
+            .clickable(enabled = !refreshing, role = Role.Button) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .defaultMinSize(minHeight = 48.dp)
             .padding(horizontal = 6.dp, vertical = 4.dp)
             .semantics { testTag = "traffic-refresh" },
         verticalAlignment = Alignment.CenterVertically,

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="route_demo_body">This notification is from a real Mac. Exit demo mode to open it.</string>
+    <string name="route_exit_demo">Exit demo mode</string>
+    <string name="route_waiting">Syncing with the Mac…</string>
+    <string name="route_offline">The Mac is offline. The request will open when it reconnects.</string>
+    <string name="route_unpaired">This Mac is no longer paired.</string>
+    <string name="route_ended">This request has ended.</string>
+</resources>
