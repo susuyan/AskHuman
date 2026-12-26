@@ -77,4 +77,119 @@ class ForegroundReconnectTest {
             engine.close()
         }
     }
+
+    @Test
+    fun keepaliveTickWakesFrozenBackoffAndProbesLiveConnection() = runTest {
+        val vault = Vault(InMemorySecretStore())
+        vault.broker = BrokerSettings("mq.example.invalid", 8883, 8084, "acct", "pw")
+        vault.savePairing(
+            PairingRecord(
+                macId = "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                macName = "Test Mac",
+                phoneId = vault.phoneId(),
+                m2p = ByteArray(32),
+                p2m = ByteArray(32),
+                pairedAtMs = 0,
+                caps = Caps(newTask = false, interject = false, watch = true),
+            ),
+        )
+        val broker = LoopbackBroker(mapOf("acct" to "pw"))
+        val client = broker.makeClient()
+        client.refusedKinds = setOf(BrokerEndpoint.Kind.TLS, BrokerEndpoint.Kind.WSS)
+        val engine = PhoneEngine(
+            vault,
+            LocalStore(folder.newFolder()),
+            client,
+            backgroundScope,
+            initialConfig = EngineConfig(deviceName = "Phone", appVersion = "1", keepAliveSecs = 60),
+        )
+        try {
+            engine.start()
+            engine.handleNetworkPathChanged(true, "wifi")
+            engine.setServiceActive(true)
+            runCurrent()
+            assertTrue(engine.state.value.phase is ConnectionPhase.Backoff)
+
+            // Simulate CPU sleep freezing the backoff coroutine: keepaliveTick wakes it immediately.
+            client.refusedKinds = emptySet()
+            engine.keepaliveTick()
+            runCurrent()
+            assertTrue(client.isConnected)
+
+            // While connected and subscribed, keepaliveTick triggers a 16-byte self-echo probe
+            // without tearing down a healthy connection.
+            val attemptsBeforeProbe = client.attempts.size
+            val downlinkTopic = "ah/acct/d/${vault.phoneId()}"
+            val probesBefore = broker.log.count { it.topic == downlinkTopic && it.payload.size == 16 }
+            engine.keepaliveTick()
+            runCurrent()
+            assertTrue(client.isConnected)
+            assertEquals(attemptsBeforeProbe, client.attempts.size)
+            assertEquals(probesBefore + 1, broker.log.count { it.topic == downlinkTopic && it.payload.size == 16 })
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun returningAfterExtendedBackgroundProbesLinkWhileQuickToggleDoesNot() = runTest {
+        var nowMs = 1_000L
+        val clock = object : EngineClock {
+            override fun nowMs(): Long = nowMs
+            override fun monoMs(): Long = nowMs
+        }
+        val vault = Vault(InMemorySecretStore())
+        vault.broker = BrokerSettings("mq.example.invalid", 8883, 8084, "acct", "pw")
+        vault.savePairing(
+            PairingRecord(
+                macId = "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                macName = "Test Mac",
+                phoneId = vault.phoneId(),
+                m2p = ByteArray(32),
+                p2m = ByteArray(32),
+                pairedAtMs = 0,
+                caps = Caps(newTask = false, interject = false, watch = true),
+            ),
+        )
+        val broker = LoopbackBroker(mapOf("acct" to "pw"))
+        val client = broker.makeClient()
+        val engine = PhoneEngine(
+            vault,
+            LocalStore(folder.newFolder()),
+            client,
+            backgroundScope,
+            clock = clock,
+            initialConfig = EngineConfig(deviceName = "Phone", appVersion = "1"),
+        )
+        try {
+            engine.start()
+            engine.handleNetworkPathChanged(true, "wifi")
+            engine.setServiceActive(true)
+            engine.setUiForeground(true)
+            runCurrent()
+            assertTrue(client.isConnected)
+
+            // Quick background/foreground toggle (<10s) must not trigger a probe on a healthy link.
+            val downlinkTopic = "ah/acct/d/${vault.phoneId()}"
+            val probesBeforeQuick = broker.log.count { it.topic == downlinkTopic && it.payload.size == 16 }
+            engine.setUiForeground(false)
+            nowMs += 2_000L
+            engine.setUiForeground(true)
+            runCurrent()
+            assertEquals(probesBeforeQuick, broker.log.count { it.topic == downlinkTopic && it.payload.size == 16 })
+
+            // Extended background (>=10s) triggers a self-echo probe on foreground return to detect
+            // half-open zombie TCP sockets immediately.
+            engine.setUiForeground(false)
+            nowMs += PhoneEngine.FOREGROUND_PROBE_THRESHOLD_MS + 1_000L
+            engine.setUiForeground(true)
+            runCurrent()
+            assertEquals(
+                probesBeforeQuick + 1,
+                broker.log.count { it.topic == downlinkTopic && it.payload.size == 16 },
+            )
+        } finally {
+            engine.close()
+        }
+    }
 }

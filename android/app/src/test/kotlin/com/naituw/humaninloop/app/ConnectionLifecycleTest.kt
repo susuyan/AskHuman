@@ -2,6 +2,7 @@ package com.naituw.humaninloop.app
 
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import com.naituw.humaninloop.app.service.AskHumanConnectionService
 import com.naituw.humaninloop.app.service.ConnectionServiceStatus
 import com.naituw.humaninloop.app.service.attemptForegroundService
 import com.naituw.humaninloop.engine.RemoteBackend
@@ -128,5 +129,40 @@ class ConnectionLifecycleTest {
         controller.updateEligibility(false, true, false)
         assertEquals(1, stops)
         assertEquals(KeepaliveState.PAUSED, controller.state.value.service)
+    }
+
+    @Test
+    fun activityStartMarksForegroundSynchronouslyBeforeProcessLifecycle() {
+        var starts = 0
+        val controller = ConnectionLifecycle(
+            start = {
+                starts++
+                KeepaliveState.STARTING
+            },
+            stop = {},
+        )
+        controller.updateEligibility(enabled = true, paired = true, demo = false)
+        assertFalse(controller.state.value.visible)
+        assertEquals(0, starts)
+
+        controller.onActivityStarted()
+        assertTrue(controller.state.value.visible)
+        assertEquals(1, starts)
+
+        // Subsequent ProcessLifecycleOwner.onStart() is idempotent and does not double-start.
+        controller.onStart(process)
+        assertTrue(controller.state.value.visible)
+        assertEquals(1, starts)
+    }
+
+    @Test
+    fun keepaliveAlarmIntervalStaysInsideBrokerLwtWindowAndShortensDuringBackoff() {
+        val connected = ConnectionServiceStatus(connectedMacs = 1, totalMacs = 1, brokerConnected = true)
+        val connectedInterval = AskHumanConnectionService.keepaliveIntervalMs(connected, keepAliveSecs = 60)
+        assertEquals(45_000L, connectedInterval)
+        assertTrue(connectedInterval < 60 * 1_500L)
+
+        val backoff = ConnectionServiceStatus(totalMacs = 1, brokerConnected = false, brokerError = true)
+        assertEquals(30_000L, AskHumanConnectionService.keepaliveIntervalMs(backoff, keepAliveSecs = 60))
     }
 }

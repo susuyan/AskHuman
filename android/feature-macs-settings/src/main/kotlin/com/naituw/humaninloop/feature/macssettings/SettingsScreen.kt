@@ -239,11 +239,23 @@ private fun KeepaliveDetails(settings: MacsSettingsState, paired: Boolean, onRet
     TextButton(
         modifier = Modifier.semantics { testTag = "keepalive-battery-settings" },
         onClick = {
-            try {
-                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            } catch (_: ActivityNotFoundException) {
-                val uri = Uri.fromParts("package", context.packageName, null)
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri))
+            val packageUri = Uri.fromParts("package", context.packageName, null)
+            val launched = if (exempt == false) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri),
+                    )
+                    true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (!launched) {
+                try {
+                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri))
+                }
             }
         },
     ) {

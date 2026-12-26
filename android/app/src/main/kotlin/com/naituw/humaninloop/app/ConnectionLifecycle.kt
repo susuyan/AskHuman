@@ -22,9 +22,20 @@ internal class ConnectionLifecycle(
     val state = current.asStateFlow()
     private var eligible = false
 
-    override fun onStart(owner: LifecycleOwner) {
-        current.value = current.value.copy(visible = true)
+    /**
+     * Synchronous foreground hint invoked from `MainActivity.onStart()` so opening the app never
+     * races ahead of `ProcessLifecycleOwner.onStart()` and posts a duplicate system notification.
+     */
+    @MainThread
+    fun onActivityStarted() {
+        if (!current.value.visible) {
+            current.value = current.value.copy(visible = true)
+        }
         if (eligible) requestStart()
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        onActivityStarted()
     }
 
     override fun onStop(owner: LifecycleOwner) {

@@ -19,6 +19,7 @@ import com.naituw.humaninloop.protocol.SessionTitle
 import com.naituw.humaninloop.protocol.SlotInfo
 import com.naituw.humaninloop.protocol.TodoOption
 import com.naituw.humaninloop.protocol.TrafficRecord
+import com.naituw.humaninloop.transport.BrokerConfig
 import java.io.File
 
 // Core immutable state models published by PhoneEngine to UI and Android service layers.
@@ -414,6 +415,7 @@ data class EngineConfig(
     val pushEnv: String = "prod",
     val allowPlainLoopback: Boolean = false,
     val supportsAvifPreview: Boolean = true,
+    val keepAliveSecs: Int = BrokerConfig.DEFAULT_KEEP_ALIVE_SECS,
     val trafficIntervalMs: Long = DEFAULT_TRAFFIC_INTERVAL_MS,
     val fastFallbackTimeoutMs: Long = DEFAULT_FAST_FALLBACK_TIMEOUT_MS,
     val inactiveGraceMs: Long = DEFAULT_INACTIVE_GRACE_MS,

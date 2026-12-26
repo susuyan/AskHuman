@@ -1,13 +1,18 @@
 package com.naituw.humaninloop.app.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -62,6 +67,7 @@ interface ConnectionServiceDelegate {
     fun onServiceFailed(reason: KeepaliveState)
     fun onServiceStopped()
     fun onDisconnectRequested()
+    fun onKeepaliveTick() = Unit
 }
 
 /** Process-local bridge attaching `AppContainer`'s [ConnectionServiceDelegate] to the service. */
@@ -78,6 +84,22 @@ object ConnectionServiceBridge {
 class AskHumanConnectionService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var statusJob: Job? = null
+    private var powerReceiverRegistered = false
+    private var keepaliveWakeLock: PowerManager.WakeLock? = null
+
+    private val powerEventReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> triggerKeepaliveTick()
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
+                    val pm = getSystemService(PowerManager::class.java)
+                    if (pm == null || !pm.isDeviceIdleMode) {
+                        triggerKeepaliveTick()
+                    }
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -98,6 +120,16 @@ class AskHumanConnectionService : Service() {
                 stopForegroundCleanly()
                 return START_NOT_STICKY
             }
+            ACTION_KEEPALIVE_TICK -> {
+                val delegate = ConnectionServiceBridge.delegate
+                if (delegate == null || !delegate.canStartService()) {
+                    stopForegroundCleanly()
+                    return START_NOT_STICKY
+                }
+                triggerKeepaliveTick()
+                scheduleKeepaliveAlarm(delegate.status.value)
+                return START_STICKY
+            }
             else -> {
                 val delegate = ConnectionServiceBridge.delegate
                 if (delegate == null || !delegate.canStartService()) {
@@ -110,14 +142,19 @@ class AskHumanConnectionService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                registerPowerEventReceiver()
                 delegate.onServiceStarted()
                 observeStatus(delegate)
+                scheduleKeepaliveAlarm(delegate.status.value)
                 return START_STICKY
             }
         }
     }
 
     override fun onDestroy() {
+        cancelKeepaliveAlarm()
+        unregisterPowerEventReceiver()
+        releaseWakeLock()
         statusJob?.cancel()
         statusJob = null
         serviceScope.cancel()
@@ -206,10 +243,91 @@ class AskHumanConnectionService : Service() {
     }
 
     private fun stopForegroundCleanly() {
+        cancelKeepaliveAlarm()
+        unregisterPowerEventReceiver()
+        releaseWakeLock()
         statusJob?.cancel()
         statusJob = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun triggerKeepaliveTick() {
+        val delegate = ConnectionServiceBridge.delegate ?: return
+        acquireShortWakeLock(KEEPALIVE_WAKELOCK_MS)
+        delegate.onKeepaliveTick()
+    }
+
+    private fun registerPowerEventReceiver() {
+        if (powerReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, powerEventReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            powerReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterPowerEventReceiver() {
+        if (!powerReceiverRegistered) return
+        powerReceiverRegistered = false
+        runCatching { unregisterReceiver(powerEventReceiver) }
+    }
+
+    private fun keepalivePendingIntent(): PendingIntent {
+        val intent = Intent(this, AskHumanConnectionService::class.java).apply {
+            action = ACTION_KEEPALIVE_TICK
+        }
+        return PendingIntent.getService(
+            this,
+            REQUEST_CODE_KEEPALIVE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun scheduleKeepaliveAlarm(status: ConnectionServiceStatus) {
+        val alarmManager = getSystemService(AlarmManager::class.java) ?: return
+        val intervalMs = keepaliveIntervalMs(status, DEFAULT_ANDROID_KEEP_ALIVE_SECS)
+        val triggerAtMs = SystemClock.elapsedRealtime() + intervalMs
+        val pending = keepalivePendingIntent()
+        runCatching {
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtMs, pending)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtMs, pending)
+            }
+        }
+    }
+
+    private fun cancelKeepaliveAlarm() {
+        val alarmManager = getSystemService(AlarmManager::class.java) ?: return
+        runCatching { alarmManager.cancel(keepalivePendingIntent()) }
+    }
+
+    private fun acquireShortWakeLock(durationMs: Long) {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        runCatching {
+            val lock = keepaliveWakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "AskHuman:ConnectionKeepalive",
+            ).apply {
+                setReferenceCounted(false)
+                keepaliveWakeLock = this
+            }
+            lock.acquire(durationMs)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            val lock = keepaliveWakeLock
+            keepaliveWakeLock = null
+            if (lock != null && lock.isHeld) lock.release()
+        }
     }
 
     companion object {
@@ -217,9 +335,31 @@ class AskHumanConnectionService : Service() {
         const val ACTION_START = "com.naituw.humaninloop.action.CONNECTION_START"
         const val ACTION_STOP = "com.naituw.humaninloop.action.CONNECTION_STOP"
         const val ACTION_DISCONNECT = "com.naituw.humaninloop.action.CONNECTION_DISCONNECT"
+        const val ACTION_KEEPALIVE_TICK = "com.naituw.humaninloop.action.KEEPALIVE_TICK"
+
+        const val DEFAULT_ANDROID_KEEP_ALIVE_SECS = 60
+        private const val KEEPALIVE_WAKELOCK_MS = 8_000L
+        private const val BACKOFF_RECOVERY_ALARM_MS = 30_000L
 
         private const val REQUEST_CODE_OPEN = 1001
         private const val REQUEST_CODE_DISCONNECT = 1002
+        private const val REQUEST_CODE_KEEPALIVE = 1003
+
+        /**
+         * Computes the wakeful alarm interval strictly inside the broker's `1.5 * keepAlive` LWT
+         * window so Android CPU sleep cannot starve MQTT heartbeats, and shortens to 30s when
+         * recovering from backoff or disconnect.
+         */
+        internal fun keepaliveIntervalMs(
+            status: ConnectionServiceStatus,
+            keepAliveSecs: Int = DEFAULT_ANDROID_KEEP_ALIVE_SECS,
+        ): Long {
+            if (!status.brokerConnected || status.brokerError) {
+                return BACKOFF_RECOVERY_ALARM_MS
+            }
+            // Fire at 75% of keepAlive (45s for 60s keepAlive), well before 1.5x (90s) broker LWT.
+            return (keepAliveSecs.coerceAtLeast(20) * 750L).coerceIn(15_000L, 45_000L)
+        }
 
         fun start(context: Context): KeepaliveState {
             val intent = Intent(context, AskHumanConnectionService::class.java).apply {

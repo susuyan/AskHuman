@@ -66,6 +66,12 @@ interface RemoteBackend {
     /** Wakes backoff or triggers an echo probe when the OS network interface changes. */
     suspend fun handleNetworkPathChanged(satisfied: Boolean, interfaceFingerprint: String)
 
+    /**
+     * Driven by Android's wakeful AlarmManager / Doze-exit / screen-on hooks while background
+     * keepalive is active: wakes frozen backoff timers and probes live links before LWT expires.
+     */
+    suspend fun keepaliveTick() = Unit
+
     suspend fun setDeviceName(name: String)
     suspend fun setDeviceIcon(icon: String?)
 

@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -303,6 +304,11 @@ class AppContainer(
         _notificationPermission.value = readNotificationPermissionState(canRetry)
     }
 
+    /** Called synchronously from [MainActivity.onStart] so foreground state never lags activity launch. */
+    fun onActivityStarted() {
+        connection.onActivityStarted()
+    }
+
     /** Called when [MainActivity] resumes to refresh permissions, resume installs, and run quiet update checks. */
     fun onAppResumed(canRetryNotificationPermission: Boolean) {
         refreshNotificationPermission(canRetryNotificationPermission)
@@ -541,6 +547,14 @@ class AppContainer(
         setBackgroundServiceEnabled(false)
     }
 
+    override fun onKeepaliveTick() {
+        val session = _activeSession.value
+        if (session.mode.isDemo) return
+        appScope.launch {
+            session.backend.keepaliveTick()
+        }
+    }
+
     // ---- Internal lifecycle & session orchestration ----
 
     internal fun restoreAfterBoot() {
@@ -594,6 +608,7 @@ class AppContainer(
                 platform = "android",
                 appVersion = appVersion,
                 bundleId = appContext.packageName,
+                keepAliveSecs = AskHumanConnectionService.DEFAULT_ANDROID_KEEP_ALIVE_SECS,
             ),
         )
         delegatingObserver.target = engine.trafficObserver
@@ -720,12 +735,14 @@ class AppContainer(
                 val plain = buildNotificationPlainForRequest(item, glowOnly = event.glowOnly)
                 val badge = engine.inbox.count { it.unread }
                 if (!uiForeground) {
-                    notificationManager.notifyPlain(
-                        macId = event.macId,
-                        plain = plain,
-                        agentKey = item.view?.agentKey,
-                        inboxBadgeCount = badge,
-                    )
+                    withShortNotificationWakeLock {
+                        notificationManager.notifyPlain(
+                            macId = event.macId,
+                            plain = plain,
+                            agentKey = item.view?.agentKey,
+                            inboxBadgeCount = badge,
+                        )
+                    }
                 } else {
                     if (event.glowOnly) return
                     val arrival = ArrivalItem(id = item.id, agentKind = item.summary.agent.kind)
@@ -760,12 +777,14 @@ class AppContainer(
                     agentLabel = agent?.view?.kindLabel.orEmpty(),
                 )
                 if (!uiForeground) {
-                    notificationManager.notifyPlain(
-                        macId = event.macId,
-                        plain = plain,
-                        agentKey = event.event.agentKey,
-                        inboxBadgeCount = engine.inbox.count { it.unread },
-                    )
+                    withShortNotificationWakeLock {
+                        notificationManager.notifyPlain(
+                            macId = event.macId,
+                            plain = plain,
+                            agentKey = event.event.agentKey,
+                            inboxBadgeCount = engine.inbox.count { it.unread },
+                        )
+                    }
                 } else {
                     if (!isViewing(NotificationHint(event.macId, kind = plain.k, agentKey = event.event.agentKey))) {
                         val bannerKind = when (event.event.kind) {
@@ -801,6 +820,23 @@ class AppContainer(
         _preferences.value = updated
     }
 
+    private inline fun withShortNotificationWakeLock(block: () -> Unit) {
+        val pm = appContext.getSystemService(PowerManager::class.java)
+        val lock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AskHuman:NotificationPost")?.apply {
+                setReferenceCounted(false)
+                acquire(NOTIFICATION_WAKELOCK_MS)
+            }
+        }.getOrNull()
+        try {
+            block()
+        } finally {
+            runCatching {
+                if (lock != null && lock.isHeld) lock.release()
+            }
+        }
+    }
+
     fun setLastTaskWorkspace(macId: String, workspaceId: String) {
         if (_activeSession.value.mode.isDemo) return
         if (_preferences.value.lastTaskWorkspaces[macId] == workspaceId) return
@@ -833,6 +869,7 @@ class AppContainer(
     }
 
     companion object {
+        private const val NOTIFICATION_WAKELOCK_MS = 3_000L
         private const val KEY_NOTIFICATIONS_REQUESTED = "notifications_requested"
         const val UI_PREFS_NAME = "askhuman_ui_prefs"
         const val KEY_LANGUAGE = "language"

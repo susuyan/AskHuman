@@ -98,6 +98,11 @@ class MainActivity : FragmentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        container.onActivityStarted()
+    }
+
     override fun onResume() {
         super.onResume()
         container.onAppResumed(

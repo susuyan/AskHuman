@@ -240,6 +240,7 @@ class PhoneEngine(
     internal var started = false
     internal var uiForeground = false
     internal var serviceActive = false
+    internal var backgroundedAtMonoMs: Long? = null
     internal var activeExports = 0
     internal var troubleNotice = false
     internal var phase: ConnectionPhase = ConnectionPhase.Idle
@@ -476,6 +477,8 @@ class PhoneEngine(
             val pendingActions = mutableListOf<suspend () -> Unit>()
 
             if (foreground) {
+                val awayMs = backgroundedAtMonoMs?.let { (clock.monoMs() - it).coerceAtLeast(0L) }
+                backgroundedAtMonoMs = null
                 if (!wasWanting && nowWants) {
                     connectLocked()
                 } else if (nowWants && phase is ConnectionPhase.Backoff && lastNetworkPath?.first != false) {
@@ -491,8 +494,12 @@ class PhoneEngine(
                         }
                     }
                     pendingActions += { ensureForegroundPresence() }
+                    if (awayMs != null && awayMs >= FOREGROUND_PROBE_THRESHOLD_MS && lastNetworkPath?.first != false) {
+                        pendingActions += { connection.probeLink(reconnectOnFailure = true) }
+                    }
                 }
             } else {
+                backgroundedAtMonoMs = clock.monoMs()
                 // UI left foreground: ALWAYS close live watch streams & todo watches to save bandwidth!
                 if (subscribed) {
                     for (watchId in wantedWatches.toList()) {
@@ -627,6 +634,30 @@ class PhoneEngine(
         action?.invoke()
     }
 
+    override suspend fun keepaliveTick() {
+        val actions: List<suspend () -> Unit> = mutex.withLock {
+            if (!started || !wantsConnectionLocked() || lastNetworkPath?.first == false) return
+            val out = mutableListOf<suspend () -> Unit>()
+            when (phase) {
+                is ConnectionPhase.Backoff -> out += { connection.wakeBackoff() }
+                ConnectionPhase.Idle -> out += { connection.reconnectNow() }
+                is ConnectionPhase.Connected -> {
+                    if (subscribed) {
+                        out += { connection.probeLink(reconnectOnFailure = true) }
+                        for ((macId, rt) in macs) {
+                            if (rt.online && rt.sync == SyncPhase.NONE) {
+                                out += { evaluateHello(macId) }
+                            }
+                        }
+                    }
+                }
+                is ConnectionPhase.Connecting, is ConnectionPhase.Refused -> Unit
+            }
+            out
+        }
+        for (action in actions) action()
+    }
+
     override suspend fun setDeviceName(name: String) {
         val cleaned = name.trim().take(60)
         if (cleaned.isEmpty()) return
@@ -697,6 +728,7 @@ class PhoneEngine(
         val brokerCfg = brokerSettings.toBrokerConfig(
             allowPlainLoopback = config.allowPlainLoopback,
             fastFallbackTimeoutMs = config.fastFallbackTimeoutMs,
+            keepAliveSecs = config.keepAliveSecs,
         )
         // Register the connection before a later background transition can stop it.
         connection.start(brokerConfig = brokerCfg, phoneId = phoneId, subscriptions = subs)
@@ -1917,5 +1949,6 @@ class PhoneEngine(
     companion object {
         internal const val HELLO_NONCES_KEPT = 8
         internal const val PRESENCE_CACHE_MAX = 512
+        internal const val FOREGROUND_PROBE_THRESHOLD_MS = 10_000L
     }
 }

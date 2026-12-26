@@ -69,6 +69,7 @@ data class StoredBrokerSettings(
     fun toBrokerConfig(
         allowPlainLoopback: Boolean = false,
         fastFallbackTimeoutMs: Long = BrokerConfig.DEFAULT_FAST_FALLBACK_TIMEOUT_MS,
+        keepAliveSecs: Int = BrokerConfig.DEFAULT_KEEP_ALIVE_SECS,
     ): BrokerConfig = BrokerConfig(
         host = host,
         port = port,
@@ -77,6 +78,7 @@ data class StoredBrokerSettings(
         password = password,
         lastTransport = lastTransport,
         allowPlainLoopback = allowPlainLoopback,
+        keepAliveSecs = keepAliveSecs,
         fastFallbackTimeoutMs = fastFallbackTimeoutMs,
     )
 }
