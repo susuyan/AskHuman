@@ -6,9 +6,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.naituw.humaninloop.android.AndroidConnectivityMonitor
 import com.naituw.humaninloop.android.AndroidKeystoreSecretStore
+import com.naituw.humaninloop.android.update.AppUpdateManager
+import com.naituw.humaninloop.android.update.AppUpdateState
 import com.naituw.humaninloop.store.DraftStore
 import com.naituw.humaninloop.app.locale.AppLocaleController
 import com.naituw.humaninloop.app.locale.AppLocaleOption
@@ -101,6 +104,7 @@ data class BannerEvent(
     val targetRequestCompositeId: String? = null,
     val targetAgentMacId: String? = null,
     val targetAgentKey: String? = null,
+    val targetTab: AppTab? = null,
 )
 
 /**
@@ -127,6 +131,42 @@ class AppContainer(
         val pkg = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
         pkg.versionName ?: "0.1.0"
     }.getOrDefault("0.1.0")
+
+    val appVersionCode: Long = runCatching {
+        val pkg = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+        PackageInfoCompat.getLongVersionCode(pkg)
+    }.getOrDefault(1L)
+
+    @Volatile
+    private var announcedUpdateVersionCode: Long? = null
+
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(
+        appContext = appContext,
+        scope = appScope,
+        currentVersionCode = appVersionCode,
+        currentVersionName = appVersion,
+        onCheckCompleted = { checkedAtMs ->
+            updateLocalPreferences { it.copy(lastUpdateCheckMs = checkedAtMs) }
+        },
+        onUpdateDiscovered = { manifest, manual ->
+            if (!manual && uiForeground && announcedUpdateVersionCode != manifest.versionCode) {
+                announcedUpdateVersionCode = manifest.versionCode
+                _bannerEvents.tryEmit(
+                    BannerEvent(
+                        data = InAppBannerData(
+                            id = "app-update-${manifest.versionCode}",
+                            kind = InAppBannerKind.Info,
+                            title = appContext.getString(R.string.update_banner_title, manifest.versionName),
+                            subtitle = appContext.getString(R.string.update_banner_subtitle),
+                        ),
+                        targetTab = AppTab.MACS,
+                    ),
+                )
+            }
+        },
+    )
+
+    val appUpdateState: StateFlow<AppUpdateState> = appUpdateManager.state
 
     val detectedDeviceIcon: DeviceIcon =
         if (appContext.resources.configuration.smallestScreenWidthDp >= 600) {
@@ -241,6 +281,7 @@ class AppContainer(
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(connection)
         if (_reinstallLeftoverCount.value == 0) attachAndStartSession(_activeSession.value)
+        maybeAutoCheckForUpdates()
     }
 
     fun updateForegroundNavigationContext(
@@ -260,6 +301,53 @@ class AppContainer(
         _alertImportance.value = readAlertImportance()
         _requestsEnabled.value = notificationManager.isRequestChannelEnabled()
         _notificationPermission.value = readNotificationPermissionState(canRetry)
+    }
+
+    /** Called when [MainActivity] resumes to refresh permissions, resume installs, and run quiet update checks. */
+    fun onAppResumed(canRetryNotificationPermission: Boolean) {
+        refreshNotificationPermission(canRetryNotificationPermission)
+        appUpdateManager.retryInstallIfPermitted()
+        maybeAutoCheckForUpdates()
+    }
+
+    fun checkForUpdates() {
+        appUpdateManager.checkForUpdates(manual = true)
+    }
+
+    fun downloadUpdate() {
+        appUpdateManager.downloadAndInstall()
+    }
+
+    fun cancelUpdateDownload() {
+        appUpdateManager.cancelDownload()
+    }
+
+    fun installReadyUpdate() {
+        appUpdateManager.installReadyApk()
+    }
+
+    fun openUnknownSourcesSettings() {
+        appUpdateManager.openUnknownSourcesSettings()
+    }
+
+    fun skipUpdateVersion(versionCode: Long) {
+        updateLocalPreferences { it.copy(skippedUpdateVersionCode = versionCode) }
+        appUpdateManager.dismissCurrentUpdate()
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        updateLocalPreferences { it.copy(autoCheckUpdates = enabled) }
+    }
+
+    private fun maybeAutoCheckForUpdates() {
+        val prefs = _preferences.value
+        appUpdateManager.maybeAutoCheck(
+            autoCheckEnabled = prefs.autoCheckUpdates,
+            isDemoMode = _activeSession.value.mode.isDemo,
+            isOnline = connectivityMonitor.availability.value.isConnected,
+            lastCheckMs = prefs.lastUpdateCheckMs,
+            skippedVersionCode = prefs.skippedUpdateVersionCode,
+        )
     }
 
     fun recordPermissionResult(canRetry: Boolean) {
@@ -395,6 +483,7 @@ class AppContainer(
         deviceIconValue: DeviceIcon?,
         quickRepliesValue: List<String>,
         notifPerm: NotificationPermissionState,
+        appUpdateStateValue: AppUpdateState = appUpdateState.value,
         themeOverride: ThemeMode? = null,
         devOverlayOverride: Boolean? = null,
     ): MacsSettingsState {
@@ -430,6 +519,8 @@ class AppContainer(
             demoModeEnabled = session.mode.isDemo,
             developerModeEnabled = devOverlayOverride ?: prefs.developerMode,
             appVersion = appVersion,
+            appUpdateState = appUpdateStateValue,
+            autoCheckUpdates = prefs.autoCheckUpdates,
             protocolDetailsByMacId = protocolDetails,
         )
     }

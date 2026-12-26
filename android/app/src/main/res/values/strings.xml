@@ -23,4 +23,6 @@
     <string name="diagnostics_label">AskHuman diagnostics</string>
     <string name="diagnostics_copy_failed">Could not copy diagnostics.</string>
     <string name="remove_restored_failed">Could not remove all pairings. Try again.</string>
+    <string name="update_banner_title">AskHuman v%1$s available</string>
+    <string name="update_banner_subtitle">Tap to download and install in Settings</string>
 </resources>

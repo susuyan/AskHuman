@@ -151,4 +151,33 @@
     <string name="ms_dev_backoff">等待重新连接</string>
     <string name="ms_dev_online">%1$d / %2$d 台在线</string>
     <string name="ms_dev_service_state">前台 %1$s · 服务 %2$s · 设置 %3$s</string>
+
+    <!-- In-App APK Updates -->
+    <string name="ms_app_updates">应用更新</string>
+    <string name="ms_check_for_updates">检查更新</string>
+    <string name="ms_checking_for_updates">正在检查更新…</string>
+    <string name="ms_up_to_date">当前已是最新版本</string>
+    <string name="ms_check_again">重新检查</string>
+    <string name="ms_update_available_title">发现新版本：v%1$s</string>
+    <string name="ms_update_download_install">下载并安装</string>
+    <string name="ms_update_skip">跳过此版本</string>
+    <string name="ms_update_downloading">正在下载更新…</string>
+    <string name="ms_update_downloading_progress">正在下载 %1$s / %2$s（%3$d%%）</string>
+    <string name="ms_update_verifying">正在校验 SHA-256 与应用签名…</string>
+    <string name="ms_update_ready_install">已通过校验，可安装 v%1$s</string>
+    <string name="ms_update_install_now">立即安装 v%1$s</string>
+    <string name="ms_update_permission_needed">请在系统设置中允许 AskHuman 安装应用更新，返回后将自动继续。</string>
+    <string name="ms_update_open_settings">前往开启权限</string>
+    <string name="ms_update_auto_check">自动检查更新</string>
+    <string name="ms_update_auto_check_desc">定期检查 GitHub Releases 上的已签名 APK 更新。</string>
+    <string name="ms_update_view_release">打开 Releases 页面</string>
+    <string name="ms_update_retry">重试</string>
+    <string name="ms_update_error_network">无法连接到 GitHub Releases，请检查网络后重试。</string>
+    <string name="ms_update_error_manifest">当前版本的更新清单不可用或格式无效。</string>
+    <string name="ms_update_error_sdk">此更新需要 Android API %1$d 或更高系统版本。</string>
+    <string name="ms_update_error_download">APK 下载未完成，请重试。</string>
+    <string name="ms_update_error_checksum">下载的 APK 未通过 SHA-256 校验，已自动删除。</string>
+    <string name="ms_update_error_signature">APK 签名证书与当前已安装版本不一致（例如 Debug 包与 Release 包签名不同）。</string>
+    <string name="ms_update_error_package">下载的 APK 包名或版本号不符合覆盖升级要求。</string>
+    <string name="ms_update_error_install">无法拉起系统应用安装器。</string>
 </resources>

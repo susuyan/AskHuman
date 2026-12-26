@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
@@ -45,14 +46,17 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Quickreply
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -80,6 +84,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.naituw.humaninloop.android.update.AppUpdateErrorKind
+import com.naituw.humaninloop.android.update.AppUpdatePolicy
+import com.naituw.humaninloop.android.update.AppUpdateState
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
 import com.naituw.humaninloop.design.AHInsetDivider
@@ -763,6 +770,14 @@ internal fun AboutSettingsSection(
                 )
             }
 
+            // In-app APK updates
+            AHInsetDivider(startIndent = 0.dp)
+            AppUpdateAboutBlock(
+                state = settings.appUpdateState,
+                autoCheckUpdates = settings.autoCheckUpdates,
+                callbacks = callbacks,
+            )
+
             // Broker host
             engine.brokerHost?.let { host ->
                 AHInsetDivider(startIndent = 0.dp)
@@ -870,6 +885,363 @@ internal fun AboutSettingsSection(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateAboutBlock(
+    state: AppUpdateState,
+    autoCheckUpdates: Boolean,
+    callbacks: MacsSettingsCallbacks,
+) {
+    val colors = AskHumanTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .semantics { testTag = "app-update-block" },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when (state) {
+            AppUpdateState.Idle -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.ms_app_updates),
+                        color = colors.foreground,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = callbacks.onCheckForUpdates,
+                        modifier = Modifier.semantics { testTag = "check-for-updates" },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ms_check_for_updates),
+                            color = colors.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            is AppUpdateState.Checking -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accent,
+                    )
+                    Text(
+                        text = stringResource(R.string.ms_checking_for_updates),
+                        color = colors.secondaryForeground,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
+            is AppUpdateState.UpToDate -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.ms_up_to_date),
+                        color = colors.secondaryForeground,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = callbacks.onCheckForUpdates,
+                        modifier = Modifier.semantics { testTag = "check-for-updates" },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ms_check_again),
+                            color = colors.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            is AppUpdateState.Available -> {
+                val manifest = state.manifest
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.ms_update_available_title, manifest.versionName),
+                        color = colors.heading,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.weight(1f),
+                    )
+                    manifest.sizeBytes?.takeIf { it > 0L }?.let { bytes ->
+                        Text(
+                            text = TrafficByteFormatter.format(bytes),
+                            color = colors.secondaryForeground,
+                            style = AskHumanTextStyles.caption2,
+                        )
+                    }
+                }
+                if (manifest.notes.isNotBlank()) {
+                    Text(
+                        text = manifest.notes,
+                        color = colors.secondaryForeground,
+                        style = AskHumanTextStyles.footnote,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = callbacks.onDownloadUpdate,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { testTag = "download-update" },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(text = stringResource(R.string.ms_update_download_install))
+                    }
+                    TextButton(
+                        onClick = { callbacks.onSkipUpdateVersion(manifest.versionCode) },
+                        modifier = Modifier.semantics { testTag = "skip-update" },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ms_update_skip),
+                            color = colors.secondaryForeground,
+                        )
+                    }
+                }
+            }
+
+            is AppUpdateState.Downloading -> {
+                val fraction = state.progressFraction
+                val totalBytes = state.totalBytes
+                val label = if (totalBytes != null && totalBytes > 0L && fraction != null) {
+                    stringResource(
+                        R.string.ms_update_downloading_progress,
+                        TrafficByteFormatter.format(state.downloadedBytes),
+                        TrafficByteFormatter.format(totalBytes),
+                        (fraction * 100f).toInt().coerceIn(0, 100),
+                    )
+                } else {
+                    stringResource(R.string.ms_update_downloading)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = colors.foreground,
+                        style = AskHumanTextStyles.footnote,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = callbacks.onCancelUpdateDownload,
+                        modifier = Modifier.semantics { testTag = "cancel-update-download" },
+                    ) {
+                        Text(
+                            text = stringResource(DesignR.string.cancel),
+                            color = colors.secondaryForeground,
+                        )
+                    }
+                }
+                if (fraction != null) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colors.accent,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colors.accent,
+                    )
+                }
+            }
+
+            is AppUpdateState.Verifying -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accent,
+                    )
+                    Text(
+                        text = stringResource(R.string.ms_update_verifying),
+                        color = colors.secondaryForeground,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
+            is AppUpdateState.ReadyToInstall -> {
+                Text(
+                    text = stringResource(R.string.ms_update_ready_install, state.manifest.versionName),
+                    color = colors.heading,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                )
+                Button(
+                    onClick = callbacks.onInstallUpdate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { testTag = "install-update" },
+                ) {
+                    Text(text = stringResource(R.string.ms_update_install_now, state.manifest.versionName))
+                }
+            }
+
+            is AppUpdateState.PermissionRequired -> {
+                Text(
+                    text = stringResource(R.string.ms_update_permission_needed),
+                    color = colors.foreground,
+                    style = AskHumanTextStyles.footnote,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = callbacks.onOpenUnknownSourcesSettings,
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { testTag = "open-unknown-sources" },
+                    ) {
+                        Text(text = stringResource(R.string.ms_update_open_settings))
+                    }
+                    OutlinedButton(
+                        onClick = callbacks.onInstallUpdate,
+                        modifier = Modifier.semantics { testTag = "retry-install-update" },
+                    ) {
+                        Text(text = stringResource(R.string.ms_update_retry))
+                    }
+                }
+            }
+
+            is AppUpdateState.Failed -> {
+                val errorText = when (state.kind) {
+                    AppUpdateErrorKind.NETWORK -> stringResource(R.string.ms_update_error_network)
+                    AppUpdateErrorKind.INVALID_MANIFEST -> stringResource(R.string.ms_update_error_manifest)
+                    AppUpdateErrorKind.INCOMPATIBLE_SDK -> stringResource(
+                        R.string.ms_update_error_sdk,
+                        state.requiredMinSdk ?: 26,
+                    )
+                    AppUpdateErrorKind.DOWNLOAD_FAILED -> stringResource(R.string.ms_update_error_download)
+                    AppUpdateErrorKind.CHECKSUM_MISMATCH -> stringResource(R.string.ms_update_error_checksum)
+                    AppUpdateErrorKind.SIGNATURE_MISMATCH -> stringResource(R.string.ms_update_error_signature)
+                    AppUpdateErrorKind.PACKAGE_MISMATCH -> stringResource(R.string.ms_update_error_package)
+                    AppUpdateErrorKind.INSTALL_LAUNCH_FAILED -> stringResource(R.string.ms_update_error_install)
+                }
+                Text(
+                    text = errorText,
+                    color = colors.danger,
+                    style = AskHumanTextStyles.footnote,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (state.manifest != null &&
+                                (state.kind == AppUpdateErrorKind.DOWNLOAD_FAILED ||
+                                    state.kind == AppUpdateErrorKind.INSTALL_LAUNCH_FAILED)
+                            ) {
+                                callbacks.onDownloadUpdate()
+                            } else {
+                                callbacks.onCheckForUpdates()
+                            }
+                        },
+                        modifier = Modifier.semantics { testTag = "retry-update" },
+                    ) {
+                        Text(text = stringResource(R.string.ms_update_retry))
+                    }
+                    TextButton(
+                        onClick = { callbacks.onOpenLink(AppUpdatePolicy.DEFAULT_RELEASES_PAGE_URL) },
+                        modifier = Modifier.semantics { testTag = "open-releases-page" },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ms_update_view_release),
+                            color = colors.accent,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Auto-check preference toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = autoCheckUpdates,
+                    role = Role.Switch,
+                    onValueChange = callbacks.onAutoCheckUpdatesChanged,
+                )
+                .padding(top = 4.dp)
+                .semantics { testTag = "auto-check-updates-toggle" },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.ms_update_auto_check),
+                    color = colors.foreground,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = stringResource(R.string.ms_update_auto_check_desc),
+                    color = colors.secondaryForeground,
+                    style = AskHumanTextStyles.footnote,
+                )
+            }
+            Switch(
+                checked = autoCheckUpdates,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = colors.accent,
+                    checkedThumbColor = Color.White,
+                ),
+            )
         }
     }
 }

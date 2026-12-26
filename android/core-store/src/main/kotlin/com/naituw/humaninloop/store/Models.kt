@@ -366,6 +366,9 @@ data class AppPreferences(
     val lastSelectedMacId: String? = null,
     val lastSelectedTab: String? = null,
     val lastTaskWorkspaces: Map<String, String> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val autoCheckUpdates: Boolean = true,
+    val lastUpdateCheckMs: Long = 0L,
+    val skippedUpdateVersionCode: Long? = null,
     val hasLaunched: Boolean = false,
 )
 

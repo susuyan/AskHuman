@@ -23,4 +23,6 @@
     <string name="diagnostics_label">AskHuman 诊断信息</string>
     <string name="diagnostics_copy_failed">无法复制诊断信息。</string>
     <string name="remove_restored_failed">未能移除所有配对，请重试。</string>
+    <string name="update_banner_title">发现新版本 AskHuman v%1$s</string>
+    <string name="update_banner_subtitle">轻点前往设置下载并安装</string>
 </resources>

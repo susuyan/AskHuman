@@ -100,7 +100,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        container.refreshNotificationPermission(
+        container.onAppResumed(
             Build.VERSION.SDK_INT >= 33 && shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS),
         )
     }

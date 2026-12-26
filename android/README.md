@@ -192,7 +192,14 @@ node scripts/build-android-release.mjs --help
 - **PR & Push CI (`.github/workflows/build.yml`, `android` job)**:
   Runs on `ubuntu-24.04` with JDK 21 (Temurin), Node 24, and Gradle caching. Verifies all three Android SSOT generators (`--check`), executes `./gradlew test testDebugUnitTest assembleDebug assembleRelease --max-workers=4` (catching unit test, serialization, and R8 regressions on every PR), and uploads `app-debug.apk` as the `android-debug-apk` workflow artifact.
 - **Tag Release (`.github/workflows/release.yml`, `android-release` job)**:
-  When the repository secrets below are configured, decodes the keystore to a temporary file, runs `node scripts/build-android-release.mjs`, verifies the signature with `apksigner`, and attaches `AskHuman-<version>-android.apk` and `AskHuman-<version>-android.apk.sha256` (plus an entry in `SHA256SUMS`) to the GitHub Release. If `ANDROID_KEYSTORE_BASE64` is not configured yet, the job skips cleanly with a notice so desktop and npm releases continue uninterrupted.
+  When the repository secrets below are configured, decodes the keystore to a temporary file, runs `node scripts/build-android-release.mjs`, verifies the signature with `apksigner`, and attaches `AskHuman-<version>-android.apk`, `AskHuman-<version>-android.apk.sha256` (plus an entry in `SHA256SUMS`), and `android-latest.json` (in-app update manifest containing version metadata, release notes, and SHA-256) to the GitHub Release. If `ANDROID_KEYSTORE_BASE64` is not configured yet, the job skips cleanly with a notice so desktop and npm releases continue uninterrupted.
+
+### In-App APK Auto-Update
+
+Direct-install APK builds check `https://github.com/Naituw/AskHuman/releases/latest/download/android-latest.json` (GitHub Releases CDN, avoiding unauthenticated REST API rate limits) quietly every 12 hours when online and on demand under **Macs -> About -> App updates**. Before handing a downloaded APK to Android's package installer via `FileProvider` (`REQUEST_INSTALL_PACKAGES`), `ApkSignatureVerifier` enforces three offline checks:
+1. Streaming SHA-256 equals the manifest digest (mismatches are deleted immediately).
+2. `packageName` matches the installed app and `longVersionCode` is strictly newer.
+3. Archive signing certificate SHA-256 fingerprints match the currently installed app's signing certificates (preventing tampered downloads and debug/release key mismatches).
 
 | GitHub Actions Secret | Description |
 |---|---|

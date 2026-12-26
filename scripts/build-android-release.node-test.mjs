@@ -1,14 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  buildAndroidUpdateManifest,
   compareBuildToolsVersions,
+  DEFAULT_RELEASE_REPO,
+  deriveVersionCode,
   formatSha256Line,
   parseArgs,
+  readVersionCode,
   readVersionName,
   resolveSigningState,
+  writeAndroidUpdateManifest,
 } from "./build-android-release.mjs";
 
 test("parseArgs parses all supported flags and rejects unknown options", () => {
@@ -18,6 +23,10 @@ test("parseArgs parses all supported flags and rejects unknown options", () => {
     unsigned: false,
     aab: false,
     install: false,
+    manifestOnly: false,
+    apkPath: null,
+    notesFile: null,
+    repoSlug: DEFAULT_RELEASE_REPO,
     outDir: null,
   });
 
@@ -27,19 +36,43 @@ test("parseArgs parses all supported flags and rejects unknown options", () => {
     unsigned: true,
     aab: true,
     install: false,
+    manifestOnly: false,
+    apkPath: null,
+    notesFile: null,
+    repoSlug: DEFAULT_RELEASE_REPO,
     outDir: "dist/out",
   });
 
-  assert.deepEqual(parseArgs(["--install", "--out=custom/dir", "-h"]), {
-    help: true,
-    skipTests: false,
-    unsigned: false,
-    aab: false,
-    install: true,
-    outDir: "custom/dir",
-  });
+  assert.deepEqual(
+    parseArgs([
+      "--install",
+      "--manifest-only",
+      "--apk",
+      "release-assets/AskHuman.apk",
+      "--notes-file=changelog.md",
+      "--repo",
+      "ExampleOrg/SampleApp",
+      "--out=custom/dir",
+      "-h",
+    ]),
+    {
+      help: true,
+      skipTests: false,
+      unsigned: false,
+      aab: false,
+      install: true,
+      manifestOnly: true,
+      apkPath: "release-assets/AskHuman.apk",
+      notesFile: "changelog.md",
+      repoSlug: "ExampleOrg/SampleApp",
+      outDir: "custom/dir",
+    }
+  );
 
   assert.throws(() => parseArgs(["--out"]), /--out requires a directory path/);
+  assert.throws(() => parseArgs(["--apk"]), /--apk requires an APK file path/);
+  assert.throws(() => parseArgs(["--notes-file"]), /--notes-file requires a file path/);
+  assert.throws(() => parseArgs(["--repo"]), /--repo requires an owner\/repo slug/);
   assert.throws(() => parseArgs(["--bogus"]), /Unknown argument: --bogus/);
 });
 
@@ -102,4 +135,70 @@ test("formatSha256Line matches standard sha256sum two-space format", () => {
     formatSha256Line("0".repeat(64), "AskHuman-0.22.1-android.apk"),
     `${"0".repeat(64)}  AskHuman-0.22.1-android.apk\n`
   );
+});
+
+test("deriveVersionCode and readVersionCode match Gradle formula and validate overrides", () => {
+  assert.equal(deriveVersionCode("0.22.1"), 2201);
+  assert.equal(deriveVersionCode("1.4.2-rc.1"), 10402);
+  assert.equal(deriveVersionCode("0.0.0"), 1);
+  assert.equal(deriveVersionCode("invalid"), 1);
+
+  assert.equal(readVersionCode({}, "0.23.5"), 2305);
+  assert.equal(readVersionCode({ ASKHUMAN_ANDROID_VERSION_CODE: "99001" }, "0.23.5"), 99001);
+  assert.throws(
+    () => readVersionCode({ ASKHUMAN_ANDROID_VERSION_CODE: "0" }, "0.23.5"),
+    /positive integer/
+  );
+  assert.throws(
+    () => readVersionCode({ ASKHUMAN_ANDROID_VERSION_CODE: "abc" }, "0.23.5"),
+    /positive integer/
+  );
+});
+
+test("buildAndroidUpdateManifest and writeAndroidUpdateManifest emit valid schemaVersion 1 JSON", () => {
+  const manifest = buildAndroidUpdateManifest({
+    versionName: "0.23.0",
+    versionCode: 2300,
+    apkFileName: "AskHuman-0.23.0-android.apk",
+    sha256: "A".repeat(64),
+    sizeBytes: 12345678,
+    notes: "  - Added in-app updates\n",
+    publishedAt: "2026-12-26T12:00:00Z",
+  });
+  assert.deepEqual(manifest, {
+    schemaVersion: 1,
+    versionName: "0.23.0",
+    versionCode: 2300,
+    minSdk: 26,
+    apkFileName: "AskHuman-0.23.0-android.apk",
+    apkUrl: "https://github.com/Naituw/AskHuman/releases/download/v0.23.0/AskHuman-0.23.0-android.apk",
+    sha256: "a".repeat(64),
+    sizeBytes: 12345678,
+    notes: "- Added in-app updates",
+    publishedAt: "2026-12-26T12:00:00Z",
+  });
+
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ah-android-manifest-test-"));
+  try {
+    const apkPath = path.join(tmpDir, "AskHuman-0.23.0-android.apk");
+    const notesPath = path.join(tmpDir, "changelog.md");
+    const outPath = path.join(tmpDir, "android-latest.json");
+    writeFileSync(apkPath, "synthetic-apk-payload");
+    writeFileSync(notesPath, "## What's New\n- Auto update\n");
+
+    const written = writeAndroidUpdateManifest({
+      apkPath,
+      manifestOutPath: outPath,
+      versionName: "0.23.0",
+      versionCode: 2300,
+      notesFile: notesPath,
+      publishedAt: "2026-12-26T12:00:00Z",
+    });
+    const parsed = JSON.parse(readFileSync(outPath, "utf8"));
+    assert.deepEqual(parsed, written);
+    assert.match(parsed.sha256, /^[0-9a-f]{64}$/);
+    assert.equal(parsed.notes, "## What's New\n- Auto update");
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

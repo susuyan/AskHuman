@@ -416,6 +416,34 @@ jobs:
           cat changelog.md
           echo "-------------------------"
 
+      # Emit android-latest.json with the generated release notes and exact APK SHA-256 so
+      # installed Android APKs can check GitHub Releases CDN directly without hitting REST API limits.
+      - name: Build Android in-app update manifest
+        run: |
+          set -euo pipefail
+          APK="release-assets/AskHuman-$VERSION-android.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::notice::No Android release APK in release-assets; skipping android-latest.json."
+            exit 0
+          fi
+          ASKHUMAN_ANDROID_VERSION_NAME="$VERSION" node scripts/build-android-release.mjs \
+            --manifest-only \
+            --apk "$APK" \
+            --notes-file changelog.md \
+            --repo "${GITHUB_REPOSITORY:-Naituw/AskHuman}" \
+            --out release-assets/android-latest.json
+          node -e '
+            const fs = require("node:fs");
+            const m = JSON.parse(fs.readFileSync("release-assets/android-latest.json", "utf8"));
+            if (m.schemaVersion !== 1 || !m.versionName || !(m.versionCode > 0)) {
+              throw new Error("Invalid android-latest.json version metadata");
+            }
+            if (!/^[0-9a-f]{64}$/.test(m.sha256) || !String(m.apkUrl).startsWith("https://github.com/")) {
+              throw new Error("Invalid android-latest.json checksum or apkUrl");
+            }
+            console.log(`verified android-latest.json: v${m.versionName} (${m.versionCode})`);
+          '
+
       # Inspect actual npm pack outputs on every run (including verify_only branch dispatch).
       - name: Verify packed npm package contents
         run: |

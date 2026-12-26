@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.feature.macssettings
 
 import androidx.compose.runtime.Immutable
+import com.naituw.humaninloop.android.update.AppUpdateState
 import com.naituw.humaninloop.engine.ConnectionPhase
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
@@ -103,6 +104,8 @@ data class MacsSettingsState(
     val demoModeEnabled: Boolean = false,
     val developerModeEnabled: Boolean = false,
     val appVersion: String = "1.0.0",
+    val appUpdateState: AppUpdateState = AppUpdateState.Idle,
+    val autoCheckUpdates: Boolean = true,
     val protocolDetailsByMacId: Map<String, MacProtocolDetails> = emptyMap(),
 ) {
     companion object {
@@ -133,6 +136,13 @@ data class MacsSettingsCallbacks(
     val onCopyDiagnostics: (String) -> Unit = {},
     val onShareDiagnostics: (String) -> Unit = {},
     val onOpenLink: (String) -> Unit = {},
+    val onCheckForUpdates: () -> Unit = {},
+    val onDownloadUpdate: () -> Unit = {},
+    val onCancelUpdateDownload: () -> Unit = {},
+    val onInstallUpdate: () -> Unit = {},
+    val onOpenUnknownSourcesSettings: () -> Unit = {},
+    val onSkipUpdateVersion: (Long) -> Unit = {},
+    val onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
     val onForgotAll: () -> Unit = {},
 )
 

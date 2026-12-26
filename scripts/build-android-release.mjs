@@ -10,6 +10,10 @@
 //   --unsigned       Allow building an unsigned release APK when signing env vars are absent
 //   --aab            Also build and package the Android App Bundle (.aab)
 //   --out <dir>      Output directory (default: android/build/release)
+//   --notes-file <f> Optional Markdown/text release notes embedded into android-latest.json
+//   --repo <o/r>     GitHub repository slug for apkUrl (default: Naituw/AskHuman)
+//   --manifest-only  Emit android-latest.json for an existing APK without invoking Gradle
+//   --apk <path>     APK path used with --manifest-only
 //   --install        Install the signed release APK to a connected device via adb install -r
 
 import { execFileSync } from "node:child_process";
@@ -29,6 +33,10 @@ export const SIGNING_ENV_VARS = [
   "ASKHUMAN_ANDROID_KEY_PASSWORD",
 ];
 
+export const ANDROID_MIN_SDK = 26;
+export const DEFAULT_RELEASE_REPO = "Naituw/AskHuman";
+export const UPDATE_MANIFEST_FILENAME = "android-latest.json";
+
 const SSOT_CHECKS = [
   "scripts/gen-session-mark-vocab-kotlin.mjs",
   "android/tools/make-mark-icons.mjs",
@@ -45,6 +53,10 @@ Options:
   --unsigned       Explicitly allow an unsigned release build (ignores signing env vars)
   --aab            Also run bundleRelease and emit AskHuman-<version>-android[-unsigned].aab
   --out <dir>      Output directory (default: android/build/release)
+  --notes-file <f> Optional Markdown/text release notes embedded into android-latest.json
+  --repo <o/r>     GitHub repository slug for apkUrl (default: Naituw/AskHuman)
+  --manifest-only  Emit android-latest.json for an existing --apk without running Gradle
+  --apk <path>     APK file path (required with --manifest-only)
   --install        Install the signed release APK on a connected device via adb install -r
 
 Signing environment variables (all 4 required unless --unsigned is passed):
@@ -65,6 +77,10 @@ export function parseArgs(argv) {
     unsigned: false,
     aab: false,
     install: false,
+    manifestOnly: false,
+    apkPath: null,
+    notesFile: null,
+    repoSlug: DEFAULT_RELEASE_REPO,
     outDir: null,
   };
 
@@ -80,6 +96,47 @@ export function parseArgs(argv) {
       options.aab = true;
     } else if (arg === "--install") {
       options.install = true;
+    } else if (arg === "--manifest-only") {
+      options.manifestOnly = true;
+    } else if (arg === "--apk") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("--apk requires an APK file path");
+      }
+      options.apkPath = next;
+      i += 1;
+    } else if (arg.startsWith("--apk=")) {
+      const val = arg.slice("--apk=".length).trim();
+      if (!val) {
+        throw new Error("--apk requires a non-empty APK file path");
+      }
+      options.apkPath = val;
+    } else if (arg === "--notes-file") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("--notes-file requires a file path");
+      }
+      options.notesFile = next;
+      i += 1;
+    } else if (arg.startsWith("--notes-file=")) {
+      const val = arg.slice("--notes-file=".length).trim();
+      if (!val) {
+        throw new Error("--notes-file requires a non-empty file path");
+      }
+      options.notesFile = val;
+    } else if (arg === "--repo") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("--repo requires an owner/repo slug");
+      }
+      options.repoSlug = next;
+      i += 1;
+    } else if (arg.startsWith("--repo=")) {
+      const val = arg.slice("--repo=".length).trim();
+      if (!val) {
+        throw new Error("--repo requires a non-empty owner/repo slug");
+      }
+      options.repoSlug = val;
     } else if (arg === "--out") {
       const next = argv[i + 1];
       if (!next || next.startsWith("-")) {
@@ -99,6 +156,106 @@ export function parseArgs(argv) {
   }
 
   return options;
+}
+
+export function deriveVersionCode(versionName) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(versionName || "").trim());
+  if (!match) return 1;
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  const patch = Number.parseInt(match[3], 10);
+  if (!Number.isFinite(major) || !Number.isFinite(minor) || !Number.isFinite(patch)) return 1;
+  return Math.max(1, major * 10000 + minor * 100 + patch);
+}
+
+export function readVersionCode(env = process.env, versionName = readVersionName(env, REPO_ROOT)) {
+  const override = String(env.ASKHUMAN_ANDROID_VERSION_CODE || "").trim();
+  if (override) {
+    if (!/^\d+$/.test(override)) {
+      throw new Error(`ASKHUMAN_ANDROID_VERSION_CODE must be a positive integer, got '${override}'`);
+    }
+    const parsed = Number.parseInt(override, 10);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      throw new Error(`ASKHUMAN_ANDROID_VERSION_CODE must be a positive integer, got '${override}'`);
+    }
+    return parsed;
+  }
+  return deriveVersionCode(versionName);
+}
+
+export function buildAndroidUpdateManifest({
+  versionName,
+  versionCode,
+  apkFileName,
+  sha256,
+  sizeBytes,
+  minSdk = ANDROID_MIN_SDK,
+  repoSlug = DEFAULT_RELEASE_REPO,
+  notes = "",
+  publishedAt = new Date().toISOString(),
+}) {
+  const cleanVersion = String(versionName || "").trim();
+  if (!cleanVersion) throw new Error("versionName must be non-empty");
+  if (!Number.isSafeInteger(versionCode) || versionCode <= 0) {
+    throw new Error(`versionCode must be a positive integer, got ${versionCode}`);
+  }
+  const cleanFileName = String(apkFileName || "").trim();
+  if (!cleanFileName || cleanFileName.includes("/") || cleanFileName.includes("\\")) {
+    throw new Error(`apkFileName must be a plain filename, got '${apkFileName}'`);
+  }
+  const cleanSha = String(sha256 || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanSha)) {
+    throw new Error("sha256 must be a 64-character hex digest");
+  }
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
+    throw new Error(`sizeBytes must be a positive integer, got ${sizeBytes}`);
+  }
+  const cleanRepo = String(repoSlug || "").trim();
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo)) {
+    throw new Error(`repoSlug must be owner/repo, got '${repoSlug}'`);
+  }
+
+  const tag = cleanVersion.startsWith("v") ? cleanVersion : `v${cleanVersion}`;
+  return {
+    schemaVersion: 1,
+    versionName: cleanVersion,
+    versionCode,
+    minSdk,
+    apkFileName: cleanFileName,
+    apkUrl: `https://github.com/${cleanRepo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(cleanFileName)}`,
+    sha256: cleanSha,
+    sizeBytes,
+    notes: String(notes || "").trim(),
+    publishedAt: String(publishedAt || new Date().toISOString()),
+  };
+}
+
+export function writeAndroidUpdateManifest({
+  apkPath,
+  manifestOutPath,
+  versionName,
+  versionCode,
+  notesFile = null,
+  repoSlug = DEFAULT_RELEASE_REPO,
+  publishedAt = new Date().toISOString(),
+}) {
+  if (!existsSync(apkPath) || !statSync(apkPath).isFile()) {
+    throw new Error(`APK file not found: ${apkPath}`);
+  }
+  const notes = notesFile ? readFileSync(notesFile, "utf8") : "";
+  const manifest = buildAndroidUpdateManifest({
+    versionName,
+    versionCode,
+    apkFileName: path.basename(apkPath),
+    sha256: sha256File(apkPath),
+    sizeBytes: statSync(apkPath).size,
+    repoSlug,
+    notes,
+    publishedAt,
+  });
+  mkdirSync(path.dirname(manifestOutPath), { recursive: true });
+  writeFileSync(manifestOutPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  return manifest;
 }
 
 export function readVersionName(env = process.env, root = REPO_ROOT) {
@@ -338,6 +495,35 @@ function main() {
   }
 
   const version = readVersionName(process.env, REPO_ROOT);
+  const versionCode = readVersionCode(process.env, version);
+
+  if (options.manifestOnly) {
+    if (!options.apkPath) {
+      throw new Error("--manifest-only requires --apk <path>");
+    }
+    const resolvedApk = path.resolve(process.cwd(), options.apkPath);
+    const resolvedNotes = options.notesFile ? path.resolve(process.cwd(), options.notesFile) : null;
+    const targetOut = options.outDir
+      ? path.resolve(process.cwd(), options.outDir)
+      : path.join(path.dirname(resolvedApk), UPDATE_MANIFEST_FILENAME);
+    const manifestPath = targetOut.endsWith(".json")
+      ? targetOut
+      : path.join(targetOut, UPDATE_MANIFEST_FILENAME);
+    const manifest = writeAndroidUpdateManifest({
+      apkPath: resolvedApk,
+      manifestOutPath: manifestPath,
+      versionName: version,
+      versionCode,
+      notesFile: resolvedNotes,
+      repoSlug: options.repoSlug,
+    });
+    console.log(`Wrote Android update manifest: ${manifestPath}`);
+    console.log(`  version: ${manifest.versionName} (${manifest.versionCode})`);
+    console.log(`  apkUrl:  ${manifest.apkUrl}`);
+    console.log(`  sha256:  ${manifest.sha256}`);
+    return;
+  }
+
   let signing;
   try {
     signing = resolveSigningState(process.env, options);
@@ -426,6 +612,20 @@ function main() {
   const apkOutPath = path.join(outDir, `AskHuman-${version}-android${suffix}.apk`);
   outputs.push(packageArtifact(builtApkPath, apkOutPath));
 
+  let manifestPath = null;
+  if (signing.signed) {
+    const resolvedNotes = options.notesFile ? path.resolve(process.cwd(), options.notesFile) : null;
+    manifestPath = path.join(outDir, UPDATE_MANIFEST_FILENAME);
+    writeAndroidUpdateManifest({
+      apkPath: apkOutPath,
+      manifestOutPath: manifestPath,
+      versionName: version,
+      versionCode,
+      notesFile: resolvedNotes,
+      repoSlug: options.repoSlug,
+    });
+  }
+
   if (options.aab) {
     const builtAabPath = path.join(
       REPO_ROOT,
@@ -455,6 +655,9 @@ function main() {
     console.log(`  - ${item.path} (${formatSize(item.bytes)})`);
     console.log(`    sha256: ${item.digest}`);
     console.log(`    checksum file: ${item.shaPath}`);
+  }
+  if (manifestPath) {
+    console.log(`  - ${manifestPath} (in-app update manifest)`);
   }
 }
 

@@ -151,4 +151,33 @@
     <string name="ms_dev_backoff">Waiting to reconnect</string>
     <string name="ms_dev_online">%1$d / %2$d online</string>
     <string name="ms_dev_service_state">App %1$s · Service %2$s · Setting %3$s</string>
+
+    <!-- In-App APK Updates -->
+    <string name="ms_app_updates">App updates</string>
+    <string name="ms_check_for_updates">Check for updates</string>
+    <string name="ms_checking_for_updates">Checking for updates…</string>
+    <string name="ms_up_to_date">You\'re on the latest version</string>
+    <string name="ms_check_again">Check again</string>
+    <string name="ms_update_available_title">Update available: v%1$s</string>
+    <string name="ms_update_download_install">Download &amp; install</string>
+    <string name="ms_update_skip">Skip this version</string>
+    <string name="ms_update_downloading">Downloading update…</string>
+    <string name="ms_update_downloading_progress">Downloading %1$s / %2$s (%3$d%%)</string>
+    <string name="ms_update_verifying">Verifying SHA-256 and signature…</string>
+    <string name="ms_update_ready_install">Verified and ready to install v%1$s</string>
+    <string name="ms_update_install_now">Install v%1$s</string>
+    <string name="ms_update_permission_needed">Allow AskHuman to install updates in Android settings, then return here to continue.</string>
+    <string name="ms_update_open_settings">Open install settings</string>
+    <string name="ms_update_auto_check">Check for updates automatically</string>
+    <string name="ms_update_auto_check_desc">Periodically checks GitHub Releases for signed APK updates.</string>
+    <string name="ms_update_view_release">Open Releases page</string>
+    <string name="ms_update_retry">Try again</string>
+    <string name="ms_update_error_network">Could not reach GitHub Releases. Check your network and try again.</string>
+    <string name="ms_update_error_manifest">Update metadata was invalid or unavailable for this release.</string>
+    <string name="ms_update_error_sdk">This update requires Android API %1$d or newer.</string>
+    <string name="ms_update_error_download">APK download did not finish. Try again.</string>
+    <string name="ms_update_error_checksum">Downloaded APK failed SHA-256 verification and was deleted.</string>
+    <string name="ms_update_error_signature">APK signing key does not match this installed build (for example, debug vs. release).</string>
+    <string name="ms_update_error_package">Downloaded APK package ID or version did not match an upgrade for this app.</string>
+    <string name="ms_update_error_install">Could not open the Android package installer.</string>
 </resources>

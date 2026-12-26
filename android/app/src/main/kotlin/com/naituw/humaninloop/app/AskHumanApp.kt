@@ -196,6 +196,7 @@ fun AskHumanApp(
     val alertImportance by container.alertImportance.collectAsState()
     val notifPermission by container.notificationPermission.collectAsState()
     val connectionLifecycle by container.connectionLifecycle.collectAsState()
+    val appUpdateState by container.appUpdateState.collectAsState()
     val leftoverPairings by container.reinstallLeftoverCount.collectAsState()
     val arrivals by container.arrivals.collectAsState()
     val pendingDeepLink by pendingDeepLinkFlow.collectAsState()
@@ -452,6 +453,7 @@ fun AskHumanApp(
             overrides.theme,
             overrides.developerOverlay,
             connectionLifecycle.service,
+            appUpdateState,
             engine.macs,
         ) {
             container.buildMacsSettingsState(
@@ -462,6 +464,7 @@ fun AskHumanApp(
                 deviceIconValue = deviceIconOverride,
                 quickRepliesValue = quickReplies,
                 notifPerm = notifPermission,
+                appUpdateStateValue = appUpdateState,
                 themeOverride = overrides.theme,
                 devOverlayOverride = overrides.developerOverlay,
             )
@@ -521,6 +524,13 @@ fun AskHumanApp(
                     context.startActivity(Intent.createChooser(send, context.getString(R.string.diagnostics_label)))
                 },
                 onOpenLink = handleLink,
+                onCheckForUpdates = { container.checkForUpdates() },
+                onDownloadUpdate = { container.downloadUpdate() },
+                onCancelUpdateDownload = { container.cancelUpdateDownload() },
+                onInstallUpdate = { container.installReadyUpdate() },
+                onOpenUnknownSourcesSettings = { container.openUnknownSourcesSettings() },
+                onSkipUpdateVersion = { container.skipUpdateVersion(it) },
+                onAutoCheckUpdatesChanged = { container.setAutoCheckUpdates(it) },
                 onForgotAll = {
                     openRequest(null)
                     selectedAgent = null
@@ -919,6 +929,12 @@ fun AskHumanApp(
                                     navigateToRequest(tapped.targetRequestCompositeId)
                                 tapped.targetAgentMacId != null && tapped.targetAgentKey != null ->
                                     navigateToAgent(tapped.targetAgentMacId, tapped.targetAgentKey)
+                                tapped.targetTab != null -> {
+                                    currentTab = tapped.targetTab
+                                    if (tapped.targetTab == AppTab.MACS) {
+                                        macsDetailTarget = null
+                                    }
+                                }
                             }
                         }
                     },
