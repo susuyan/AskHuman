@@ -566,6 +566,7 @@
     <string name="restore">Restore</string>
     <string name="result_unknown">Result unknown</string>
     <string name="retry_cancellation">Retry cancellation</string>
+    <string name="retry_loading_draft">Retry loading draft</string>
     <string name="rocket">Rocket</string>
     <string name="rotate">Rotate</string>
     <string name="save">Save</string>
@@ -685,6 +686,7 @@
     <string name="the_agent_reached_its_run_limit">The Agent reached its run limit.</string>
     <string name="the_agent_read_your_message">The Agent read your message.</string>
     <string name="the_agent_reads_them_at_its_next_step_until_then_25b024">The Agent reads them at its next step. Until then you can edit or withdraw them.</string>
+    <string name="the_agent_reads_them_at_its_next_step_until_then_826457">The Agent reads them at its next step. Until then you can withdraw them.</string>
     <string name="the_agent_receives_reading_instructions_for_the_08d008">The Agent receives reading instructions for the selected skills.</string>
     <string name="the_agent_receives_the_default_response_usually_a_b45c0c">The Agent receives the default response, usually a refusal.</string>
     <string name="the_agent_runs_commands_and_changes_files_without_a9842e">The Agent runs commands and changes files without asking. Use it only for tasks you trust.</string>
@@ -693,6 +695,7 @@
     <string name="the_agent_shows_it_later">The Agent shows it later</string>
     <string name="the_agent_starts_on_your_mac">The Agent starts on your Mac.</string>
     <string name="the_agent_stopped_because_it_was_not_making_progress">The Agent stopped because it was not making progress.</string>
+    <string name="the_agents_terminal_input_box_is_not_ready_right_8e54b5">The Agent’s terminal input box is not ready right now, so nothing was sent.</string>
     <string name="the_inbox_says_so_when_this_months_use_gets_close_b80f4f">The Inbox says so when this month\'s use gets close to each step. Close a reminder and the next one comes at the next step.</string>
     <string name="the_mac">The Mac</string>
     <string name="the_mac_asked_to_wake_the_agent">The Mac asked to wake the agent.</string>
@@ -730,6 +733,7 @@
     <string name="the_mark_could_not_be_cleared">The mark could not be cleared</string>
     <string name="the_message_may_have_been_sent_check_the_original_e2d284">The message may have been sent. Check the original chat before sending another message.</string>
     <string name="the_message_was_not_sent">The message was not sent.</string>
+    <string name="the_message_was_typed_into_the_terminals_input_box_c2ded9">The message was typed into the terminal’s input box, but it could not be sent or cleared. Check the terminal before sending another message.</string>
     <string name="the_model_list_could_not_be_read_the_agents_default_627638">The model list could not be read. The Agent\'s default model will be used.</string>
     <string name="the_name_and_icon_are_only_changed_on_this_phone">The name and icon are only changed on this phone.</string>
     <string name="the_name_your_macs_show_for_this_phone_it_applies_1f9581">The name your Macs show for this phone. It applies to pairings you make from now on.</string>
@@ -738,12 +742,15 @@
     <string name="the_pairing_was_cancelled_on_the_mac">The pairing was cancelled on the Mac.</string>
     <string name="the_permission_request_was_declined_or_cancelled">The permission request was declined or cancelled.</string>
     <string name="the_permission_setting_on_the_mac_changed_open_the_538260">The permission setting on the Mac changed. Open the form again.</string>
+    <string name="the_queued_message_changed_or_was_already_read_by_e59be0">The queued message changed or was already read by the Agent while you were editing, so nothing was sent.</string>
     <string name="the_request_shows_up_here_when_it_is_back_if_it_is_49b503">The request shows up here when it is back, if it is still waiting.</string>
     <string name="the_session_has_changed_refresh_its_state_before_d6da5d">The session has changed. Refresh its state before continuing.</string>
     <string name="the_session_has_ended">The session has ended.</string>
     <string name="the_symbol_must_be_one_letter_digit_character_or_f96633">The symbol must be one letter, digit, character or text symbol. Colour emoji are not supported; pick a built-in icon below instead.</string>
     <string name="the_task_attachments_are_not_available_your_task_638070">The task attachments are not available. Your task was not started. Please try again.</string>
     <string name="the_task_was_not_started">The task was not started</string>
+    <string name="the_terminal_of_this_session_could_not_be_used_so_02d3f4">The terminal of this session could not be used, so nothing was sent.</string>
+    <string name="the_terminals_input_box_has_an_unsent_draft_so_36bd20">The terminal’s input box has an unsent draft, so nothing was sent to avoid overwriting it.</string>
     <string name="the_todo_goes_back_to_the_queue_for_any_agent_to_b56830">The todo goes back to the queue for any Agent to take.</string>
     <string name="the_video_could_not_be_compressed_try_a_shorter_386a77">The video could not be compressed. Try a shorter video.</string>
     <string name="the_workspace_folder_no_longer_exists_on_the_mac">The workspace folder no longer exists on the Mac.</string>
@@ -762,6 +769,7 @@
     <string name="this_cannot_be_undone_nothing_is_removed_from_your_e494d5">This cannot be undone. Nothing is removed from your Macs.</string>
     <string name="this_code_belongs_to_a_different_broker_account_f05aee">This code belongs to a different broker account than the Macs you already paired. Forget all pairings in the Macs tab first.</string>
     <string name="this_devices_icon">This device\'s icon</string>
+    <string name="this_message_cannot_be_typed_into_the_terminal_as_08403e">This message cannot be typed into the terminal as it is, so nothing was sent.</string>
     <string name="this_month">This month</string>
     <string name="this_months_data_use_is_close_to_arg_gb">This month\'s data use is close to %d GB.</string>
     <string name="this_months_data_use_is_over_arg_gb">This month\'s data use is over %d GB.</string>
@@ -778,6 +786,7 @@
     <string name="this_request_is_no_longer_available">This request is no longer available.</string>
     <string name="this_session_cannot_receive_messages_while_idle_a18e46">This session cannot receive messages while idle. Continue it in the original Agent.</string>
     <string name="this_session_has_ended">This session has ended.</string>
+    <string name="this_session_is_silent_and_cannot_receive_queued_9d9a6e">This session is silent and cannot receive queued messages.</string>
     <string name="this_session_only">This session only</string>
     <string name="this_task_is_gone">This task is gone</string>
     <string name="this_video_could_not_be_read_or_prepared_choose_a9cf81">This video could not be read or prepared. Choose another video.</string>
@@ -872,6 +881,7 @@
     <string name="your_mac_shows_the_same_number_click_allow_on_the_0fb0c8">Your Mac shows the same number. Click Allow on the Mac only if they match.</string>
     <string name="your_macs_are_not_reachable">Your Macs are not reachable</string>
     <string name="your_answer">Your answer</string>
+    <string name="your_queued_draft_may_have_been_recalled_on_the_mac_dab411">Your queued draft may have been recalled on the Mac. Retry loading it into the composer.</string>
     <string name="your_reply">Your reply</string>
     <string name="your_reply_was_not_delivered">Your reply was not delivered</string>
     <string name="your_response">Your response</string>

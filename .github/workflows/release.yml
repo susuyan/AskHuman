@@ -281,7 +281,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         if: steps.check-secrets.outputs.enabled == 'true'
         with:
-          gradle-home-cache-cleanup: true
+          cache-cleanup: on-success
       - name: Build and sign Android release APK
         if: steps.check-secrets.outputs.enabled == 'true'
         env:

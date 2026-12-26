@@ -17,12 +17,12 @@ import androidx.annotation.StringRes
  * - Permission descriptions: `perm_camera_usage`, `perm_biometric_usage`, `perm_photo_library_add_usage`.
  */
 object AHStrings {
-    const val totalStringCount: Int = 933
+    const val totalStringCount: Int = 943
     const val totalPluralCount: Int = 31
 
     /** Maps exact iOS main localization key -> Android @StringRes ID. */
     val mainByIosKey: Map<String, Int> by lazy {
-        HashMap<String, Int>(1828).apply {
+        HashMap<String, Int>(1848).apply {
             put("%@ %@", R.string.arg_arg)
             put("%@ (%lld)", R.string.arg_arg_5b4acc)
             put("%@ (offline)", R.string.arg_offline)
@@ -588,6 +588,7 @@ object AHStrings {
             put("Restore", R.string.restore)
             put("Result unknown", R.string.result_unknown)
             put("Retry cancellation", R.string.retry_cancellation)
+            put("Retry loading draft", R.string.retry_loading_draft)
             put("Rocket", R.string.rocket)
             put("Rotate", R.string.rotate)
             put("Save", R.string.save)
@@ -707,6 +708,7 @@ object AHStrings {
             put("The Agent reached its run limit.", R.string.the_agent_reached_its_run_limit)
             put("The Agent read your message.", R.string.the_agent_read_your_message)
             put("The Agent reads them at its next step. Until then you can edit or withdraw them.", R.string.the_agent_reads_them_at_its_next_step_until_then_25b024)
+            put("The Agent reads them at its next step. Until then you can withdraw them.", R.string.the_agent_reads_them_at_its_next_step_until_then_826457)
             put("The Agent receives reading instructions for the selected skills.", R.string.the_agent_receives_reading_instructions_for_the_08d008)
             put("The Agent receives the default response, usually a refusal.", R.string.the_agent_receives_the_default_response_usually_a_b45c0c)
             put("The Agent runs commands and changes files without asking. Use it only for tasks you trust.", R.string.the_agent_runs_commands_and_changes_files_without_a9842e)
@@ -715,6 +717,7 @@ object AHStrings {
             put("The Agent shows it later", R.string.the_agent_shows_it_later)
             put("The Agent starts on your Mac.", R.string.the_agent_starts_on_your_mac)
             put("The Agent stopped because it was not making progress.", R.string.the_agent_stopped_because_it_was_not_making_progress)
+            put("The Agent’s terminal input box is not ready right now, so nothing was sent.", R.string.the_agents_terminal_input_box_is_not_ready_right_8e54b5)
             put("The Inbox says so when this month's use gets close to each step. Close a reminder and the next one comes at the next step.", R.string.the_inbox_says_so_when_this_months_use_gets_close_b80f4f)
             put("The Mac", R.string.the_mac)
             put("The Mac asked to wake the agent.", R.string.the_mac_asked_to_wake_the_agent)
@@ -752,6 +755,7 @@ object AHStrings {
             put("The mark could not be cleared", R.string.the_mark_could_not_be_cleared)
             put("The message may have been sent. Check the original chat before sending another message.", R.string.the_message_may_have_been_sent_check_the_original_e2d284)
             put("The message was not sent.", R.string.the_message_was_not_sent)
+            put("The message was typed into the terminal’s input box, but it could not be sent or cleared. Check the terminal before sending another message.", R.string.the_message_was_typed_into_the_terminals_input_box_c2ded9)
             put("The model list could not be read. The Agent's default model will be used.", R.string.the_model_list_could_not_be_read_the_agents_default_627638)
             put("The name and icon are only changed on this phone.", R.string.the_name_and_icon_are_only_changed_on_this_phone)
             put("The name your Macs show for this phone. It applies to pairings you make from now on.", R.string.the_name_your_macs_show_for_this_phone_it_applies_1f9581)
@@ -760,12 +764,15 @@ object AHStrings {
             put("The pairing was cancelled on the Mac.", R.string.the_pairing_was_cancelled_on_the_mac)
             put("The permission request was declined or cancelled.", R.string.the_permission_request_was_declined_or_cancelled)
             put("The permission setting on the Mac changed. Open the form again.", R.string.the_permission_setting_on_the_mac_changed_open_the_538260)
+            put("The queued message changed or was already read by the Agent while you were editing, so nothing was sent.", R.string.the_queued_message_changed_or_was_already_read_by_e59be0)
             put("The request shows up here when it is back, if it is still waiting.", R.string.the_request_shows_up_here_when_it_is_back_if_it_is_49b503)
             put("The session has changed. Refresh its state before continuing.", R.string.the_session_has_changed_refresh_its_state_before_d6da5d)
             put("The session has ended.", R.string.the_session_has_ended)
             put("The symbol must be one letter, digit, character or text symbol. Colour emoji are not supported; pick a built-in icon below instead.", R.string.the_symbol_must_be_one_letter_digit_character_or_f96633)
             put("The task attachments are not available. Your task was not started. Please try again.", R.string.the_task_attachments_are_not_available_your_task_638070)
             put("The task was not started", R.string.the_task_was_not_started)
+            put("The terminal of this session could not be used, so nothing was sent.", R.string.the_terminal_of_this_session_could_not_be_used_so_02d3f4)
+            put("The terminal’s input box has an unsent draft, so nothing was sent to avoid overwriting it.", R.string.the_terminals_input_box_has_an_unsent_draft_so_36bd20)
             put("The todo goes back to the queue for any Agent to take.", R.string.the_todo_goes_back_to_the_queue_for_any_agent_to_b56830)
             put("The video could not be compressed. Try a shorter video.", R.string.the_video_could_not_be_compressed_try_a_shorter_386a77)
             put("The workspace folder no longer exists on the Mac.", R.string.the_workspace_folder_no_longer_exists_on_the_mac)
@@ -784,6 +791,7 @@ object AHStrings {
             put("This cannot be undone. Nothing is removed from your Macs.", R.string.this_cannot_be_undone_nothing_is_removed_from_your_e494d5)
             put("This code belongs to a different broker account than the Macs you already paired. Forget all pairings in the Macs tab first.", R.string.this_code_belongs_to_a_different_broker_account_f05aee)
             put("This device's icon", R.string.this_devices_icon)
+            put("This message cannot be typed into the terminal as it is, so nothing was sent.", R.string.this_message_cannot_be_typed_into_the_terminal_as_08403e)
             put("This month", R.string.this_month)
             put("This month's data use is close to %lld GB.", R.string.this_months_data_use_is_close_to_arg_gb)
             put("This month's data use is over %lld GB.", R.string.this_months_data_use_is_over_arg_gb)
@@ -800,6 +808,7 @@ object AHStrings {
             put("This request is no longer available.", R.string.this_request_is_no_longer_available)
             put("This session cannot receive messages while idle. Continue it in the original Agent.", R.string.this_session_cannot_receive_messages_while_idle_a18e46)
             put("This session has ended.", R.string.this_session_has_ended)
+            put("This session is silent and cannot receive queued messages.", R.string.this_session_is_silent_and_cannot_receive_queued_9d9a6e)
             put("This session only", R.string.this_session_only)
             put("This task is gone", R.string.this_task_is_gone)
             put("This video could not be read or prepared. Choose another video.", R.string.this_video_could_not_be_read_or_prepared_choose_a9cf81)
@@ -894,6 +903,7 @@ object AHStrings {
             put("Your Mac shows the same number. Click Allow on the Mac only if they match.", R.string.your_mac_shows_the_same_number_click_allow_on_the_0fb0c8)
             put("Your Macs are not reachable", R.string.your_macs_are_not_reachable)
             put("Your answer", R.string.your_answer)
+            put("Your queued draft may have been recalled on the Mac. Retry loading it into the composer.", R.string.your_queued_draft_may_have_been_recalled_on_the_mac_dab411)
             put("Your reply", R.string.your_reply)
             put("Your reply was not delivered", R.string.your_reply_was_not_delivered)
             put("Your response", R.string.your_response)

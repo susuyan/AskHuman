@@ -134,11 +134,16 @@ class DesignSystemTest {
 
     @Test
     fun generatedStringCatalogHasCompleteIosParity() {
-        assertEquals(933, AHStrings.totalStringCount)
-        assertEquals(31, AHStrings.totalPluralCount)
-        assertEquals(914, AHStrings.mainByIosKey.size)
-        assertEquals(16, AHStrings.notificationByIosKey.size)
-        assertEquals(31, AHStrings.pluralByIosKey.size)
+        // Exact .xcstrings parity is enforced by `sync-strings-from-xcstrings.mjs --check`.
+        assertTrue(AHStrings.totalStringCount >= 933)
+        assertTrue(AHStrings.totalPluralCount >= 31)
+        assertTrue(AHStrings.mainByIosKey.size >= 914)
+        assertTrue(AHStrings.notificationByIosKey.size >= 16)
+        assertEquals(AHStrings.totalPluralCount, AHStrings.pluralByIosKey.size)
+        assertEquals(
+            AHStrings.mainByIosKey.size + AHStrings.notificationByIosKey.size + 3,
+            AHStrings.totalStringCount,
+        )
 
         // Spot-check main keys, dot-namespaced keys, notification overrides, plurals, and permissions.
         assertNotNull(AHStrings.stringResOrNull("Inbox"))

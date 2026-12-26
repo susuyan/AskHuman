@@ -566,6 +566,7 @@
     <string name="restore">恢复</string>
     <string name="result_unknown">结果未知</string>
     <string name="retry_cancellation">重试取消</string>
+    <string name="retry_loading_draft">重试加载草稿</string>
     <string name="rocket">火箭</string>
     <string name="rotate">旋转</string>
     <string name="save">保存</string>
@@ -685,6 +686,7 @@
     <string name="the_agent_reached_its_run_limit">Agent 已达到本轮运行上限。</string>
     <string name="the_agent_read_your_message">Agent 已读取你的消息。</string>
     <string name="the_agent_reads_them_at_its_next_step_until_then_25b024">Agent 会在下一步读取它们。在此之前你可以修改或撤回。</string>
+    <string name="the_agent_reads_them_at_its_next_step_until_then_826457">Agent 会在下一步读取它们。在此之前你可以撤回。</string>
     <string name="the_agent_receives_reading_instructions_for_the_08d008">所选技能会附上简短的读取提示，供 Agent 读取。</string>
     <string name="the_agent_receives_the_default_response_usually_a_b45c0c">Agent 会收到默认回应，通常是拒绝。</string>
     <string name="the_agent_runs_commands_and_changes_files_without_a9842e">Agent 会不经询问直接运行命令、修改文件。仅用于你信任的任务。</string>
@@ -693,6 +695,7 @@
     <string name="the_agent_shows_it_later">Agent 稍后显示</string>
     <string name="the_agent_starts_on_your_mac">Agent 会在你的 Mac 上启动。</string>
     <string name="the_agent_stopped_because_it_was_not_making_progress">Agent 因无法继续推进而停止。</string>
+    <string name="the_agents_terminal_input_box_is_not_ready_right_8e54b5">Agent 的终端输入框此刻未就绪，未发送。</string>
     <string name="the_inbox_says_so_when_this_months_use_gets_close_b80f4f">本月流量快到每一档时，收件箱会提醒你。关掉一条提醒后，要到快到下一档时才会再提醒。</string>
     <string name="the_mac">Mac</string>
     <string name="the_mac_asked_to_wake_the_agent">Mac 要求唤醒 Agent。</string>
@@ -730,6 +733,7 @@
     <string name="the_mark_could_not_be_cleared">无法清除标记</string>
     <string name="the_message_may_have_been_sent_check_the_original_e2d284">消息可能已经发送。再次发送前，请先检查原聊天。</string>
     <string name="the_message_was_not_sent">消息没有发出。</string>
+    <string name="the_message_was_typed_into_the_terminals_input_box_c2ded9">消息已打进终端输入框，但未能确认发送或清除。再次发送前，请先检查终端输入框。</string>
     <string name="the_model_list_could_not_be_read_the_agents_default_627638">未能读取模型清单，将沿用 Agent 默认模型。</string>
     <string name="the_name_and_icon_are_only_changed_on_this_phone">名称和图标只在这部手机上修改。</string>
     <string name="the_name_your_macs_show_for_this_phone_it_applies_1f9581">Mac 上显示的这部手机的名称，仅对之后的配对生效。</string>
@@ -738,12 +742,15 @@
     <string name="the_pairing_was_cancelled_on_the_mac">配对已在 Mac 上取消。</string>
     <string name="the_permission_request_was_declined_or_cancelled">权限请求已被拒绝或取消。</string>
     <string name="the_permission_setting_on_the_mac_changed_open_the_538260">Mac 上的权限设置变了。请重新打开表单。</string>
+    <string name="the_queued_message_changed_or_was_already_read_by_e59be0">排队中的消息在你编辑期间已被 Agent 读取或修改，未发送。</string>
     <string name="the_request_shows_up_here_when_it_is_back_if_it_is_49b503">Mac 恢复连接后，如果它还在等你，请求会显示在这里。</string>
     <string name="the_session_has_changed_refresh_its_state_before_d6da5d">会话状态已变化，请刷新后再继续。</string>
     <string name="the_session_has_ended">该会话已结束。</string>
     <string name="the_symbol_must_be_one_letter_digit_character_or_f96633">符号只能是字母、数字、汉字或文字类符号，不支持彩色 emoji；要图标请从下面的内置图标里选。</string>
     <string name="the_task_attachments_are_not_available_your_task_638070">任务附件不可用，任务尚未启动。请重试。</string>
     <string name="the_task_was_not_started">任务没有启动</string>
+    <string name="the_terminal_of_this_session_could_not_be_used_so_02d3f4">无法操作这个会话所在的终端，未发送。</string>
+    <string name="the_terminals_input_box_has_an_unsent_draft_so_36bd20">终端输入框里有一段草稿，为避免覆盖，未发送。</string>
     <string name="the_todo_goes_back_to_the_queue_for_any_agent_to_b56830">这条待办会回到队列，任何 Agent 都可以重新认领。</string>
     <string name="the_video_could_not_be_compressed_try_a_shorter_386a77">无法压缩这个视频，请尝试较短的视频。</string>
     <string name="the_workspace_folder_no_longer_exists_on_the_mac">Mac 上已没有这个工作目录。</string>
@@ -762,6 +769,7 @@
     <string name="this_cannot_be_undone_nothing_is_removed_from_your_e494d5">此操作无法撤销，不会影响你的 Mac。</string>
     <string name="this_code_belongs_to_a_different_broker_account_f05aee">这个配对码所属的 Broker 账号与你已配对的 Mac 不同。请先在“Mac”标签页中忘记所有配对。</string>
     <string name="this_devices_icon">本机图标</string>
+    <string name="this_message_cannot_be_typed_into_the_terminal_as_08403e">这条消息不能原样打进终端，未发送。</string>
     <string name="this_month">本月</string>
     <string name="this_months_data_use_is_close_to_arg_gb">本月流量快到 %d GB 了。</string>
     <string name="this_months_data_use_is_over_arg_gb">本月流量已超过 %d GB。</string>
@@ -778,6 +786,7 @@
     <string name="this_request_is_no_longer_available">该请求已不可用。</string>
     <string name="this_session_cannot_receive_messages_while_idle_a18e46">此会话空闲时无法接收消息，请在原 Agent 中继续。</string>
     <string name="this_session_has_ended">该会话已结束。</string>
+    <string name="this_session_is_silent_and_cannot_receive_queued_9d9a6e">该会话处于静音模式，无法接收排队消息。</string>
     <string name="this_session_only">仅此会话</string>
     <string name="this_task_is_gone">这个任务已不存在</string>
     <string name="this_video_could_not_be_read_or_prepared_choose_a9cf81">无法读取或处理这个视频，请选择其他视频。</string>
@@ -872,6 +881,7 @@
     <string name="your_mac_shows_the_same_number_click_allow_on_the_0fb0c8">Mac 上会显示相同的数字。只有两者一致时，才在 Mac 上点“允许”。</string>
     <string name="your_macs_are_not_reachable">连不上你的 Mac</string>
     <string name="your_answer">你的回答</string>
+    <string name="your_queued_draft_may_have_been_recalled_on_the_mac_dab411">排队中的草稿可能已在 Mac 上撤回。请重试将其加载到输入框。</string>
     <string name="your_reply">你的回复</string>
     <string name="your_reply_was_not_delivered">你的回复未送达</string>
     <string name="your_response">你的回应</string>
