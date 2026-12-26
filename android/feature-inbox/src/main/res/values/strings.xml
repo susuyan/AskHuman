@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_filter_notes">Notes</string>
+    <string name="inbox_add_mac">Pair a Mac</string>
+    <string name="inbox_try_demo_mode">Try Demo Mode</string>
+    <string name="inbox_demo_mode_caption">Explore sample Agent requests without pairing a Mac</string>
+
+    <string name="inbox_pairing_tab_scan">Scan QR</string>
+    <string name="inbox_pairing_tab_paste">Paste code</string>
+    <string name="inbox_pairing_paste">Paste</string>
+    <string name="inbox_pairing_clipboard_empty">Clipboard does not contain text.</string>
+    <string name="inbox_pairing_wrong_qr">That QR code is not an AskHuman pairing code.</string>
+    <string name="inbox_pairing_image_no_qr">No QR code was found in that image.</string>
+    <string name="inbox_pairing_image_unreadable">Could not read the selected image.</string>
+    <string name="inbox_pairing_choose_image">Choose QR image</string>
+    <string name="inbox_pairing_camera_title">Camera access required</string>
+    <string name="inbox_pairing_camera_body">Allow camera access to scan the pairing QR code shown by AskHuman on your Mac.</string>
+    <string name="inbox_pairing_camera_allow">Allow Camera</string>
+    <string name="inbox_pairing_camera_guidance">Point your camera at the QR code shown on your Mac</string>
+    <string name="inbox_pairing_confirm_match">Confirm match</string>
+    <string name="inbox_pairing_match_confirmed">Match confirmed — waiting for Allow on your Mac</string>
+    <string name="inbox_pairing_broker_label">Broker: %s</string>
+    <string name="inbox_pairing_expires_in">Expires in %s</string>
+    <string name="inbox_pairing_open_macs">Open Macs</string>
+    <string name="inbox_pairing_unknown_error">Pairing failed. Try again.</string>
+
+    <string name="inbox_away_all_online">All online Macs</string>
+    <string name="inbox_away_presets_label">Quick messages</string>
+    <string name="inbox_away_preset_judgement">Use your best judgement; ask only if blocked</string>
+    <string name="inbox_away_preset_meeting">In a meeting; proceed safely and summarize</string>
+    <string name="inbox_away_preset_stepping_out">Stepping out; continue unless destructive</string>
+    <string name="inbox_away_duration_label">Duration</string>
+    <string name="inbox_away_duration_until_ended">Until ended</string>
+    <string name="inbox_away_duration_30m">30 min</string>
+    <string name="inbox_away_duration_1h">1 hour</string>
+    <string name="inbox_away_duration_2h">2 hours</string>
+    <string name="inbox_away_duration_note_30m">Back in about 30 minutes.</string>
+    <string name="inbox_away_duration_note_1h">Back in about 1 hour.</string>
+    <string name="inbox_away_duration_note_2h">Back in about 2 hours.</string>
+    <string name="inbox_away_duration_hint">Timed options include your return estimate in the away note and stay active until you turn away mode off.</string>
+    <string name="inbox_away_end_mac">End %s</string>
+    <string name="inbox_away_char_count">%1$d / %2$d</string>
+
+    <string name="inbox_traffic_view_usage">View usage</string>
+    <string name="inbox_escalated_attention">Needs your attention</string>
+</resources>

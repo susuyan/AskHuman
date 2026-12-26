@@ -1,0 +1,136 @@
+# AskHuman Android Client
+
+Native Android companion app for AskHuman built with Kotlin 2.2, Jetpack Compose, and Material 3, delivering full feature and wire-protocol parity with the iOS client (`ios/AskHuman` + `ios/Packages/AskHumanKit`).
+
+## Stack & Targets
+
+| Component | Version / Setting |
+|---|---|
+| Application ID | `com.naituw.humaninloop.android` |
+| Kotlin / Compose | Kotlin `2.2.10`, Compose BOM `2025.12.01` (Material 3) |
+| Build toolchain | Gradle `8.13` wrapper (`./gradlew`), AGP `8.13.2`, JDK 17/21 |
+| Android SDK | `minSdk = 26`, `targetSdk = 35`, `compileSdk = 36` |
+| Crypto / Transport | BouncyCastle `1.83` (pure JVM), HiveMQ MQTT Client `1.4.2` (MQTT 3.1.1 TLS/WSS) |
+| QR Scanning | CameraX `1.4.2` + ZXing Core `3.5.4` (works on GMS and AOSP/non-GMS devices) |
+
+## 17-Module Architecture
+
+Dependency flow is strictly acyclic from Tier 0 up to Tier 3:
+
+- **Tier 0 — Pure JVM (`org.jetbrains.kotlin.jvm`, JVM 17, verified against shared `ios/Fixtures/`)**
+  - `:core-crypto` — X25519 key agreement, HKDF-SHA256, IETF ChaCha20-Poly1305 (12-byte nonce), 6-digit SAS derivation, base32 IDs.
+  - `:core-protocol` — Wire v1 JSON/binary (`0xA1` + raw DEFLATE, `0x01` blob frames), envelopes (`kid=0`/`kid=1`, AAD), `PreviewLimits`, generated `SessionMarkVocab`.
+  - `:core-markdown` — `PreviewLine`, `TodoRef`, `LinkPolicy`, `InlineSpacing`, `MarkdownBlocks`, `MarkdownHtml`, `MarkdownNotes`, `MarkdownParser`, `WideBlockHeuristic`, `FindMatcher`.
+  - `:core-store` — `Vault`, `LocalStore`, `DraftStore`, `AssetCache`, `HtmlBlockCache`, `TrafficLedger` (30-day rolling + monthly), `TrafficReminder`, `PushDecryptor`.
+  - `:core-transport` — `HiveMqBrokerClient` (TLS 8883 / WSS 8084 `/mqtt`), `ManagedBrokerConnection`, `SelfEchoProbe`, `PublishRateLimiter`, `LoopbackBroker`.
+  - `:core-engine` — `PhoneEngine` (MQTT lifecycle, E2EE session state, multi-chunk upload rolling 4-chunk ACK, HTML block dedup, outbox idempotency), `AppStore`, `TodosStore`, `RequestPageProjection` (Session Page Folding), `SessionTitleTimeline`.
+  - `:core-mock` — Full in-memory `MockBackend` with 17 deterministic `MockScenario` presets for Demo Mode and UI tests.
+- **Tier 1 — Android Foundation (`com.android.library`)**
+  - `:core-android` — `AndroidKeystoreSecretStore` (AES-256-GCM in `noBackupFilesDir`), `AndroidConnectivityMonitor`, `AndroidBiometricGate`, `QrScannerView` (CameraX + ZXing), `MediaAttachmentHelper`, `ImageDownscaler`, `ExternalFileOpener` (`FileProvider`).
+  - `:core-design` — `AskHumanTheme` (Light/Dark tokens), `AdaptiveSplitLayout` (compact stack / narrow overlay / wide tiled), `AgentBadge`, `SessionMarkChip` (24 monochrome vector icons + 10 equal-luminance colors), `DeviceIconRegistry`, `ArrivalSceneHost`, `SyncTitle`, `AwayStrip`, `InAppBanner`, `SentPill`, `FindBar`, `NativeMarkdownView`, generated EN + `zh-CN` string resources.
+  - `:core-webview` — Shared `WebMarkdownView` (automatically bundles `ios/AskHuman/Resources/WebMarkdown` and `HtmlAnnotator` via `WebViewAssetLoader`), `AnnotatingAndroidWebView`, `HtmlSandboxViewer`, `ImageAnnotationOverlay`, `ImageGalleryViewer`, `WideBlockViewerDialog` (dynamic landscape unlock), `PdfViewerComposable`.
+- **Tier 2 — Feature Modules (`com.android.library` + Compose)**
+  - `:feature-inbox` — `InboxScreen`, `InboxRow` (Session Page Folding + trailing swipe actions), `OnboardingScreen`, `PairingSheet` (QR scanner + gallery decode + paste + 44sp SAS + all 8 failure states + `POST_NOTIFICATIONS` card), `AwayStartSheet`, `AwayControls`.
+  - `:feature-request` — `RequestDetailScreen` (single Ask/Confirm/Note + folded Session Pages), pull-to-load `SessionThreadView`, `EndedStateBanner`, `SentReceiptPage`, `SessionInfoSheet`, Smart `SendBar` + `DirectiveMenu`, inline Todos, 4-surface annotations, photo/video/camera/file reply attachments.
+  - `:feature-agents` — `AgentsScreen` (monochrome solid/dashed collaboration rails), `AgentDetailScreen` (`WatchCard` + `ReadingTouch` pause + `InterjectBar` with Edit/Withdraw), `NewTaskSheet` (`/skill` autocomplete + `AndroidBiometricGate` + `markPreset`), `TaskProgressScreen`, `SessionMarkEditorSheet`.
+  - `:feature-todos` — `TodosScreen`, `TodoProjectScreen` (reorder/swipe/add), `TodoEditSheet`, `TodoDetailView` (collaboration claims/release/threads), global `TodoRefPresenterSheet` (`askhuman://todo/<id>`).
+  - `:feature-history` — `HistoryScreen` (former-session-title search + 6 outcome filters), `HistoryDetailScreen` (read-only replay + `HistoryPictures` pruning), `SessionHistorySheet` (8/page pagination).
+  - `:feature-macs-settings` — `MacsScreen`, `MacDetailScreen` (rename, 10 device icons, Away toggle, Slot Takeover, unpair), `TrafficDetailScreen`, `SettingsScreen` (theme, language, keepalive service, quick replies, Demo/Developer modes, diagnostics, forget all), `DeveloperOverlayHost` + `QuickTodoView`.
+- **Tier 3 — Application Shell (`com.android.application`)**
+  - `:app` — `AskHumanApplication`, `AppContainer` (Live `PhoneEngine` <-> Demo `MockBackend` switching), `MainActivity` (`FragmentActivity`), `AskHumanApp` (5-tab `NavigationBar`/`NavigationRail` shell + global sheets/overlays), `AskHumanConnectionService` (`remoteMessaging` Foreground Service), `AskHumanNotificationManager`, `AppLocaleController`.
+
+## Feature Parity Matrix (iOS -> Android)
+
+| Area | Parity Highlights |
+|---|---|
+| Security & Wire v1 | X25519 + HKDF-SHA256 + ChaCha20-Poly1305 E2EE, `kid=0`/`kid=1` AAD, binary `0xA1` DEFLATE, `0x01` blob framing, 4-chunk upload ACK windowing, hardware-backed Android Keystore secrets (`allowBackup="false"`). |
+| Pairing & Onboarding | 3-step Onboarding + Demo Mode CTA; CameraX + ZXing QR scan (torch, pinch-to-zoom, gallery decode) + manual `ahpair1.` paste; 44sp 6-digit SAS check + countdown; all 8 `PairingFailure` states; reinstall leftover-pairings alert. |
+| Inbox & Away Mode | 0.6s-debounced `SyncTitle`, Type/Mac filter, contextual notices (broker refused, 10s trouble, 80%/100% monthly traffic reminder, clock skew, offline Mac), `(project, mac)` grouping with Session Page Folding, swipe Remove/All received, floating teal `AwayStrip` across all 5 root tabs. |
+| Request Detail & Annotations | Shared `WebMarkdown` assets (GFM tables Card/Table toggle, Mermaid, code highlight, inline images/file links, `askhuman://todo/` chips), 4-surface annotations (Message text, Markdown/Source attachments, Image Box/Arrow/Pin, Sandboxed HTML Element/Area/Text), pull-to-load 8/page session history, Smart `SendBar` (`Next` -> `Send`) + Quick Replies/Away/Mute directives, Confirm context grid & expiry. |
+| Agents & Tasks | Starting/Waiting/Working/Idle/Ended sections, monochrome collaboration rails & badges (zero emojis; orange strictly for human attention), live `WatchCard`, `InterjectBar` (Edit recall + Withdraw), `NewTaskSheet` with `/skill` autocomplete, `BiometricPrompt`, and `SessionMarkEditorSheet` (24 icons, 10 colors, title sync report). |
+| Todos & History | iCloud / per-Mac Todos with swipe Complete/Delete/Undo, drag reorder, collaboration claim release, in-app `askhuman://todo/<id>` deep-link sheet; History search across former session titles, 6 outcome filters, pruned picture placeholders. |
+| Notifications & Keepalive | Persistent `foregroundServiceType="remoteMessaging"` service keeps MQTT alive at `fg = 1` in background (closing live watches to minimize traffic) and renders local E2E notifications without requiring FCM/APNs; supports EN and Simplified Chinese (`zh-CN`). |
+
+## Quick Start
+
+### Prerequisites
+
+- **JDK 17 or 21** (e.g., Android Studio bundled JBR): set `JAVA_HOME` to your JDK installation.
+- **Android SDK** with Platform 35/36 & Build-Tools installed: set `ANDROID_HOME` (or configure `android/local.properties`, which is gitignored).
+
+```bash
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+```
+
+### Build & Run Unit Tests
+
+Always use the repository Gradle 8.13 wrapper inside `android/` (do not invoke a global Gradle 9 installation):
+
+```bash
+cd android
+./gradlew test testDebugUnitTest assembleDebug --max-workers=4
+```
+
+Outputs:
+- Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`
+- Instrumentation test APK: `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`
+
+### Install on a Phone or Emulator
+
+```bash
+# Install the debug APK onto a connected device or running AVD
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+
+# Run the on-device Compose E2E instrumentation suite
+cd android
+./gradlew :app:connectedDebugAndroidTest --max-workers=4
+```
+
+### Launch Demo Scenarios via Intent Extras
+
+`MainActivity` accepts optional launch extras for interactive demos, UI testing, and screenshot QA:
+
+```bash
+# Full Demo Mode in Dark Theme & Simplified Chinese on Inbox
+adb shell am start -W -n com.naituw.humaninloop.android/com.naituw.humaninloop.app.MainActivity \
+  --es scenario demo \
+  --es tab inbox \
+  --es theme dark \
+  --es lang zh-CN
+
+# Supported extras:
+#   --es scenario    demo|empty|caught_up|offline|quota|markdown|session_page|confirm|
+#                    notes_only|agents_collab|away_on|todos_collab|session_history|
+#                    marks|syncing|slot_takeover|outdated
+#   --es tab         inbox|agents|todos|history|macs
+#   --es theme       light|dark|system
+#   --es lang        en|zh-CN|system
+#   --ez dev_overlay true|false
+```
+
+You can also switch between Live Mode and Demo Mode at runtime from **Onboarding -> Try Demo Mode** or **Macs -> Settings -> Demo Mode**.
+
+### Pairing with AskHuman on Mac
+
+1. On your Mac, open **AskHuman Settings -> Remote control -> Multi-Device** and choose **Pair a new phone**.
+2. On your Android phone, open AskHuman and tap **Pair a Mac** (or `+` in the Inbox / Macs tab).
+3. Scan the QR code (or switch to **Paste code** and paste the `ahpair1.` ticket).
+4. Verify the 6-digit check number matches your Mac, then click **Allow** on the Mac.
+
+## Shared Assets & SSOT Generators
+
+Android shares protocol fixtures, WebMarkdown assets, session mark vocabulary/icons, and EN/`zh-CN` string catalogs directly from the monorepo single sources of truth:
+
+```bash
+# Verify (or regenerate by omitting --check) Session Mark vocabulary Kotlin constants
+node scripts/gen-session-mark-vocab-kotlin.mjs --check
+
+# Verify (or regenerate) the 24 monochrome Session Mark Vector Drawable XMLs
+node android/tools/make-mark-icons.mjs --check
+
+# Verify (or regenerate) EN + zh-CN Android strings from iOS .xcstrings catalogs
+node android/tools/sync-strings-from-xcstrings.mjs --check
+```
+
+`WebMarkdown` and `HtmlAnnotator` web assets (`ios/AskHuman/Resources/{WebMarkdown,HtmlAnnotator}`) are copied automatically into `:core-webview`'s generated build assets at Gradle build time (`:core-webview:copyWebMarkdownAssets`) with zero forked copies committed under `android/`.

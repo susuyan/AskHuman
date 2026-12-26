@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AskHuman</string>
+
+    <string name="channel_alerts_name">Requests &amp; Agent Alerts</string>
+    <string name="channel_alerts_desc">Questions, confirmations, and followed Agent alerts that need your attention.</string>
+    <string name="channel_silent_name">Notes &amp; Updates</string>
+    <string name="channel_silent_desc">Non-blocking notes and resolved request updates.</string>
+    <string name="channel_connection_name">Background Connection</string>
+    <string name="channel_connection_desc">Keeps encrypted real-time connection to your Macs active in the background.</string>
+
+    <string name="service_title">AskHuman connected</string>
+    <string name="service_title_connecting">AskHuman connecting…</string>
+    <string name="service_connected_one">Connected to 1 Mac</string>
+    <string name="service_connected_many">Connected to %1$d Macs</string>
+    <string name="service_connected_partial">Connected to %1$d of %2$d Macs</string>
+    <string name="service_waiting_macs">Waiting for paired Macs</string>
+    <string name="service_disconnected">Background connection paused</string>
+    <string name="service_action_disconnect">Disconnect</string>
+</resources>

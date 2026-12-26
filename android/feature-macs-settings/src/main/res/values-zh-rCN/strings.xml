@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings & Navigation -->
+    <string name="ms_settings">设置</string>
+    <string name="ms_appearance">外观</string>
+    <string name="ms_theme">主题</string>
+    <string name="ms_theme_system">跟随系统</string>
+    <string name="ms_theme_light">浅色</string>
+    <string name="ms_theme_dark">深色</string>
+    <string name="ms_language">语言</string>
+    <string name="ms_language_system">跟随系统</string>
+    <string name="ms_language_en">English</string>
+    <string name="ms_language_zh_cn">简体中文</string>
+
+    <!-- Background Keepalive & Notifications -->
+    <string name="ms_background_notifications">后台与通知</string>
+    <string name="ms_background_service_title">后台保活服务</string>
+    <string name="ms_background_service_desc">通过轻量前台服务保持端到端加密 MQTT 连接，无需 Google FCM 即可实时接收提问和 Agent 提醒。</string>
+    <string name="ms_background_service_active">运行中</string>
+    <string name="ms_background_service_paused">已暂停</string>
+    <string name="ms_notification_channels">系统通知渠道设置</string>
+    <string name="ms_keepalive_status_active">后台保活运行中</string>
+    <string name="ms_keepalive_status_paused">后台保活已暂停</string>
+    <string name="ms_keepalive_status_pair_mac">配对 Mac 后启用</string>
+
+    <!-- Quick Replies -->
+    <string name="ms_quick_replies_desc">在请求操作菜单中一键发送的常用回复。最多 %1$d 条，每条不超过 %2$d 个字符。</string>
+    <string name="ms_quick_replies_count">%1$d / %2$d</string>
+    <string name="ms_quick_replies_empty">暂无快捷回复。可添加常用的回复模板。</string>
+    <string name="ms_quick_reply_add">添加快捷回复</string>
+    <string name="ms_quick_reply_edit">编辑快捷回复</string>
+    <string name="ms_quick_reply_placeholder">例如：可以，继续执行</string>
+    <string name="ms_quick_reply_error_empty">请输入回复内容。</string>
+    <string name="ms_quick_reply_error_too_long">长度不能超过 %1$d 个字符（当前 %2$d）。</string>
+    <string name="ms_quick_reply_error_limit">最多保留 %1$d 条快捷回复。</string>
+    <string name="ms_quick_reply_error_duplicate">已存在相同的快捷回复。</string>
+    <string name="ms_move_up">上移</string>
+    <string name="ms_move_down">下移</string>
+
+    <!-- Device Identity -->
+    <string name="ms_device_identity">设备身份</string>
+    <string name="ms_phone_id">手机 ID</string>
+    <string name="ms_phone_id_copied">已复制手机 ID</string>
+    <string name="ms_device_icon_android">Android 手机</string>
+    <string name="ms_device_icon_android_tablet">Android 平板</string>
+
+    <!-- Mac Status & Detail -->
+    <string name="ms_slot_taken">通道被占用</string>
+    <string name="ms_broker_refused">Broker 已拒绝</string>
+    <string name="ms_away_mode_mac_desc">开启后，此 Mac 上的 Agent 提问将自动回复离开状态，直到你关闭。</string>
+    <string name="ms_away_mode_unsupported">请更新此 Mac 上的 AskHuman 以使用离开模式。</string>
+    <string name="ms_away_mode_offline">Mac 上线后才能切换离开模式。</string>
+    <string name="ms_away_replies_count">已自动回复 %1$d 次</string>
+    <string name="ms_connection_protocol">连接与协议</string>
+    <string name="ms_transport">传输方式</string>
+    <string name="ms_protocol_version">协议版本</string>
+    <string name="ms_epoch">会话纪元</string>
+    <string name="ms_revision">同步版本</string>
+    <string name="ms_delivery_mode">通知方式</string>
+    <string name="ms_delivery_live_mqtt">实时连接保活</string>
+    <string name="ms_delivery_foreground_only">仅前台接收</string>
+    <string name="ms_capabilities">支持能力</string>
+    <string name="ms_cap_away">离开模式</string>
+    <string name="ms_cap_todos">待办事项</string>
+    <string name="ms_cap_interject">插话</string>
+    <string name="ms_cap_watch">实时观察</string>
+    <string name="ms_cap_new_task">新建任务</string>
+    <string name="ms_cap_skills">技能</string>
+    <string name="ms_cap_annotations">批注</string>
+    <string name="ms_cap_html">HTML 预览</string>
+    <string name="ms_cap_history">会话历史</string>
+    <string name="ms_cap_marks">会话标记</string>
+    <string name="ms_cap_traffic">流量同步</string>
+    <string name="ms_cap_binary">二进制帧</string>
+    <string name="ms_cap_notes">Agent 留言</string>
+
+    <!-- Traffic Analytics -->
+    <string name="ms_traffic_details">流量统计</string>
+    <string name="ms_traffic_view_details">查看详细流量分析</string>
+    <string name="ms_traffic_rolling_30d">近 30 天滚动统计（本机）</string>
+    <string name="ms_traffic_broker_frames">消息通道流量</string>
+    <string name="ms_traffic_assets">文件与图片附件</string>
+    <string name="ms_traffic_wire_total">传输总流量</string>
+    <string name="ms_traffic_tx">发送 (TX)</string>
+    <string name="ms_traffic_rx">接收 (RX)</string>
+    <string name="ms_traffic_no_rolling_data">近 30 天暂无本机流量记录。</string>
+    <string name="ms_traffic_threshold_status" formatted="false">提醒阈值：80% 预警 / 100% 到达</string>
+    <string name="ms_traffic_near_threshold">接近 %1$d GB（80%%+）</string>
+    <string name="ms_traffic_over_threshold">已达到 %1$d GB（100%%）</string>
+    <string name="ms_traffic_refresh">刷新流量</string>
+
+    <!-- About, Privacy, Demo & Developer -->
+    <string name="ms_privacy_e2e_title">端到端加密</string>
+    <string name="ms_privacy_e2e_desc">消息、附件和通知均通过 X25519 + ChaCha20-Poly1305 在本机与已配对的 Mac 之间直接加密。MQTT Broker 仅中转密文，无法读取内容。</string>
+    <string name="ms_diagnostics">诊断信息</string>
+    <string name="ms_diagnostics_desc">复制脱敏后的连接状态、协议版本与近期运行事件。绝不包含密钥、密码或对话内容。</string>
+    <string name="ms_demo_mode">演示 / 模拟模式</string>
+    <string name="ms_demo_mode_desc">在真实 PhoneEngine 与内存 MockBackend 之间切换，以便使用示例 Mac、请求、Agent 和待办进行测试。</string>
+    <string name="ms_forget_all_title">忘记所有 Mac 与数据</string>
+
+    <!-- Developer Overlay & Diagnostics Sheet -->
+    <string name="ms_dev_sheet_title">开发者工具</string>
+    <string name="ms_dev_inspector">连接与引擎状态</string>
+    <string name="ms_dev_phase">连接状态</string>
+    <string name="ms_dev_foreground">前台 / 后台服务</string>
+    <string name="ms_dev_macs_summary">已配对 Mac</string>
+    <string name="ms_dev_inbox_agents">收件箱 / Agent / 观察</string>
+    <string name="ms_dev_history_rev">历史修订号</string>
+    <string name="ms_dev_recent_events">近期诊断事件</string>
+    <string name="ms_dev_no_events">暂无事件记录。</string>
+    <string name="ms_dev_open_quick_todo">打开快捷待办</string>
+    <string name="ms_dev_back">返回</string>
+    <string name="ms_dev_mode_badge_demo">演示</string>
+    <string name="ms_dev_mode_badge_live">实时</string>
+    <string name="ms_quick_todo_no_macs">请先配对一台 Mac，再从此处添加待办。</string>
+</resources>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="shared_cache"
+        path="." />
+    <files-path
+        name="askhuman_files"
+        path="askhuman/" />
+    <files-path
+        name="draft_files"
+        path="askhuman/draft-files/" />
+    <files-path
+        name="shared_exports"
+        path="shared/" />
+</paths>

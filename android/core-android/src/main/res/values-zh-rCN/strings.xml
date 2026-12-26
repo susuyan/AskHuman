@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qr_guidance_default">将相机对准 Mac 上显示的二维码</string>
+    <string name="qr_permission_title">需要相机权限</string>
+    <string name="qr_permission_body">允许访问相机以扫描 Mac 上 AskHuman 显示的配对二维码。</string>
+    <string name="qr_allow_camera">允许使用相机</string>
+    <string name="qr_open_settings">打开设置</string>
+    <string name="qr_choose_image">选择二维码图片</string>
+    <string name="qr_choose_image_gallery_cd">从相册选择二维码图片</string>
+    <string name="qr_torch_on_cd">打开手电筒</string>
+    <string name="qr_torch_off_cd">关闭手电筒</string>
+</resources>

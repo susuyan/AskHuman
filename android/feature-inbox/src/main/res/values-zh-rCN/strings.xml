@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_filter_notes">通知</string>
+    <string name="inbox_add_mac">配对 Mac</string>
+    <string name="inbox_try_demo_mode">试用演示模式</string>
+    <string name="inbox_demo_mode_caption">无需配对 Mac，先体验示例 Agent 请求</string>
+
+    <string name="inbox_pairing_tab_scan">扫描二维码</string>
+    <string name="inbox_pairing_tab_paste">粘贴配对码</string>
+    <string name="inbox_pairing_paste">粘贴</string>
+    <string name="inbox_pairing_clipboard_empty">剪贴板中没有文本。</string>
+    <string name="inbox_pairing_wrong_qr">该二维码不是 AskHuman 配对码。</string>
+    <string name="inbox_pairing_image_no_qr">未在该图片中识别到二维码。</string>
+    <string name="inbox_pairing_image_unreadable">无法读取所选图片。</string>
+    <string name="inbox_pairing_choose_image">从相册选择二维码</string>
+    <string name="inbox_pairing_camera_title">需要相机权限</string>
+    <string name="inbox_pairing_camera_body">允许使用相机以扫描 Mac 上 AskHuman 显示的配对二维码。</string>
+    <string name="inbox_pairing_camera_allow">允许使用相机</string>
+    <string name="inbox_pairing_camera_guidance">将相机对准 Mac 上显示的二维码</string>
+    <string name="inbox_pairing_confirm_match">确认一致</string>
+    <string name="inbox_pairing_match_confirmed">已确认一致，等待在 Mac 上点击允许</string>
+    <string name="inbox_pairing_broker_label">中继服务器：%s</string>
+    <string name="inbox_pairing_expires_in">%s 后过期</string>
+    <string name="inbox_pairing_open_macs">前往 Mac 列表</string>
+    <string name="inbox_pairing_unknown_error">配对失败，请重试。</string>
+
+    <string name="inbox_away_all_online">全部在线 Mac</string>
+    <string name="inbox_away_presets_label">快捷留言</string>
+    <string name="inbox_away_preset_judgement">按你的最佳判断继续，只有卡住时再问我</string>
+    <string name="inbox_away_preset_meeting">正在开会，请稳妥推进并汇总结果</string>
+    <string name="inbox_away_preset_stepping_out">暂时离开，非破坏性改动请直接继续</string>
+    <string name="inbox_away_duration_label">时长</string>
+    <string name="inbox_away_duration_until_ended">直到手动结束</string>
+    <string name="inbox_away_duration_30m">30 分钟</string>
+    <string name="inbox_away_duration_1h">1 小时</string>
+    <string name="inbox_away_duration_2h">2 小时</string>
+    <string name="inbox_away_duration_note_30m">大约 30 分钟后回来。</string>
+    <string name="inbox_away_duration_note_1h">大约 1 小时后回来。</string>
+    <string name="inbox_away_duration_note_2h">大约 2 小时后回来。</string>
+    <string name="inbox_away_duration_hint">选择预计时长会将返回时间附在留言中，离开模式仍需手动关闭。</string>
+    <string name="inbox_away_end_mac">结束 %s</string>
+    <string name="inbox_away_char_count">%1$d / %2$d</string>
+
+    <string name="inbox_traffic_view_usage">查看流量</string>
+    <string name="inbox_escalated_attention">需要你关注</string>
+</resources>

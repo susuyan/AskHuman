@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="req_copied_session_id">Copied Session ID</string>
+    <string name="req_download_failed">Download failed</string>
+    <string name="req_history_load_failed">Failed to load history</string>
+    <string name="req_submit_answer_failed">Failed to submit answer</string>
+    <string name="req_ack_note_failed">Failed to acknowledge note</string>
+    <string name="req_submit_confirm_failed">Failed to submit confirmation</string>
+    <string name="req_camera_unavailable">Could not start camera capture.</string>
+</resources>

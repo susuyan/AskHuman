@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="webview_pdf_open_external">用其他应用打开</string>
+    <string name="webview_pdf_unable_to_open">无法打开 PDF</string>
+    <string name="webview_pdf_cannot_render">无法在应用内渲染此 PDF。</string>
+    <string name="webview_pdf_page_cd">第 %1$d 页</string>
+    <string name="webview_html_area_dimensions">区域（%1$d\u00d7%2$d）</string>
+    <string name="webview_html_area_elements">区域（%1$d）：%2$s</string>
+</resources>

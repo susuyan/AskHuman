@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Converted from ios/Tools/agent-logos/antigravity.svg (original multicolor gradient vector). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group>
+        <clip-path android:pathData="M21.751 22.607 c1.34 1.005 3.35 .335 1.508 -1.508 C17.73 15.74 18.904 1 12.037 1 C5.17 1 6.342 15.74 .815 21.1 c-2.01 2.009 .167 2.511 1.507 1.506 c5.192 -3.517 4.857 -9.714 9.715 -9.714 c4.857 0 4.522 6.197 9.714 9.715 z" />
+        <path
+            android:fillColor="#FF3186FF"
+            android:pathData="M0 0 H24 V24 H0 Z" />
+        <path android:pathData="M0 0 H24 V12 H0 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="6"
+                    android:startY="0"
+                    android:endX="18"
+                    android:endY="0">
+                    <item android:offset="0" android:color="#FF76C262" />
+                    <item android:offset="0.175" android:color="#FF93C456" />
+                    <item android:offset="0.3" android:color="#FFCBB338" />
+                    <item android:offset="0.49" android:color="#FFEE7F2F" />
+                    <item android:offset="0.68" android:color="#FFEE5940" />
+                    <item android:offset="0.8" android:color="#FFE4544F" />
+                    <item android:offset="1" android:color="#FFDC5660" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M0 0 H24 V24 H0 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="0"
+                    android:startY="3.2"
+                    android:endX="0"
+                    android:endY="10">
+                    <item android:offset="0" android:color="#003186FF" />
+                    <item android:offset="0.4" android:color="#4D3186FF" />
+                    <item android:offset="1" android:color="#FF3186FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M14.6 13.6 A4.6 4.6 0 1 0 23.799999999999997 13.6 A4.6 4.6 0 1 0 14.6 13.6 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="19.2"
+                    android:centerY="13.6"
+                    android:gradientRadius="4.6">
+                    <item android:offset="0" android:color="#E67396F5" />
+                    <item android:offset="1" android:color="#007396F5" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M0.40000000000000036 7.6 A5.6 5.6 0 1 0 11.6 7.6 A5.6 5.6 0 1 0 0.40000000000000036 7.6 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="6"
+                    android:centerY="7.6"
+                    android:gradientRadius="5.6">
+                    <item android:offset="0" android:color="#CC5DBA86" />
+                    <item android:offset="1" android:color="#005DBA86" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M12.0 6.4 A4.8 4.8 0 1 0 21.6 6.4 A4.8 4.8 0 1 0 12.0 6.4 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="radial"
+                    android:centerX="16.8"
+                    android:centerY="6.4"
+                    android:gradientRadius="4.8">
+                    <item android:offset="0" android:color="#99E0505A" />
+                    <item android:offset="1" android:color="#00E0505A" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

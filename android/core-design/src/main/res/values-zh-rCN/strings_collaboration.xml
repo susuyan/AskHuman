@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Supplemental collaboration strings matching desktop src/i18n/zh.secondary.ts. -->
+<resources>
+    <string name="collab_silent">静默</string>
+    <string name="collab_supervised">托管</string>
+    <string name="collab_waiting_for_parent">等待监督者回复</string>
+    <string name="collab_from_parent">来自父树</string>
+    <string name="collab_sub_agent">子会话</string>
+</resources>

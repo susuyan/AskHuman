@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Supplemental collaboration strings matching iOS AgentRow.swift and desktop src/i18n. -->
+<resources>
+    <string name="collab_silent">Silent</string>
+    <string name="collab_supervised">Supervised</string>
+    <string name="collab_waiting_for_parent">Waiting for parent</string>
+    <string name="collab_from_parent">From parent</string>
+    <string name="collab_sub_agent">Sub-agent</string>
+</resources>

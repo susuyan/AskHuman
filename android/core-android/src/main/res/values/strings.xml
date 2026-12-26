@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qr_guidance_default">Point your camera at the QR code shown on your Mac</string>
+    <string name="qr_permission_title">Camera access required</string>
+    <string name="qr_permission_body">Allow camera access to scan the pairing QR code shown by AskHuman on your Mac.</string>
+    <string name="qr_allow_camera">Allow Camera</string>
+    <string name="qr_open_settings">Open Settings</string>
+    <string name="qr_choose_image">Choose QR image</string>
+    <string name="qr_choose_image_gallery_cd">Choose QR image from gallery</string>
+    <string name="qr_torch_on_cd">Turn on flashlight</string>
+    <string name="qr_torch_off_cd">Turn off flashlight</string>
+</resources>

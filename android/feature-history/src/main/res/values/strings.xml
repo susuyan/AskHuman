@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_section_today">Today</string>
+    <string name="history_section_yesterday">Yesterday</string>
+    <string name="history_section_earlier">Earlier</string>
+    <string name="history_filter_confirmed">Confirmed</string>
+    <string name="history_filter_all_macs">All Macs</string>
+    <string name="history_no_matching_entries">No matching history</string>
+    <string name="history_load_earlier">Load earlier</string>
+    <string name="history_open_external">Open externally</string>
+    <string name="history_no_session_exchanges">No earlier exchanges in this session.</string>
+    <string name="history_image_unavailable_title">Image no longer available</string>
+    <string name="history_image_unavailable_fallback">This image could not be loaded from your Mac.</string>
+    <string name="history_back">Back</string>
+</resources>

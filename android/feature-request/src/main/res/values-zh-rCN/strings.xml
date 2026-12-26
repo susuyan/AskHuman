@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="req_copied_session_id">已复制会话 ID</string>
+    <string name="req_download_failed">下载失败</string>
+    <string name="req_history_load_failed">加载历史记录失败</string>
+    <string name="req_submit_answer_failed">发送回答失败</string>
+    <string name="req_ack_note_failed">确认备注失败</string>
+    <string name="req_submit_confirm_failed">提交确认失败</string>
+    <string name="req_camera_unavailable">无法启动相机拍照。</string>
+</resources>

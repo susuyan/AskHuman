@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_section_today">今天</string>
+    <string name="history_section_yesterday">昨天</string>
+    <string name="history_section_earlier">更早</string>
+    <string name="history_filter_confirmed">已确认</string>
+    <string name="history_filter_all_macs">所有 Mac</string>
+    <string name="history_no_matching_entries">没有匹配的历史记录</string>
+    <string name="history_load_earlier">加载更早记录</string>
+    <string name="history_open_external">在外部应用打开</string>
+    <string name="history_no_session_exchanges">此会话暂无更早记录。</string>
+    <string name="history_image_unavailable_title">图片已不可用</string>
+    <string name="history_image_unavailable_fallback">无法从 Mac 加载此图片。</string>
+    <string name="history_back">返回</string>
+</resources>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AskHuman</string>
+
+    <string name="channel_alerts_name">请求与 Agent 提醒</string>
+    <string name="channel_alerts_desc">需要你处理的提问、确认和已关注 Agent 的状态提醒。</string>
+    <string name="channel_silent_name">留言与动态</string>
+    <string name="channel_silent_desc">无需阻塞的留言与已处理的请求更新。</string>
+    <string name="channel_connection_name">后台连接</string>
+    <string name="channel_connection_desc">在后台保持与 Mac 的加密实时连接，以便及时收到提醒。</string>
+
+    <string name="service_title">AskHuman 已连接</string>
+    <string name="service_title_connecting">AskHuman 正在连接…</string>
+    <string name="service_connected_one">已连接 1 台 Mac</string>
+    <string name="service_connected_many">已连接 %1$d 台 Mac</string>
+    <string name="service_connected_partial">已连接 %1$d / %2$d 台 Mac</string>
+    <string name="service_waiting_macs">等待已配对的 Mac 上线</string>
+    <string name="service_disconnected">后台连接已暂停</string>
+    <string name="service_action_disconnect">断开连接</string>
+</resources>

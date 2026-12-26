@@ -44,3 +44,19 @@ todo-sync-helper/Config/
 
 # Generated public beta documentation
 site-dist/
+
+# Android
+android/.gradle/
+android/build/
+android/*/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/*/*.iml
+android/captures/
+android/.cxx/
+android/**/*.apk
+android/**/*.aab
+android/**/*.jks
+android/**/*.keystore
+!android/gradle/wrapper/gradle-wrapper.jar
