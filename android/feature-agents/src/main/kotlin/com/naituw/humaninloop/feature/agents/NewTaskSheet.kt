@@ -2,10 +2,6 @@ package com.naituw.humaninloop.feature.agents
 
 import android.content.Context
 import android.content.ContextWrapper
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +33,6 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -64,6 +59,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,11 +74,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.naituw.humaninloop.android.AndroidBiometricGate
 import com.naituw.humaninloop.android.BiometricOutcome
-import com.naituw.humaninloop.android.MediaAttachmentHelper
-import com.naituw.humaninloop.android.MediaAttachmentLimits
-import com.naituw.humaninloop.android.MediaReadResult
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
 import com.naituw.humaninloop.design.AHDetailTopHeader
@@ -94,25 +88,26 @@ import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FlowChipRow
-import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.MarkTile
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.engine.EngineState
+import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.RemoteBackend
+import com.naituw.humaninloop.engine.TaskSkillsState
 import com.naituw.humaninloop.engine.TaskDraft
 import com.naituw.humaninloop.engine.TaskLaunchLocation
 import com.naituw.humaninloop.engine.TaskOptionsState
 import com.naituw.humaninloop.engine.TaskProgress
 import com.naituw.humaninloop.engine.TaskSkillsKey
-import com.naituw.humaninloop.engine.TaskSkillsState
-import com.naituw.humaninloop.engine.UploadSource
 import com.naituw.humaninloop.protocol.AgentOption
-import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.SkillOption
 import com.naituw.humaninloop.protocol.SkillScope
 import com.naituw.humaninloop.protocol.TaskCreate
 import com.naituw.humaninloop.protocol.TaskSpeed
 import com.naituw.humaninloop.protocol.Wire
+import com.naituw.humaninloop.store.DraftStore
+import com.naituw.humaninloop.store.NewTaskDraft
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -133,10 +128,18 @@ fun NewTaskSheet(
     initialWorkspaceId: String? = null,
     initialTodoId: String? = null,
     initialPrompt: String = "",
+    draftStore: DraftStore? = null,
+    rejectedDraft: TaskDraft? = null,
+    rejectedTaskId: String? = null,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val session = agentsViewModel(backend)
+    var submitting by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !submitting },
+    )
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!submitting) onDismiss() },
         sheetState = sheetState,
         containerColor = AskHumanTheme.colors.groupedBackground,
     ) {
@@ -144,11 +147,19 @@ fun NewTaskSheet(
             engineState = engineState,
             backend = backend,
             onDismiss = onDismiss,
-            onTaskCreated = onTaskCreated,
+            onTaskCreated = { id, draft ->
+                session.retainUntilResolved(backend, id, draft)
+                onTaskCreated(id)
+            },
             preferredMacId = preferredMacId,
             initialWorkspaceId = initialWorkspaceId,
             initialTodoId = initialTodoId,
             initialPrompt = initialPrompt,
+            draftStore = draftStore,
+            rejectedDraft = rejectedDraft,
+            rejectedTaskId = rejectedTaskId,
+            submitting = submitting,
+            onSubmitting = { submitting = it },
         )
     }
 }
@@ -158,83 +169,152 @@ private fun NewTaskFormContent(
     engineState: EngineState,
     backend: RemoteBackend,
     onDismiss: () -> Unit,
-    onTaskCreated: (taskId: String) -> Unit,
+    onTaskCreated: (taskId: String, draft: TaskDraft) -> Unit,
     preferredMacId: String?,
     initialWorkspaceId: String?,
     initialTodoId: String?,
     initialPrompt: String,
+    draftStore: DraftStore?,
+    rejectedDraft: TaskDraft?,
+    rejectedTaskId: String?,
+    submitting: Boolean,
+    onSubmitting: (Boolean) -> Unit,
 ) {
     val colors = AskHumanTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val choices = remember { TaskAgentChoices() }
     val capableMacs = remember(engineState.macs) {
         AgentCapabilityGating.taskCapableMacs(engineState.macs)
     }
-    var selectedMacId by remember(preferredMacId, capableMacs) {
-        mutableStateOf(
-            preferredMacId?.takeIf { id -> capableMacs.any { it.id == id } }
-                ?: capableMacs.firstOrNull()?.id,
-        )
+    var selectedMacId by rememberSaveable(preferredMacId) {
+        mutableStateOf(taskDestinationId(preferredMacId, engineState.macs))
     }
-    val selectedMac = capableMacs.firstOrNull { it.id == selectedMacId }
-    val optionsState = selectedMacId?.let { engineState.taskOptions[it] }
+    LaunchedEffect(capableMacs.firstOrNull()?.id) {
+        if (selectedMacId == null) selectedMacId = capableMacs.firstOrNull()?.id
+    }
+    val ownerId = selectedMacId.orEmpty()
+    val pinnedMac = engineState.macs.firstOrNull { it.id == ownerId }
+    val selectedMac = capableMacs.firstOrNull { it.id == ownerId }
+    val pinnedName = rememberSaveable(ownerId) { pinnedMac?.name ?: ownerId }
+    val optionsState = engineState.taskOptions[ownerId]
     val options = (optionsState as? TaskOptionsState.Ready)?.options
-
-    var selectedWorkspaceId by remember(selectedMacId, initialWorkspaceId) {
-        mutableStateOf(initialWorkspaceId)
+    var initialMacId by rememberSaveable { mutableStateOf(selectedMacId) }
+    LaunchedEffect(selectedMacId) {
+        if (initialMacId == null) initialMacId = selectedMacId
     }
-    var selectedAgentKind by remember(selectedMacId) { mutableStateOf<String?>(null) }
-    var selectedModelId by remember(selectedMacId, selectedAgentKind) { mutableStateOf<String?>(null) }
-    var selectedEffort by remember(selectedMacId, selectedAgentKind, selectedModelId) { mutableStateOf<String?>(null) }
-    var allowMax by remember(selectedMacId, selectedAgentKind) { mutableStateOf(false) }
-    var fastSpeed by remember(selectedMacId, selectedAgentKind, selectedModelId) { mutableStateOf(false) }
-    var selectedPermission by remember(selectedMacId) { mutableStateOf(TaskCreate.PERMISSION_DEFAULT) }
-    var selectedTodoId by remember(selectedMacId, initialTodoId) { mutableStateOf(initialTodoId) }
-    var presetMark by remember(selectedMacId, selectedAgentKind) { mutableStateOf<MarkView?>(null) }
-    var promptField by remember { mutableStateOf(TextFieldValue(initialPrompt)) }
-    val selectedSkills = remember { mutableStateListOf<String>() }
-    val attachments = remember { mutableStateListOf<UploadSource>() }
+    val useInitialTarget = initialMacId == null || ownerId == initialMacId
+    val originTodo = initialTodoId.takeIf { useInitialTarget }
+    val draftOrigin = rejectedTaskId?.let(::rejectedDraftKey) ?: originTodo
+    var seed by remember(rejectedTaskId) {
+        mutableStateOf(rejectedDraft?.takeIf { useInitialTarget }?.let { TaskSeed.rejected(ownerId, it) })
+    }
+    val editor = remember(draftStore, ownerId, draftOrigin) {
+        AgentDraftSession(draftStore.takeIf { selectedMacId != null }, ownerId, originTodo = draftOrigin, seed = seed)
+    }
+    LaunchedEffect(editor) { editor.restore() }
+    if (!editor.ready) {
+        CircularProgressIndicator(modifier = Modifier.padding(16.dp))
+        return
+    }
+
+    val saved = editor.restoredTask
+    var selectedWorkspaceId by remember(editor) {
+        mutableStateOf(saved?.workspaceId ?: initialWorkspaceId.takeIf { useInitialTarget })
+    }
+    var selectedAgentKind by remember(editor) { mutableStateOf(saved?.agentKind) }
+    var selectedModelId by remember(editor) { mutableStateOf(saved?.model) }
+    var selectedEffort by remember(editor) { mutableStateOf(saved?.effort) }
+    var allowMax by remember(editor) { mutableStateOf(saved?.allowMax == true) }
+    var fastSpeed by remember(editor) { mutableStateOf(saved?.speed == TaskSpeed.FAST) }
+    var selectedPermission by remember(editor) { mutableStateOf(saved?.permission ?: TaskCreate.PERMISSION_DEFAULT) }
+    var requestedTodoId by remember(editor) { mutableStateOf(if (saved == null) originTodo else saved.todoId) }
+    var presetMark by remember(editor) { mutableStateOf(saved?.mark) }
+    var promptField by remember(editor) {
+        val text = editor.restoredText ?: initialPrompt.takeIf { useInitialTarget }.orEmpty()
+        mutableStateOf(TextFieldValue(text, TextRange(text.length)))
+    }
+    val selectedSkills = remember(editor) { mutableStateListOf<String>().apply { addAll(saved?.skills.orEmpty()) } }
+    val attachments = editor.attachments
+    LaunchedEffect(editor) {
+        editor.observe({ promptField.text }) {
+            NewTaskDraft(
+                macId = ownerId, workspaceId = selectedWorkspaceId, agentKind = selectedAgentKind,
+                permission = selectedPermission, todoId = requestedTodoId, model = selectedModelId,
+                effort = selectedEffort, speed = if (fastSpeed) TaskSpeed.FAST else null,
+                allowMax = allowMax, skills = selectedSkills.toList(), mark = presetMark,
+                updatedAtMs = 0L,
+            )
+        }
+    }
+
+    fun selectAgent(kind: String?) {
+        if (selectedAgentKind == kind) return
+        choices.save(ownerId, selectedAgentKind, selectedPermission, presetMark)
+        selectedAgentKind = kind
+        selectedModelId = null
+        selectedEffort = null
+        fastSpeed = false
+        allowMax = false
+        val choice = choices[ownerId, kind]
+        presetMark = choice.mark
+        selectedPermission = choice.permission
+    }
 
     var showSkillPicker by remember { mutableStateOf(false) }
     var showMarkPresetPicker by remember { mutableStateOf(false) }
-    var submitting by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember(editor) { mutableStateOf<String?>(null) }
+    val picker = rememberAgentAttachmentPicker(editor, submitting) { errorMessage = it }
+    val createFailedMsg = stringResource(DesignR.string.could_not_start_the_task)
+    suspend fun load(action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            errorMessage = error.message ?: createFailedMsg
+        }
+    }
 
     // Fetch task options when Mac changes.
-    LaunchedEffect(selectedMacId) {
-        val macId = selectedMacId ?: return@LaunchedEffect
-        runCatching { backend.loadTaskOptions(macId) }
+    LaunchedEffect(selectedMac?.id) {
+        val macId = selectedMac?.id ?: return@LaunchedEffect
+        load { backend.loadTaskOptions(macId) }
     }
 
     // Populate default workspace, agent, and permission once options arrive.
-    LaunchedEffect(options) {
+    LaunchedEffect(editor, options) {
         val opts = options ?: return@LaunchedEffect
-        if (selectedWorkspaceId == null || opts.workspaces.none { it.id == selectedWorkspaceId }) {
+        if (selectedWorkspaceId == null) {
             selectedWorkspaceId = opts.workspaces.firstOrNull()?.id
         }
-        if (selectedAgentKind == null || opts.agents.none { it.kind == selectedAgentKind }) {
-            selectedAgentKind = opts.agents.firstOrNull { it.ready }?.kind ?: opts.agents.firstOrNull()?.kind
+        if (selectedAgentKind == null) {
+            selectAgent(opts.agents.firstOrNull { it.ready }?.kind ?: opts.agents.firstOrNull()?.kind)
         }
         val effectiveAgent = opts.agents.firstOrNull { it.kind == selectedAgentKind }
-        selectedPermission = AgentCapabilityGating.resolveTaskPermission(opts, effectiveAgent, selectedPermission)
+        if (effectiveAgent?.models.orEmpty().none { it.id == selectedModelId }) selectedModelId = null
+        if (selectedEffort !in AgentCapabilityGating.availableEfforts(effectiveAgent, selectedModelId)) selectedEffort = null
+        if (!AgentCapabilityGating.offersPermissionChoice(opts, effectiveAgent)) {
+            selectedPermission = TaskCreate.PERMISSION_DEFAULT
+        }
     }
 
     val selectedWorkspace = options?.workspaces?.firstOrNull { it.id == selectedWorkspaceId }
     val selectedAgent = options?.agents?.firstOrNull { it.kind == selectedAgentKind }
 
     // Fetch workspace todos and skills whenever workspace / agent changes.
-    LaunchedEffect(selectedMacId, selectedWorkspaceId) {
-        val macId = selectedMacId ?: return@LaunchedEffect
-        val wsId = selectedWorkspaceId ?: return@LaunchedEffect
-        runCatching { backend.loadTaskTodos(macId, wsId) }
+    LaunchedEffect(selectedMac?.id, selectedWorkspace?.id) {
+        val macId = selectedMac?.id ?: return@LaunchedEffect
+        val wsId = selectedWorkspace?.id ?: return@LaunchedEffect
+        load { backend.loadTaskTodos(macId, wsId) }
     }
-    LaunchedEffect(selectedMacId, selectedWorkspaceId, selectedAgentKind, selectedMac?.caps?.taskSkills) {
-        val macId = selectedMacId ?: return@LaunchedEffect
-        val wsId = selectedWorkspaceId ?: return@LaunchedEffect
-        val kind = selectedAgentKind ?: return@LaunchedEffect
+    LaunchedEffect(selectedMac?.id, selectedWorkspace?.id, selectedAgent?.kind, selectedMac?.caps?.taskSkills) {
+        val macId = selectedMac?.id ?: return@LaunchedEffect
+        val wsId = selectedWorkspace?.id ?: return@LaunchedEffect
+        val kind = selectedAgent?.kind ?: return@LaunchedEffect
         if (selectedMac?.caps?.taskSkills == true) {
-            runCatching { backend.loadTaskSkills(macId, wsId, kind) }
+            load { backend.loadTaskSkills(macId, wsId, kind) }
         }
     }
 
@@ -245,11 +325,9 @@ private fun NewTaskFormContent(
     }
     val skillsState = skillsKey?.let { engineState.taskSkills[it] }
     val allSkills = (skillsState as? TaskSkillsState.Ready)?.skills?.skills.orEmpty()
-    val workspaceTodos = if (selectedMacId != null && selectedWorkspaceId != null) {
-        engineState.todos(selectedMacId!!, selectedWorkspaceId!!).orEmpty()
-    } else {
-        emptyList()
-    }
+    val todoCatalog = selectedWorkspace?.let { engineState.todos(ownerId, it.id) }
+    val workspaceTodos = todoCatalog.orEmpty()
+    val selectedTodoId = workspaceTodoId(requestedTodoId, originTodo, todoCatalog)
 
     val slashQuery = remember(promptField) {
         SkillSlashParser.detectQuery(
@@ -272,49 +350,36 @@ private fun NewTaskFormContent(
         }
     }
 
-    val tooLargeMsg = stringResource(R.string.agents_attachment_too_large)
     val authCancelledMsg = stringResource(R.string.agents_auth_cancelled)
     val authRequiredMsg = stringResource(R.string.agents_auth_required)
-    val createFailedMsg = stringResource(DesignR.string.could_not_start_the_task)
-
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null || attachments.size >= Wire.MAX_REPLY_ATTACHMENTS) return@rememberLauncherForActivityResult
-        scope.launch {
-            val res = withContext(Dispatchers.IO) { MediaAttachmentHelper.prepareImageAttachment(context, uri) }
-            when (res) {
-                is MediaReadResult.Success -> attachments += UploadSource(
-                    name = res.attachment.name,
-                    mime = res.attachment.mimeType,
-                    data = res.attachment.data,
-                    isImage = true,
-                )
-                is MediaReadResult.TooLarge -> errorMessage = tooLargeMsg
-                is MediaReadResult.Unreadable -> errorMessage = res.reason
-            }
-        }
-    }
-
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || attachments.size >= Wire.MAX_REPLY_ATTACHMENTS) return@rememberLauncherForActivityResult
-        scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                MediaAttachmentHelper.readBoundedFile(context, uri, MediaAttachmentLimits.MAX_ASSET_BYTES)
-            }
-            when (res) {
-                is MediaReadResult.Success -> attachments += UploadSource(
-                    name = res.attachment.name,
-                    mime = res.attachment.mimeType,
-                    data = res.attachment.data,
-                    isImage = res.attachment.mimeType.startsWith("image/"),
-                )
-                is MediaReadResult.TooLarge -> errorMessage = tooLargeMsg
-                is MediaReadResult.Unreadable -> errorMessage = res.reason
-            }
-        }
-    }
-
     val biometricTitle = stringResource(DesignR.string.new_task)
     val biometricSubtitle = stringResource(DesignR.string.confirm_that_it_is_you_before_an_agent_is_started_75159a)
+
+    val payload = if (selectedWorkspace != null && selectedAgent != null) {
+        TaskDraft(
+            workspaceId = selectedWorkspace.id,
+            workspaceName = selectedWorkspace.label,
+            agentKind = selectedAgent.kind,
+            agentLabel = selectedAgent.label,
+            permission = AgentCapabilityGating.resolveTaskPermission(options, selectedAgent, selectedPermission),
+            todoId = selectedTodoId,
+            model = selectedModelId,
+            effort = selectedEffort,
+            modelLabel = selectedAgent.models?.firstOrNull { it.id == selectedModelId }?.label,
+            speed = AgentCapabilityGating.resolveTaskSpeed(selectedAgent, selectedModelId, fastSpeed),
+            allowMax = AgentCapabilityGating.resolveAllowMax(selectedAgent, allowMax),
+            files = attachments.toList(),
+            skills = selectedSkills.toList(),
+            mark = presetMark.takeIf { AgentCapabilityGating.showMarkPresetRow(selectedAgent) },
+            text = promptField.text.trim(),
+        )
+    } else null
+    val issue = when {
+        !validPrompt(promptField.text) -> TaskIssue.PROMPT
+        selectedWorkspaceId != null && selectedWorkspace == null -> TaskIssue.OPTIONS
+        selectedAgentKind != null && selectedAgent == null -> TaskIssue.OPTIONS
+        else -> payload?.let { taskIssue(engineState, ownerId, it) }
+    }
 
     if (showSkillPicker) {
         SkillPickerDialog(
@@ -331,7 +396,7 @@ private fun NewTaskFormContent(
                 val macId = selectedMacId ?: return@SkillPickerDialog
                 val wsId = selectedWorkspaceId ?: return@SkillPickerDialog
                 val kind = selectedAgentKind ?: return@SkillPickerDialog
-                scope.launch { runCatching { backend.loadTaskSkills(macId, wsId, kind, forceReload = true) } }
+                scope.launch { load { backend.loadTaskSkills(macId, wsId, kind, forceReload = true) } }
             },
             onDismiss = { showSkillPicker = false },
         )
@@ -374,28 +439,52 @@ private fun NewTaskFormContent(
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.heading,
             )
-            IconButton(onClick = onDismiss) {
+            IconButton(onClick = onDismiss, enabled = !submitting) {
                 Icon(Icons.Rounded.Close, contentDescription = stringResource(DesignR.string.cancel))
             }
         }
 
-        if (capableMacs.isEmpty()) {
-            EmptyStateView(
-                title = stringResource(R.string.agents_no_mac_ready_title),
-                description = stringResource(R.string.agents_no_mac_ready_desc),
-            )
-            return@Column
+        DropdownPickerRow(
+            label = stringResource(DesignR.string.mac),
+            value = pinnedMac?.name ?: pinnedName.ifBlank { stringResource(DesignR.string.select_a_mac) },
+            options = capableMacs.map { it.id to it.name },
+            enabled = !submitting && !picker.preparing,
+            onSelect = { id ->
+                if (id != ownerId) {
+                    choices.save(ownerId, selectedAgentKind, selectedPermission, presetMark)
+                    seed = if (attachments.isNotEmpty() || promptField.text.isNotEmpty()) {
+                        TaskSeed(NewTaskDraft(id, text = promptField.text), attachments.toList())
+                    } else null
+                    selectedMacId = id
+                }
+            },
+        )
+        DraftSaveWarning(editor)
+        if (editor.openedExistingTask && rejectedTaskId == null) {
+            Text(stringResource(R.string.agents_existing_draft), style = AskHumanTextStyles.footnote)
         }
-
-        if (capableMacs.size > 1) {
-            DropdownPickerRow(
-                label = stringResource(DesignR.string.mac),
-                value = selectedMac?.name ?: stringResource(DesignR.string.select_a_mac),
-                options = capableMacs.map { it.id to it.name },
-                onSelect = { selectedMacId = it },
-            )
+        if (selectedMac == null) {
+            val message = when {
+                selectedMacId == null -> stringResource(R.string.agents_no_mac_ready_desc)
+                pinnedMac == null -> stringResource(R.string.agents_task_mac_missing, pinnedName)
+                pinnedMac.link != MacLink.ONLINE -> stringResource(R.string.agents_task_mac_offline, pinnedMac.name)
+                else -> stringResource(R.string.agents_task_mac_unsupported, pinnedMac.name)
+            }
+            Text(message, color = colors.warningInk, style = AskHumanTextStyles.footnote)
+            selectedWorkspaceId?.let {
+                Text(stringResource(R.string.agents_pinned_workspace, selectedWorkspace?.label ?: it))
+            }
+            if (options == null) {
+                Text(promptField.text, style = AskHumanTextStyles.footnote)
+                attachments.forEach { Text(it.name, style = AskHumanTextStyles.caption2) }
+                Button(onClick = {}, enabled = false) { Text(stringResource(R.string.agents_start_agent_task)) }
+                return@Column
+            }
         }
-
+        if (editor.missingFiles) Text(stringResource(R.string.agents_attachment_unreadable), color = colors.dangerInk)
+        if (options == null) {
+            errorMessage?.let { Text(it, style = AskHumanTextStyles.footnote, color = colors.dangerInk) }
+        }
         when (optionsState) {
             null, TaskOptionsState.Loading -> {
                 Row(
@@ -418,7 +507,7 @@ private fun NewTaskFormContent(
                     TextButton(
                         onClick = {
                             selectedMacId?.let { id ->
-                                scope.launch { backend.loadTaskOptions(id, forceReload = true) }
+                                scope.launch { load { backend.loadTaskOptions(id, forceReload = true) } }
                             }
                         },
                     ) {
@@ -440,15 +529,22 @@ private fun NewTaskFormContent(
                 } else {
                     DropdownPickerRow(
                         label = stringResource(DesignR.string.workspace),
-                        value = selectedWorkspace?.label ?: stringResource(DesignR.string.select_a_project),
+                        value = selectedWorkspace?.label ?: selectedWorkspaceId ?: stringResource(DesignR.string.select_a_project),
                         options = opts.workspaces.map { it.id to "${it.label} (${it.subtitle})" },
-                        onSelect = { selectedWorkspaceId = it },
+                        enabled = !submitting,
+                        onSelect = {
+                            if (selectedWorkspaceId != it) {
+                                selectedWorkspaceId = it
+                                if (requestedTodoId != originTodo) requestedTodoId = null
+                            }
+                        },
                     )
 
                     AgentOptionSelector(
                         agents = opts.agents,
                         selectedKind = selectedAgentKind,
-                        onSelect = { selectedAgentKind = it },
+                        onSelect = ::selectAgent,
+                        enabled = !submitting,
                     )
 
                     // Model / Effort / Max / Speed / Permissions
@@ -458,10 +554,14 @@ private fun NewTaskFormContent(
                             ?: stringResource(DesignR.string.agents_own_setting)
                         DropdownPickerRow(
                             label = stringResource(DesignR.string.model),
+                            enabled = !submitting,
                             value = models.firstOrNull { it.id == selectedModelId }?.label ?: defaultLabel,
                             options = listOf("" to defaultLabel) + models.map { it.id to it.label },
                             onSelect = { id ->
                                 selectedModelId = id.ifEmpty { null }
+                                if (selectedEffort !in AgentCapabilityGating.availableEfforts(selectedAgent, selectedModelId)) {
+                                    selectedEffort = null
+                                }
                                 if (!AgentCapabilityGating.supportsFastSpeed(selectedAgent, selectedModelId)) {
                                     fastSpeed = false
                                 }
@@ -480,12 +580,14 @@ private fun NewTaskFormContent(
                             Spacer(modifier = Modifier.height(6.dp))
                             FlowChipRow {
                                 FilterChip(
+                                    enabled = !submitting,
                                     selected = selectedEffort == null,
                                     onClick = { selectedEffort = null },
                                     label = { Text(stringResource(DesignR.string.str_default)) },
                                 )
                                 efforts.forEach { effort ->
                                     FilterChip(
+                                        enabled = !submitting,
                                         selected = selectedEffort == effort,
                                         onClick = { selectedEffort = effort },
                                         label = { Text(effort) },
@@ -507,7 +609,7 @@ private fun NewTaskFormContent(
                                     color = colors.heading,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Switch(checked = allowMax, onCheckedChange = { allowMax = it })
+                                Switch(enabled = !submitting, checked = allowMax, onCheckedChange = { allowMax = it })
                             }
                         }
                     }
@@ -530,7 +632,7 @@ private fun NewTaskFormContent(
                                         color = colors.secondaryForeground,
                                     )
                                 }
-                                Switch(checked = fastSpeed, onCheckedChange = { fastSpeed = it })
+                                Switch(enabled = !submitting, checked = fastSpeed, onCheckedChange = { fastSpeed = it })
                             }
                         }
                     }
@@ -564,6 +666,7 @@ private fun NewTaskFormContent(
                                 )
                                 DropdownPickerRow(
                                     label = stringResource(DesignR.string.permissions),
+                                    enabled = !submitting,
                                     value = permOptions.firstOrNull { it.first == selectedPermission }?.second
                                         ?: permOptions.first().second,
                                     options = permOptions,
@@ -581,14 +684,15 @@ private fun NewTaskFormContent(
                         }
                     }
 
-                    if (workspaceTodos.isNotEmpty()) {
+                    if (workspaceTodos.isNotEmpty() || selectedTodoId != null) {
                         val activeTodo = workspaceTodos.firstOrNull { it.id == selectedTodoId }
                         val noneLabel = stringResource(DesignR.string.none)
                         DropdownPickerRow(
                             label = stringResource(R.string.agents_start_from_todo),
-                            value = activeTodo?.text ?: noneLabel,
+                            enabled = !submitting,
+                            value = activeTodo?.text ?: selectedTodoId ?: noneLabel,
                             options = listOf("" to noneLabel) + workspaceTodos.map { it.id to it.text },
-                            onSelect = { id -> selectedTodoId = id.ifEmpty { null } },
+                            onSelect = { id -> requestedTodoId = id.ifEmpty { null } },
                         )
                     }
 
@@ -601,7 +705,7 @@ private fun NewTaskFormContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { showMarkPresetPicker = true },
+                                    .clickable(enabled = !submitting) { showMarkPresetPicker = true },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -627,7 +731,7 @@ private fun NewTaskFormContent(
                                     )
                                 }
                                 if (presetMark != null) {
-                                    IconButton(onClick = { presetMark = null }) {
+                                    IconButton(onClick = { presetMark = null }, enabled = !submitting) {
                                         Icon(Icons.Rounded.Close, contentDescription = stringResource(DesignR.string.clear_mark))
                                     }
                                 } else {
@@ -652,6 +756,7 @@ private fun NewTaskFormContent(
                             if (selectedMac?.caps?.taskSkills == true) {
                                 TextButton(
                                     onClick = { showSkillPicker = true },
+                                    enabled = !submitting,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 ) {
                                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -668,6 +773,7 @@ private fun NewTaskFormContent(
                                     FilterChip(
                                         selected = true,
                                         onClick = { selectedSkills.remove(name) },
+                                        enabled = !submitting,
                                         label = { Text("/$name") },
                                         trailingIcon = {
                                             Icon(
@@ -684,6 +790,7 @@ private fun NewTaskFormContent(
                         Spacer(modifier = Modifier.height(6.dp))
                         OutlinedTextField(
                             value = promptField,
+                            enabled = !submitting,
                             onValueChange = { promptField = it },
                             placeholder = { Text(stringResource(R.string.agents_prompt_placeholder)) },
                             minLines = 3,
@@ -693,7 +800,14 @@ private fun NewTaskFormContent(
                                 .semantics { testTag = "new-task-prompt" },
                         )
 
-                        if (inlineSkillSuggestions.isNotEmpty() && slashQuery != null) {
+                        if (selectedSkills.size >= Wire.MAX_TASK_SKILLS) {
+                            Text(
+                                stringResource(R.string.agents_skills_limit, Wire.MAX_TASK_SKILLS),
+                                style = AskHumanTextStyles.caption2,
+                                color = colors.secondaryForeground,
+                            )
+                        }
+                        if (!submitting && inlineSkillSuggestions.isNotEmpty() && slashQuery != null) {
                             Spacer(modifier = Modifier.height(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -710,13 +824,9 @@ private fun NewTaskFormContent(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    if (skill.name !in selectedSkills && selectedSkills.size < Wire.MAX_TASK_SKILLS) {
-                                                        selectedSkills.add(skill.name)
-                                                    }
-                                                    val (nextText, nextCursor) = SkillSlashParser.consumeSlashToken(
-                                                        promptField.text,
-                                                        slashQuery,
-                                                    )
+                                                    val (nextText, nextCursor) = SkillSlashParser.pick(
+                                                        selectedSkills, skill.name, promptField.text, slashQuery,
+                                                    ) ?: return@clickable
                                                     promptField = TextFieldValue(nextText, TextRange(nextCursor))
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -745,57 +855,62 @@ private fun NewTaskFormContent(
                             }
                         }
 
-                        if (opts.attachmentsSupported != false) {
+                        if (picker.preparing) Text(stringResource(R.string.agents_preparing_attachment))
+                        if (opts.attachmentsSupported == true) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
-                                    onClick = {
-                                        imagePicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                        )
-                                    },
-                                    enabled = attachments.size < Wire.MAX_REPLY_ATTACHMENTS,
+                                    onClick = picker.photo,
+                                    enabled = picker.enabled,
                                 ) {
                                     Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(stringResource(R.string.agents_photo))
                                 }
                                 OutlinedButton(
-                                    onClick = { filePicker.launch(arrayOf("*/*")) },
-                                    enabled = attachments.size < Wire.MAX_REPLY_ATTACHMENTS,
+                                    onClick = picker.file,
+                                    enabled = picker.enabled,
                                 ) {
                                     Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(stringResource(R.string.agents_file))
                                 }
                             }
-                            if (attachments.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                FlowChipRow {
-                                    attachments.forEachIndexed { idx, file ->
-                                        FilterChip(
-                                            selected = true,
-                                            onClick = { attachments.removeAt(idx) },
-                                            label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            trailingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.Close,
-                                                    contentDescription = stringResource(R.string.agents_remove_cd),
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                            },
-                                        )
-                                    }
+                        }
+                        if (attachments.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            FlowChipRow {
+                                attachments.forEachIndexed { idx, file ->
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { attachments.removeAt(idx) },
+                                        enabled = !submitting,
+                                        label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        trailingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = stringResource(R.string.agents_remove_cd),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        },
+                                    )
                                 }
                             }
                         }
                     }
 
-                    errorMessage?.let { err ->
-                        Text(err, style = AskHumanTextStyles.footnote, color = colors.dangerInk)
+                    errorMessage?.let { Text(it, style = AskHumanTextStyles.footnote, color = colors.dangerInk) }
+                    if (issue != null && issue != TaskIssue.DESTINATION) {
+                        Text(stringResource(issue.messageId()), color = colors.dangerInk, style = AskHumanTextStyles.footnote)
                     }
-
-                    val canSubmit = selectedMacId != null &&
+                    if (selectedMac != null && selectedWorkspace != null) {
+                        Text(
+                            text = "${selectedMac.name} · ${selectedWorkspace.label}",
+                            style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.heading,
+                        )
+                    }
+                    val canSubmit = selectedMac != null && payload != null && issue == null &&
                         AgentCapabilityGating.canSubmitTask(
                             options = opts,
                             hasWorkspace = selectedWorkspace != null,
@@ -803,57 +918,46 @@ private fun NewTaskFormContent(
                             promptText = promptField.text,
                             selectedTodoId = selectedTodoId,
                             selectedSkills = selectedSkills,
-                            submitting = submitting,
+                            submitting = submitting || picker.preparing,
                         )
-
                     Button(
                         onClick = {
-                            val macId = selectedMacId ?: return@Button
-                            val ws = selectedWorkspace ?: return@Button
-                            val ag = selectedAgent ?: return@Button
+                            val draft = payload ?: return@Button
+                            val activity = context.findFragmentActivity()
+                            if (activity == null) {
+                                errorMessage = authRequiredMsg
+                                return@Button
+                            }
+                            taskIssue(backend.state.value, ownerId, draft)?.let {
+                                errorMessage = context.getString(it.messageId())
+                                return@Button
+                            }
+                            onSubmitting(true)
+                            errorMessage = null
                             scope.launch {
-                                submitting = true
-                                errorMessage = null
                                 try {
-                                    val activity = context.findFragmentActivity()
-                                    if (activity != null) {
-                                        val auth = AndroidBiometricGate.confirm(
-                                            activity = activity,
-                                            title = biometricTitle,
-                                            subtitle = biometricSubtitle,
-                                        )
-                                        if (!auth.isAllowed) {
-                                            errorMessage = when (auth) {
-                                                is BiometricOutcome.Cancelled -> authCancelledMsg
-                                                is BiometricOutcome.Failed -> auth.message
-                                                else -> authRequiredMsg
-                                            }
-                                            return@launch
+                                    val auth = AndroidBiometricGate.confirm(activity, biometricTitle, biometricSubtitle)
+                                    if (!auth.isAllowed) {
+                                        errorMessage = when (auth) {
+                                            is BiometricOutcome.Cancelled -> authCancelledMsg
+                                            is BiometricOutcome.Failed -> auth.message
+                                            else -> authRequiredMsg
                                         }
+                                        return@launch
                                     }
-                                    val draft = TaskDraft(
-                                        workspaceId = ws.id,
-                                        workspaceName = ws.label,
-                                        agentKind = ag.kind,
-                                        agentLabel = ag.label,
-                                        permission = AgentCapabilityGating.resolveTaskPermission(opts, ag, selectedPermission),
-                                        todoId = selectedTodoId,
-                                        model = selectedModelId,
-                                        effort = selectedEffort,
-                                        modelLabel = ag.models?.firstOrNull { it.id == selectedModelId }?.label,
-                                        speed = AgentCapabilityGating.resolveTaskSpeed(ag, selectedModelId, fastSpeed),
-                                        allowMax = AgentCapabilityGating.resolveAllowMax(ag, allowMax),
-                                        files = attachments.toList(),
-                                        skills = selectedSkills.toList(),
-                                        mark = if (AgentCapabilityGating.showMarkPresetRow(ag)) presetMark else null,
-                                        text = promptField.text.trim(),
-                                    )
-                                    val taskId = backend.createTask(macId, draft)
-                                    onTaskCreated(taskId)
-                                } catch (err: Throwable) {
-                                    errorMessage = err.message ?: createFailedMsg
+                                    taskIssue(backend.state.value, ownerId, draft)?.let {
+                                        errorMessage = context.getString(it.messageId())
+                                        return@launch
+                                    }
+                                    val taskId = backend.createTask(ownerId, draft)
+                                    editor.finishTask()
+                                    onTaskCreated(taskId, draft)
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Exception) {
+                                    errorMessage = error.message ?: createFailedMsg
                                 } finally {
-                                    submitting = false
+                                    onSubmitting(false)
                                 }
                             }
                         },
@@ -880,10 +984,21 @@ private fun NewTaskFormContent(
     }
 }
 
+private fun TaskIssue.messageId() = when (this) {
+    TaskIssue.DESTINATION -> R.string.agents_no_mac_ready_desc
+    TaskIssue.OPTIONS -> R.string.agents_task_options_changed
+    TaskIssue.PROMPT -> R.string.agents_prompt_invalid
+    TaskIssue.MAX -> R.string.agents_max_required
+    TaskIssue.TODO -> R.string.agents_todo_invalid
+    TaskIssue.SKILLS -> R.string.agents_skills_invalid
+    TaskIssue.ATTACHMENTS -> R.string.agents_attachments_unsupported
+}
+
 @Composable
 private fun AgentOptionSelector(
     agents: List<AgentOption>,
     selectedKind: String?,
+    enabled: Boolean,
     onSelect: (String) -> Unit,
 ) {
     val colors = AskHumanTheme.colors
@@ -909,7 +1024,7 @@ private fun AgentOptionSelector(
                         color = if (chosen) colors.accent.copy(alpha = 0.14f) else colors.secondaryBackground,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = option.ready) { onSelect(option.kind) },
+                            .clickable(enabled = enabled && option.ready) { onSelect(option.kind) },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -947,6 +1062,7 @@ private fun DropdownPickerRow(
     label: String,
     value: String,
     options: List<Pair<String, String>>,
+    enabled: Boolean = true,
     onSelect: (String) -> Unit,
 ) {
     val colors = AskHumanTheme.colors
@@ -957,7 +1073,7 @@ private fun DropdownPickerRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = options.isNotEmpty()) { expanded = true },
+                    .clickable(enabled = enabled && options.isNotEmpty()) { expanded = true },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -1066,7 +1182,9 @@ private fun SkillPickerDialog(
                         AHCard(
                             padding = 10.dp,
                             tint = if (picked) colors.accent else null,
-                            modifier = Modifier.clickable { onToggle(skill.name) },
+                            modifier = Modifier.clickable(enabled = picked || selectedNames.size < Wire.MAX_TASK_SKILLS) {
+                                onToggle(skill.name)
+                            },
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
@@ -1108,11 +1226,45 @@ fun TaskProgressScreen(
     onBack: () -> Unit,
     onOpenAgent: (macId: String, agentKey: String) -> Unit,
     modifier: Modifier = Modifier,
+    draftStore: DraftStore? = null,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val isScrolled = rememberIsHeaderScrolled(scrollState)
+    val engine by backend.state.collectAsStateWithLifecycle()
+    val session = agentsViewModel(backend)
+    var editing by rememberSaveable(task?.id) { mutableStateOf(false) }
+    val rejected = task?.takeIf { it.isConfirmedRejection }
+    val draft = rejected?.let { session.taskDrafts[it.id] }
+    var storedEdit by remember(draftStore, rejected?.id) { mutableStateOf(false) }
+    LaunchedEffect(draftStore, rejected?.id, draft != null) {
+        if (draftStore != null && rejected != null && draft == null) {
+            storedEdit = withContext(Dispatchers.IO) {
+                draftStore.flush()
+                draftStore.newTaskDraft(rejected.macId, rejectedDraftKey(rejected.id)) != null
+            }
+        }
+    }
+    val canEdit = draft != null || storedEdit
+    if (editing && rejected != null && canEdit) {
+        NewTaskSheet(
+            engineState = engine,
+            backend = backend,
+            preferredMacId = rejected.macId,
+            draftStore = draftStore,
+            rejectedDraft = draft,
+            rejectedTaskId = rejected.id,
+            onDismiss = { editing = false },
+            onTaskCreated = {
+                editing = false
+                scope.launch {
+                    backend.dismissTask(rejected.id)
+                    onBack()
+                }
+            },
+        )
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -1147,6 +1299,9 @@ fun TaskProgressScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AHCard {
+                engine.macs.firstOrNull { it.id == task.macId }?.let {
+                    Text(it.name, style = AskHumanTextStyles.footnote, color = colors.secondaryForeground)
+                }
                 Text(
                     text = "${task.agentLabel} · ${task.workspace}",
                     style = MaterialTheme.typography.titleMedium,
@@ -1172,14 +1327,12 @@ fun TaskProgressScreen(
                 }
             }
 
-            // 3-stage launch indicator: Sent -> Creating session -> Live
-            val stageIndex = when (task.stage) {
-                "sending" -> 0
-                "starting", "launched" -> if (task.agentKey != null) 2 else 1
-                "watching" -> 2
-                else -> 1
-            }
-            val failed = task.stage == "failed" || task.stage == "lost" || task.stage == "unmatched"
+            val created = session.creationComplete(task)
+            val sending = task.stage == "sending"
+            val failed = task.isConfirmedRejection
+            val busy = task.id in session.retrying
+            val online = engine.macs.any { it.id == task.macId && it.link == MacLink.ONLINE }
+            val retryFailed = stringResource(DesignR.string.could_not_start_the_task)
             val hostLabel = when (task.launchLocation) {
                 TaskLaunchLocation.TERMINAL -> stringResource(DesignR.string.creating_a_session_in_a_terminal)
                 TaskLaunchLocation.CODEX_DESKTOP -> stringResource(DesignR.string.creating_a_session_in_codex_desktop)
@@ -1192,26 +1345,47 @@ fun TaskProgressScreen(
             AHCard {
                 TaskStageRow(
                     title = stringResource(DesignR.string.sent_to_your_mac),
-                    done = stageIndex > 0,
-                    active = stageIndex == 0 && !failed,
+                    done = created || (!sending && !task.canRetry),
+                    active = sending && !created,
                     failed = false,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 TaskStageRow(
                     title = hostLabel,
-                    done = stageIndex > 1,
-                    active = stageIndex == 1 && !failed,
+                    done = created,
+                    active = !created && !sending && !task.isFinal && !task.canRetry,
                     failed = failed,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 TaskStageRow(
-                    title = stringResource(DesignR.string.waiting_for_the_session_to_appear),
+                    title = stringResource(if (task.unmatched) R.string.agents_check_mac else R.string.agents_waiting_for_agent),
                     done = task.foundAgent,
-                    active = stageIndex == 2 && !task.foundAgent && !failed,
+                    active = created && !task.foundAgent && !task.unmatched,
                     failed = false,
                 )
             }
 
+            if (task.unmatched) {
+                Text(
+                    stringResource(DesignR.string.no_session_appeared_within_a_minute_check_whether_7e83e8),
+                    color = colors.warningInk,
+                )
+            }
+            if (task.canRetry) {
+                Text(
+                    session.retryErrors[task.id] ?: stringResource(
+                        when {
+                            !online -> DesignR.string.mac_offline
+                            created -> R.string.agents_task_match_unconfirmed
+                            else -> R.string.agents_task_unconfirmed
+                        },
+                    ),
+                    color = colors.warningInk,
+                )
+            }
+            if (task.stage == "failed" && !failed && !task.canRetry) {
+                Text(stringResource(R.string.agents_check_mac), color = colors.warningInk)
+            }
             if (failed && !task.reason.isNullOrBlank()) {
                 AHCard(tint = colors.danger) {
                     Text(
@@ -1240,13 +1414,20 @@ fun TaskProgressScreen(
             ) {
                 if (task.canRetry) {
                     Button(
-                        onClick = { scope.launch { backend.retryTask(task.id) } },
+                        onClick = { session.retry(backend, task, retryFailed) },
+                        enabled = online && !busy,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(DesignR.string.try_again))
                     }
                 }
+                if (canEdit) {
+                    Button(onClick = { editing = true }, modifier = Modifier.weight(1f)) {
+                        Text(stringResource(DesignR.string.edit_task))
+                    }
+                }
                 OutlinedButton(
+                    enabled = !busy,
                     onClick = {
                         scope.launch {
                             backend.dismissTask(task.id)

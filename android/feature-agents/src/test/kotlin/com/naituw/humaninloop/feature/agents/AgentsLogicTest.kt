@@ -3,9 +3,18 @@ package com.naituw.humaninloop.feature.agents
 import com.naituw.humaninloop.design.CollaborationRailKind
 import com.naituw.humaninloop.design.MarkIconRegistry
 import com.naituw.humaninloop.engine.AgentItem
+import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
+import com.naituw.humaninloop.engine.TaskDraft
+import com.naituw.humaninloop.engine.TaskOptionsState
 import com.naituw.humaninloop.engine.TaskProgress
+import com.naituw.humaninloop.engine.TaskSkillsKey
+import com.naituw.humaninloop.engine.TaskSkillsState
+import com.naituw.humaninloop.engine.UploadSource
+import com.naituw.humaninloop.engine.WatchFrameData
+import com.naituw.humaninloop.engine.WatchLatestText
+import com.naituw.humaninloop.engine.WatchTextPresentation
 import com.naituw.humaninloop.protocol.AgentOption
 import com.naituw.humaninloop.protocol.AgentView
 import com.naituw.humaninloop.protocol.Caps
@@ -13,11 +22,15 @@ import com.naituw.humaninloop.protocol.DefaultModel
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.ModelOption
 import com.naituw.humaninloop.protocol.ProjectRef
+import com.naituw.humaninloop.protocol.SkillDeliveryMode
 import com.naituw.humaninloop.protocol.SkillOption
 import com.naituw.humaninloop.protocol.SkillScope
 import com.naituw.humaninloop.protocol.TaskCreate
 import com.naituw.humaninloop.protocol.TaskOptions
+import com.naituw.humaninloop.protocol.TaskSkills
 import com.naituw.humaninloop.protocol.TaskSpeed
+import com.naituw.humaninloop.protocol.TodoOption
+import com.naituw.humaninloop.protocol.WorkspaceOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -347,6 +360,16 @@ class AgentsLogicTest {
 
         assertEquals(true to null, AgentCapabilityGating.sessionMarkEditAvailability(onlineSupported))
         assertNull(AgentCapabilityGating.sessionMarkEditBlockReason(onlineSupported))
+        assertNull(AgentCapabilityGating.sessionMarkDisabledReasonRes(onlineSupported))
+        assertEquals(R.string.agents_mac_not_available, AgentCapabilityGating.sessionMarkDisabledReasonRes(null))
+        assertEquals(
+            R.string.agents_mark_edit_offline,
+            AgentCapabilityGating.sessionMarkDisabledReasonRes(offlineSupported),
+        )
+        assertEquals(
+            R.string.agents_mark_edit_unsupported,
+            AgentCapabilityGating.sessionMarkDisabledReasonRes(onlineUnsupported),
+        )
 
         val (unsupportedOk, unsupportedReason) = AgentCapabilityGating.sessionMarkEditAvailability(onlineUnsupported)
         assertFalse(unsupportedOk)
@@ -465,6 +488,163 @@ class AgentsLogicTest {
         assertEquals("A", letterDisplay.glyph)
         assertFalse(MarkIconRegistry.isIconGlyph(letterDisplay.glyph))
         assertEquals("blue", letterDisplay.color)
+    }
+
+    @Test
+    fun pinnedMacSurvivesDisconnectionAndUnrelatedChanges() {
+        val a = makeMac("a")
+        val b = makeMac("b")
+        assertEquals("a", taskDestinationId(null, listOf(a, b)))
+        assertEquals("b", taskDestinationId("b", listOf(a.copy(pendingCount = 4), b)))
+        assertEquals("b", taskDestinationId("b", listOf(a, b.copy(link = MacLink.MAC_OFFLINE))))
+        assertEquals("b", taskDestinationId("b", listOf(a)))
+        assertEquals("b", taskDestinationId("b", listOf(a, makeMac("b", newTask = false))))
+    }
+
+    @Test
+    fun humanWaitsHaveTheirOwnCountAndLinkToAWorkingSupervisor() {
+        val root = makeAgent(key = "root", sessionId = "r", state = "working")
+        val waiting = makeAgent(key = "wait", sessionId = "w", state = "waiting", supervisorSessionId = "r")
+        val worker = makeAgent(key = "worker", sessionId = "s", state = "working", parentSessionId = "w", silent = true)
+        val silent = makeAgent(key = "silent", sessionId = "a", state = "waiting", silent = true)
+        val sections = AgentTreeBuilder.buildSections(listOf(root, waiting, worker, silent))
+        val group = sections.single { it.kind == AgentSectionKind.WAITING }
+        assertEquals(1, group.count)
+        assertEquals(listOf(waiting, worker), group.rows.map { it.agent })
+        assertEquals(root, group.rows.first().lineageParent)
+        assertEquals(4, sections.sumOf { it.rows.size })
+    }
+
+    @Test
+    fun ancestorRailsStopAtLastBranchAndKeepAdoptionStyle() {
+        val root = makeAgent(key = "r", sessionId = "r", state = "working")
+        fun child(id: String, parent: String) =
+            makeAgent(key = id, sessionId = id, state = "working", supervisorSessionId = parent)
+        val rows = AgentTreeBuilder.buildSections(
+            listOf(root, child("a", "r"), child("aa", "a"), child("b", "r"), child("bb", "b")),
+        ).single().rows
+        assertEquals(listOf(CollaborationRailKind.Dashed), rows[2].ancestorRails)
+        assertEquals(listOf(null), rows[4].ancestorRails)
+    }
+
+    @Test
+    fun permissionAndMarkChoicesStayWithTheirMacAndAgent() {
+        val choices = TaskAgentChoices()
+        val mark = MarkView("A", "red")
+        choices.save("one", "codex", TaskCreate.PERMISSION_YOLO, mark)
+        assertEquals(TaskCreate.PERMISSION_DEFAULT, choices["two", "codex"].permission)
+        assertEquals(TaskCreate.PERMISSION_DEFAULT, choices["one", "claude"].permission)
+        assertNull(choices["one", "claude"].mark)
+        assertEquals(TaskCreate.PERMISSION_YOLO, choices["one", "codex"].permission)
+        assertEquals(mark, choices["one", "codex"].mark)
+    }
+
+    @Test
+    fun aNinthSkillCannotConsumeTheSlashToken() {
+        val selected = (1..8).map { "skill-$it" }.toMutableList()
+        val query = SkillSlashParser.detectQuery("do /next", 8)!!
+        assertNull(SkillSlashParser.pick(selected, "next", "do /next", query))
+        assertEquals(8, selected.size)
+        selected.removeAt(0)
+        assertEquals("do " to 3, SkillSlashParser.pick(selected, "next", "do /next", query))
+        assertEquals("next", selected.last())
+    }
+
+    @Test
+    fun titleSyncOnlyReportsSuccessWhenEveryLayerIsDone() {
+        assertEquals(TitleSyncState.DONE, titleSyncState("done"))
+        assertEquals(TitleSyncState.FAILED, titleSyncState("failed"))
+        assertEquals(TitleSyncState.SKIPPED, titleSyncState("skipped"))
+        assertEquals(TitleSyncState.UNSUPPORTED, titleSyncState("unsupported"))
+        assertEquals(TitleSyncState.UNKNOWN, titleSyncState("future"))
+        assertEquals(TitleSyncSummary.SYNCED, titleSyncSummary(listOf("done", "done")))
+        assertEquals(TitleSyncSummary.FAILED, titleSyncSummary(listOf("done", "failed")))
+        assertEquals(TitleSyncSummary.PARTIAL, titleSyncSummary(listOf("done", "unsupported")))
+        assertEquals(TitleSyncSummary.SAVED, titleSyncSummary(listOf("skipped")))
+        assertEquals(TitleSyncSummary.SAVED, titleSyncSummary(emptyList()))
+    }
+
+    @Test
+    fun unmatchedStaysInStartingWithoutRetry() {
+        val task = TaskProgress("id", "mac", "app", "agent", "text", "unmatched", createdAtMs = 0)
+        assertFalse(task.canRetry)
+        assertEquals(task, AgentTreeBuilder.buildSections(emptyList(), listOf(task)).single().startingTasks.single())
+    }
+
+    @Test
+    fun todoLaunchKeepsItsIntentUntilTheSelectedWorkspaceResolves() {
+        val matching = listOf(TodoOption("initial", "Start here"))
+        val other = listOf(TodoOption("other", "Unrelated"))
+        assertEquals("initial", workspaceTodoId("initial", "initial", null))
+        assertEquals("initial", workspaceTodoId("initial", "initial", matching))
+        assertNull(workspaceTodoId("initial", "initial", other))
+        assertNull(workspaceTodoId("initial", "initial", emptyList()))
+        assertNull(workspaceTodoId(null, "initial", matching))
+        assertEquals("other", workspaceTodoId("other", "initial", other))
+    }
+
+    @Test
+    fun preflightRequiresTheExactMacProjectAgentAndCatalog() {
+        val mac = makeMac("a").let { it.copy(caps = it.caps.copy(taskSkills = true)) }
+        val agent = makeAgentOption(kind = "cursor", maxControl = true,
+            models = listOf(ModelOption("big", "Big", maxRequired = true)))
+        val options = TaskOptions(
+            enabled = true, permissionMode = "ask", agents = listOf(agent),
+            workspaces = listOf(WorkspaceOption("one", "One", ""), WorkspaceOption("two", "Two", "")),
+            attachmentsSupported = true,
+        )
+        val key = TaskSkillsKey("a", "one", "cursor")
+        val catalog = TaskSkills(
+            "query", "one", "cursor", "ok", SkillDeliveryMode.GUIDED_ALL,
+            skills = listOf(SkillOption(name = "check", scope = SkillScope.PROJECT)),
+        )
+        val state = EngineState(
+            macs = listOf(mac),
+            taskOptions = mapOf("a" to TaskOptionsState.Ready(options)),
+            taskTodos = mapOf(EngineState.todosKey("a", "one") to listOf(TodoOption("todo", "Do this"))),
+            taskSkills = mapOf(key to TaskSkillsState.Ready(catalog)),
+        )
+        val draft = TaskDraft(
+            "one", "One", "cursor", "Cursor", TaskCreate.PERMISSION_DEFAULT,
+            text = "Check", todoId = "todo", skills = listOf("check"),
+            files = listOf(UploadSource("file", "text/plain", byteArrayOf(1), false)),
+        )
+        assertNull(taskIssue(state, "a", draft))
+        assertEquals(TaskIssue.DESTINATION, taskIssue(state, "b", draft))
+        assertEquals(TaskIssue.TODO, taskIssue(state, "a", draft.copy(workspaceId = "two")))
+        assertEquals(TaskIssue.SKILLS, taskIssue(state, "a", draft.copy(workspaceId = "two", todoId = null)))
+        assertEquals(TaskIssue.SKILLS, taskIssue(state, "a", draft.copy(skills = listOf("absent"))))
+        assertEquals(TaskIssue.SKILLS, taskIssue(state.copy(taskSkills = mapOf(key to TaskSkillsState.Loading)), "a", draft))
+        val wrongCatalog = state.copy(taskSkills = mapOf(key to TaskSkillsState.Ready(catalog.copy(agentKind = "other"))))
+        assertEquals(TaskIssue.SKILLS, taskIssue(wrongCatalog, "a", draft))
+        val disabled = state.copy(taskOptions = mapOf("a" to TaskOptionsState.Ready(options.copy(attachmentsSupported = false))))
+        assertEquals(TaskIssue.ATTACHMENTS, taskIssue(disabled, "a", draft))
+        assertEquals(TaskIssue.MAX, taskIssue(state, "a", draft.copy(model = "big")))
+        assertNull(taskIssue(state, "a", draft.copy(model = "big", allowMax = true)))
+        assertEquals(TaskIssue.PROMPT, taskIssue(state, "a", draft.copy(text = "x".repeat(3001))))
+        assertTrue(validPrompt("\uD840\uDC00".repeat(3000)))
+        assertFalse(validPrompt("a\u0000b"))
+    }
+
+    @Test
+    fun structuredAndLegacyTextBothWaitThreeSecondsAfterAQuickSwipe() {
+        val structured = WatchLatestText("message", "1", "assistant", "New")
+        val legacy = WatchFrameData("working", text = "New")
+        for (frame in listOf(legacy, legacy.copy(latestText = structured, text = "Old fallback"))) {
+            val initial = WatchTextPresentation().receive(WatchFrameData("working", text = "Old").readingText(), 0)
+            val held = initial.touchBegan().receive(frame.readingText(), 11_000).touchEnded(11_050)
+            assertEquals("Old", held.tick(14_049).displayed?.text)
+            assertEquals("New", held.tick(14_050).displayed?.text)
+        }
+    }
+
+    @Test
+    fun onlyConfirmedRejectionsCanBeEditedAsNewTasks() {
+        val failed = TaskProgress("task", "mac", "app", "Agent", "", "failed", createdAtMs = 0)
+        assertTrue(failed.copy(reason = "workspaceExpired").isConfirmedRejection)
+        assertFalse(failed.copy(reason = "interrupted").isConfirmedRejection)
+        assertFalse(failed.copy(reason = "conflict").isConfirmedRejection)
+        assertFalse(failed.copy(reason = "connection").isConfirmedRejection)
     }
 
     // MARK: Fixtures

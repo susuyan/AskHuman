@@ -1,11 +1,19 @@
 package com.naituw.humaninloop.feature.agents
 
+import androidx.annotation.StringRes
 import com.naituw.humaninloop.design.CollaborationRailKind
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.engine.AgentItem
+import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
+import com.naituw.humaninloop.engine.TaskDraft
+import com.naituw.humaninloop.engine.TaskOptionsState
 import com.naituw.humaninloop.engine.TaskProgress
+import com.naituw.humaninloop.engine.TaskSkillsKey
+import com.naituw.humaninloop.engine.TaskSkillsState
+import com.naituw.humaninloop.engine.WatchFrameData
+import com.naituw.humaninloop.engine.WatchLatestText
 import com.naituw.humaninloop.protocol.AgentOption
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.SkillOption
@@ -13,6 +21,7 @@ import com.naituw.humaninloop.protocol.SkillScope
 import com.naituw.humaninloop.protocol.TaskCreate
 import com.naituw.humaninloop.protocol.TaskOptions
 import com.naituw.humaninloop.protocol.TaskSpeed
+import com.naituw.humaninloop.protocol.TodoOption
 import com.naituw.humaninloop.protocol.Wire
 
 /**
@@ -47,20 +56,33 @@ data class AgentTreeRow(
     val isDetachedProvenance: Boolean,
     val isSubAgent: Boolean,
     val spawnLabel: String?,
+    val ancestorRails: List<CollaborationRailKind?> = emptyList(),
+    val lineageParent: AgentItem? = null,
 ) {
     /**
      * Per Architecture Invariant D13, orange attention indicators are strictly reserved for
      * sessions actively waiting for the human (never supervised children waiting on parent or silent sessions).
      */
     val requiresHumanAttention: Boolean
-        get() = agent.isWaiting && !isWaitingForParent && !isSilent
+        get() = agent.waitsForHuman
 }
 
 data class AgentSectionGroup(
     val kind: AgentSectionKind,
     val rows: List<AgentTreeRow> = emptyList(),
     val startingTasks: List<TaskProgress> = emptyList(),
-)
+) {
+    val count: Int
+        get() = when (kind) {
+            AgentSectionKind.STARTING -> startingTasks.size
+            AgentSectionKind.WAITING -> rows.filter { it.requiresHumanAttention }
+                .distinctBy { it.agent.macId to (it.agent.view.waitingRequestId ?: it.agent.agentKey) }.size
+            else -> rows.size
+        }
+}
+
+internal val AgentItem.waitsForHuman: Boolean
+    get() = isWaiting && !view.waitingSupervisor && !view.silent
 
 /**
  * Builds grouped, cycle-safe collaboration tree sections for [AgentsScreen].
@@ -88,7 +110,7 @@ object AgentTreeBuilder {
             agents
         }
         val filteredTasks = tasks.filter { task ->
-            (macFilterId == null || task.macId == macFilterId) && (task.isActive || task.canRetry)
+            (macFilterId == null || task.macId == macFilterId) && (task.isActive || task.canRetry || task.unmatched || task.stage == "failed")
         }
 
         val byMacAndSession = filteredAgents.associateBy { it.macId to it.view.sessionId }
@@ -136,9 +158,14 @@ object AgentTreeBuilder {
 
         val itemById = filteredAgents.associateBy { it.id }
         val roots = mutableListOf<AgentItem>()
+        val promoted = mutableMapOf<String, AgentItem>()
         for (item in filteredAgents) {
             val att = validAttachments[item.id]
-            if (att != null && itemById.containsKey(att.parentId)) {
+            val parent = att?.let { itemById[it.parentId] }
+            if (item.waitsForHuman && parent != null && !parent.waitsForHuman) {
+                promoted[item.id] = parent
+                roots.add(item)
+            } else if (att != null && parent != null) {
                 childrenByParent.getOrPut(att.parentId) { mutableListOf() }.add(item to att.railKind)
             } else {
                 roots.add(item)
@@ -153,8 +180,8 @@ object AgentTreeBuilder {
         )
 
         fun sectionFor(agent: AgentItem): AgentSectionKind = when {
-            agent.isWaiting -> AgentSectionKind.WAITING
-            agent.isWorking -> AgentSectionKind.WORKING
+            agent.waitsForHuman -> AgentSectionKind.WAITING
+            agent.isWorking || agent.isWaiting -> AgentSectionKind.WORKING
             agent.isIdle -> AgentSectionKind.IDLE
             else -> AgentSectionKind.ENDED
         }
@@ -165,13 +192,14 @@ object AgentTreeBuilder {
             railKind: CollaborationRailKind?,
             hasMoreSiblings: Boolean,
             target: MutableList<AgentTreeRow>,
+            ancestors: List<CollaborationRailKind?> = emptyList(),
         ) {
             val view = agent.view
             val isNested = depth > 0
             val isSilent = view.silent
             val isSupervised = view.supervisorSessionId != null
             val isWaitingForParent = view.waitingSupervisor
-            val isDetachedProvenance = view.parentSessionId != null && !isNested && !isSilent
+            val isDetachedProvenance = view.parentSessionId != null && !isNested && !isSilent && agent.id !in promoted
             val isSubAgent = view.parentSessionId != null && isNested && !isSilent && !isSupervised
 
             target += AgentTreeRow(
@@ -185,6 +213,10 @@ object AgentTreeBuilder {
                 isDetachedProvenance = isDetachedProvenance,
                 isSubAgent = isSubAgent,
                 spawnLabel = view.spawnLabel?.takeIf { it.isNotBlank() },
+                ancestorRails = ancestors,
+                lineageParent = promoted[agent.id] ?: if (!isNested && agent.waitsForHuman) {
+                    view.parentSessionId?.let { byMacAndSession[agent.macId to it] }?.takeIf { it.id != agent.id }
+                } else null,
             )
 
             val children = childrenByParent[agent.id].orEmpty()
@@ -196,6 +228,7 @@ object AgentTreeBuilder {
                     railKind = childRail,
                     hasMoreSiblings = idx < children.lastIndex,
                     target = target,
+                    ancestors = if (railKind == null) ancestors else ancestors + railKind.takeIf { hasMoreSiblings },
                 )
             }
         }
@@ -293,6 +326,7 @@ object SkillSlashParser {
         alreadySelected: Set<String> = emptySet(),
         limit: Int = MAX_INLINE_SUGGESTIONS,
     ): List<SkillOption> {
+        if (alreadySelected.size >= Wire.MAX_TASK_SKILLS) return emptyList()
         val needle = query.trim()
         return skills
             .asSequence()
@@ -336,16 +370,22 @@ object SkillSlashParser {
         return merged to slash.startIndex.coerceIn(0, merged.length)
     }
 
+    fun pick(selected: MutableList<String>, name: String, text: String, slash: SlashQuery): Pair<String, Int>? {
+        if (selected.size >= Wire.MAX_TASK_SKILLS || name in selected) return null
+        selected.add(name)
+        return consumeSlashToken(text, slash)
+    }
+
     private fun isSlashBoundaryWhitespace(ch: Char): Boolean {
         if (ch == '\u0085' || ch == '\u200B') return false
         return ch.isWhitespace() || ch == '\uFEFF'
     }
 }
 
-enum class SessionMarkEditBlockReason {
-    MAC_UNAVAILABLE,
-    MAC_OFFLINE,
-    UNSUPPORTED_MAC,
+enum class SessionMarkEditBlockReason(@get:StringRes val messageRes: Int) {
+    MAC_UNAVAILABLE(R.string.agents_mac_not_available),
+    MAC_OFFLINE(R.string.agents_mark_edit_offline),
+    UNSUPPORTED_MAC(R.string.agents_mark_edit_unsupported),
 }
 
 /**
@@ -451,6 +491,7 @@ object AgentCapabilityGating {
         options?.enabled == true &&
         hasWorkspace &&
         agent?.ready == true &&
+        validPrompt(promptText) && selectedSkills.size <= Wire.MAX_TASK_SKILLS &&
         (promptText.isNotBlank() || selectedTodoId != null || selectedSkills.isNotEmpty())
 
     /**
@@ -463,13 +504,97 @@ object AgentCapabilityGating {
         else -> null
     }
 
-    /**
-     * Returns `(enabled, disabledReason)` for Session Mark / Title editing on [mac].
-     */
+    @StringRes
+    fun sessionMarkDisabledReasonRes(mac: MacState?): Int? = sessionMarkEditBlockReason(mac)?.messageRes
+
+    /** Keeps the original English API for callers without a resource context. */
     fun sessionMarkEditAvailability(mac: MacState?): Pair<Boolean, String?> = when (sessionMarkEditBlockReason(mac)) {
         null -> true to null
         SessionMarkEditBlockReason.MAC_UNAVAILABLE -> false to "Mac is not available."
         SessionMarkEditBlockReason.MAC_OFFLINE -> false to "Connect to ${mac?.name.orEmpty()} to edit marks or titles."
         SessionMarkEditBlockReason.UNSUPPORTED_MAC -> false to "Update AskHuman on ${mac?.name.orEmpty()} to edit session marks."
     }
+}
+
+internal fun WatchFrameData.readingText(): WatchLatestText? = latestText ?: text?.takeIf { it.isNotBlank() }?.let {
+    WatchLatestText(id = "legacy", revision = it, kind = "assistant", text = it)
+}
+
+internal val TaskProgress.isConfirmedRejection: Boolean
+    get() = stage == "failed" && !canRetry && reason != "interrupted" && reason != "conflict"
+
+internal fun taskDestinationId(pinnedId: String?, macs: List<MacState>): String? =
+    pinnedId ?: AgentCapabilityGating.taskCapableMacs(macs).firstOrNull()?.id
+
+/** A Todo launch may supply a project ID before the Mac reports its workspace IDs. */
+internal fun workspaceTodoId(requested: String?, initial: String?, todos: List<TodoOption>?): String? =
+    requested?.takeIf { id -> id != initial || todos == null || todos.any { it.id == id } }
+
+internal class TaskAgentChoices {
+    data class Choice(val permission: String = TaskCreate.PERMISSION_DEFAULT, val mark: MarkView? = null)
+
+    private val byAgent = mutableMapOf<Pair<String, String>, Choice>()
+
+    operator fun get(macId: String, kind: String?): Choice = kind?.let { byAgent[macId to it] } ?: Choice()
+
+    fun save(macId: String, kind: String?, permission: String, mark: MarkView?) {
+        if (kind != null) byAgent[macId to kind] = Choice(permission, mark)
+    }
+}
+
+internal fun validPrompt(text: String): Boolean =
+    '\u0000' !in text && text.codePointCount(0, text.length) <= 3000
+
+internal enum class TaskIssue { DESTINATION, OPTIONS, PROMPT, MAX, TODO, SKILLS, ATTACHMENTS }
+
+/** Validate the exact payload both before authentication and immediately before uploads. */
+internal fun taskIssue(state: EngineState, macId: String, draft: TaskDraft): TaskIssue? {
+    val mac = state.macs.firstOrNull { it.id == macId && it.link == MacLink.ONLINE && it.caps.newTask }
+        ?: return TaskIssue.DESTINATION
+    val options = (state.taskOptions[macId] as? TaskOptionsState.Ready)?.options ?: return TaskIssue.OPTIONS
+    val agent = options.agents.firstOrNull { it.kind == draft.agentKind && it.ready } ?: return TaskIssue.OPTIONS
+    val model = agent.models?.firstOrNull { it.id == draft.model }
+    if (!options.enabled || options.workspaces.none { it.id == draft.workspaceId } ||
+        (draft.model != null && model == null) ||
+        (draft.effort != null && draft.effort !in AgentCapabilityGating.availableEfforts(agent, draft.model)) ||
+        draft.permission != AgentCapabilityGating.resolveTaskPermission(options, agent, draft.permission) ||
+        draft.speed != AgentCapabilityGating.resolveTaskSpeed(agent, draft.model, draft.speed == TaskSpeed.FAST) ||
+        (draft.allowMax && !AgentCapabilityGating.supportsMaxMode(agent)) ||
+        (draft.mark != null && !AgentCapabilityGating.showMarkPresetRow(agent))
+    ) return TaskIssue.OPTIONS
+    if (!validPrompt(draft.text)) return TaskIssue.PROMPT
+    val maxRequired = if (draft.model == null) agent.defaultModel?.maxRequired else model?.maxRequired
+    if (maxRequired == true && !draft.allowMax) return TaskIssue.MAX
+    if (draft.files.isNotEmpty() && options.attachmentsSupported != true) return TaskIssue.ATTACHMENTS
+    if (draft.todoId != null && state.todos(macId, draft.workspaceId).orEmpty().none { it.id == draft.todoId }) {
+        return TaskIssue.TODO
+    }
+    if (draft.skills.isNotEmpty()) {
+        val key = TaskSkillsKey(macId, draft.workspaceId, agent.kind)
+        val catalog = (state.taskSkills[key] as? TaskSkillsState.Ready)?.skills ?: return TaskIssue.SKILLS
+        if (!mac.caps.taskSkills || catalog.workspaceId != key.workspaceId || catalog.agentKind != key.agentKind ||
+            catalog.status != "ok" || draft.skills.size > Wire.MAX_TASK_SKILLS ||
+            draft.skills.any { name -> catalog.skills.none { it.name == name } }
+        ) return TaskIssue.SKILLS
+    }
+    return null
+}
+
+internal enum class TitleSyncState { DONE, FAILED, SKIPPED, UNSUPPORTED, QUEUED, UNKNOWN }
+internal enum class TitleSyncSummary { SYNCED, FAILED, PARTIAL, SAVED }
+
+internal fun titleSyncState(state: String): TitleSyncState = when (state) {
+    "done" -> TitleSyncState.DONE
+    "failed" -> TitleSyncState.FAILED
+    "skipped" -> TitleSyncState.SKIPPED
+    "unsupported" -> TitleSyncState.UNSUPPORTED
+    "queued" -> TitleSyncState.QUEUED
+    else -> TitleSyncState.UNKNOWN
+}
+
+internal fun titleSyncSummary(states: List<String>): TitleSyncSummary = when {
+    "failed" in states -> TitleSyncSummary.FAILED
+    "done" !in states -> TitleSyncSummary.SAVED
+    states.all { it == "done" } -> TitleSyncSummary.SYNCED
+    else -> TitleSyncSummary.PARTIAL
 }

@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +27,8 @@ import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,13 +37,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +69,7 @@ import com.naituw.humaninloop.design.MarkIconRegistry
 import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.MarkTile
 import com.naituw.humaninloop.design.R as DesignR
+import com.naituw.humaninloop.design.markIconName
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RemoteBackend
@@ -76,6 +80,7 @@ import com.naituw.humaninloop.protocol.SessionMarkRules
 import com.naituw.humaninloop.protocol.SessionTitle
 import com.naituw.humaninloop.protocol.SessionTitleLayer
 import com.naituw.humaninloop.protocol.SessionTitleView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -95,22 +100,56 @@ fun SessionMarkEditorSheet(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val initialMark = remember(agent.id, markBook) { markBook.mark(agent.macId, agent.agentKey) }
+    var savedMark by remember(agent.id) { mutableStateOf(markBook.mark(agent.macId, agent.agentKey)) }
+    val originalTitle = remember(agent.id) { agent.view.title }
     val blockReason = remember(mac) { AgentCapabilityGating.sessionMarkEditBlockReason(mac) }
     val canEdit = blockReason == null
     val disabledReason = localizedMarkEditBlockReason(blockReason, mac?.name)
     val saveFailedMsg = stringResource(DesignR.string.could_not_save)
-    var saving by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var titleReport by remember { mutableStateOf<SessionTitleView?>(null) }
+    val markLabel = stringResource(R.string.agents_session_mark)
+    val titleLabel = stringResource(DesignR.string.title)
+    var saving by remember(agent.id) { mutableStateOf(false) }
+    var errorText by remember(agent.id) { mutableStateOf<String?>(null) }
+    var titleReport by remember(agent.id) { mutableStateOf<SessionTitleView?>(null) }
+
+    fun save(markChanged: Boolean, nextMark: MarkView?, nextTitle: String?) {
+        if (saving) return
+        saving = true
+        errorText = null
+        scope.launch {
+            val errors = mutableListOf<String>()
+            suspend fun write(label: String, apply: suspend () -> Unit) {
+                try {
+                    apply()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    errors += "$label · ${error.message ?: saveFailedMsg}"
+                }
+            }
+            try {
+                // These are independent Mac operations. Only an acknowledged field moves its baseline.
+                if (markChanged) write(markLabel) {
+                    savedMark = backend.editSessionMark(agent.macId, agent.agentKey, nextMark)
+                }
+                if (nextTitle != null) write(titleLabel) {
+                    titleReport = backend.editSessionTitle(agent.macId, agent.agentKey, nextTitle)
+                }
+                if (errors.isNotEmpty()) errorText = errors.joinToString("\n")
+                else if (titleReport == null) onDismiss()
+            } finally {
+                saving = false
+            }
+        }
+    }
 
     SessionMarkEditorSheet(
         macId = agent.macId,
         macName = agent.macName,
         agentKind = agent.view.kind,
         agentLabel = agent.view.kindLabel,
-        initialMark = initialMark,
-        initialTitle = agent.view.title,
+        initialMark = savedMark,
+        initialTitle = originalTitle,
         markBook = markBook,
         titleEditable = true,
         editingEnabled = canEdit && !saving,
@@ -118,33 +157,8 @@ fun SessionMarkEditorSheet(
         saving = saving,
         errorMessage = errorText,
         titleSyncReport = titleReport,
-        onSaveMark = { nextMark ->
-            scope.launch {
-                saving = true
-                errorText = null
-                try {
-                    backend.editSessionMark(agent.macId, agent.agentKey, nextMark)
-                    onDismiss()
-                } catch (err: Throwable) {
-                    errorText = err.message ?: saveFailedMsg
-                } finally {
-                    saving = false
-                }
-            }
-        },
-        onSaveTitle = { nextTitle ->
-            scope.launch {
-                saving = true
-                errorText = null
-                try {
-                    titleReport = backend.editSessionTitle(agent.macId, agent.agentKey, nextTitle)
-                } catch (err: Throwable) {
-                    errorText = err.message ?: saveFailedMsg
-                } finally {
-                    saving = false
-                }
-            }
-        },
+        onSaveMark = { save(true, it, null) },
+        onSaveChanges = ::save,
         onDismiss = onDismiss,
     )
 }
@@ -168,11 +182,13 @@ fun SessionMarkEditorSheet(
     errorMessage: String? = null,
     titleSyncReport: SessionTitleView? = null,
     onSaveTitle: ((String) -> Unit)? = null,
+    onSaveChanges: ((markChanged: Boolean, mark: MarkView?, title: String?) -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val busy by rememberUpdatedState(saving)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy })
 
-    val suggestedColor = remember(macId, markBook) { markBook.nextFreeColor(macId) }
+    val suggestedColor = remember(macId) { markBook.nextFreeColor(macId) }
     var draft by remember(initialMark, suggestedColor) {
         mutableStateOf(MarkDraft.of(initialMark, suggestedColor))
     }
@@ -181,7 +197,20 @@ fun SessionMarkEditorSheet(
             if (initialMark != null && !SessionMarkRules.isIcon(initialMark.glyph)) initialMark.glyph else "",
         )
     }
-    var titleInput by remember(initialTitle) { mutableStateOf(initialTitle) }
+    val baselineTitle = titleSyncReport?.title ?: initialTitle
+    var titleInput by remember(macId, baselineTitle, titleSyncReport) { mutableStateOf(baselineTitle) }
+    val editTitle = titleEditable && (onSaveChanges != null || onSaveTitle != null)
+    val titleDirty = editTitle && titleInput.trim() != baselineTitle.trim()
+    val titleValid = !titleDirty || SessionTitle.clean(titleInput) != null
+    val markDirty = draft.mark != initialMark
+    // Legacy hosts dismiss on mark save. Wait for their title acknowledgement first.
+    var pendingMarkSave by remember { mutableStateOf(false) }
+    LaunchedEffect(titleSyncReport, errorMessage, saving) {
+        if (pendingMarkSave && !saving) {
+            pendingMarkSave = false
+            if (errorMessage == null && titleSyncReport != null) onSaveMark(draft.mark)
+        }
+    }
 
     val commonMarks = remember(macId, markBook, initialMark) {
         markBook.commonMarks(macId = macId, skip = initialMark, limit = 6)
@@ -194,7 +223,7 @@ fun SessionMarkEditorSheet(
     val glyphValid = draft.glyphIsValid
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         containerColor = colors.groupedBackground,
     ) {
@@ -221,7 +250,7 @@ fun SessionMarkEditorSheet(
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.heading,
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = onDismiss, enabled = !saving) {
                     Icon(Icons.Rounded.Close, contentDescription = stringResource(DesignR.string.cancel))
                 }
             }
@@ -282,6 +311,9 @@ fun SessionMarkEditorSheet(
                     FlowChipRow(horizontalSpacing = 8.dp, verticalSpacing = 8.dp) {
                         commonMarks.forEach { preset ->
                             val display = preset.toMarkDisplay()
+                            val iconName = if (preset.label.isEmpty() && SessionMarkRules.isIcon(preset.glyph)) {
+                                markIconName(SessionMarkRules.iconName(preset.glyph))
+                            } else null
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
@@ -289,6 +321,10 @@ fun SessionMarkEditorSheet(
                                     .clickable(enabled = editingEnabled) {
                                         draft = MarkDraft.of(preset, suggestedColor)
                                         customGlyphText = if (!SessionMarkRules.isIcon(preset.glyph)) preset.glyph else ""
+                                    }
+                                    .semantics {
+                                        selected = preset == previewMark
+                                        if (iconName != null) contentDescription = iconName
                                     }
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -319,6 +355,20 @@ fun SessionMarkEditorSheet(
                 FlowChipRow(horizontalSpacing = 10.dp, verticalSpacing = 10.dp) {
                     MarkIconRegistry.allColors.forEach { (colorId, swatch) ->
                         val selected = draft.color == colorId
+                        val colorName = stringResource(
+                            when (colorId) {
+                                "red" -> DesignR.string.red
+                                "orange" -> DesignR.string.orange
+                                "gold" -> DesignR.string.gold
+                                "green" -> DesignR.string.green
+                                "teal" -> DesignR.string.teal
+                                "blue" -> DesignR.string.blue
+                                "indigo" -> DesignR.string.indigo
+                                "violet" -> DesignR.string.violet
+                                "pink" -> DesignR.string.pink
+                                else -> DesignR.string.slate
+                            },
+                        )
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
@@ -334,13 +384,17 @@ fun SessionMarkEditorSheet(
                                 .clickable(enabled = editingEnabled) {
                                     draft = draft.copy(color = colorId, colorTouched = true)
                                 }
-                                .semantics { testTag = "mark-color-$colorId" },
+                                .semantics {
+                                    testTag = "mark-color-$colorId"
+                                    contentDescription = colorName
+                                    this.selected = selected
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
-                                    contentDescription = colorId,
+                                    contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -368,6 +422,7 @@ fun SessionMarkEditorSheet(
                             rowIcons.forEach { (iconName, drawableRes) ->
                                 val protocolGlyph = SessionMarkRules.iconGlyph(iconName)
                                 val selected = draft.glyph == protocolGlyph
+                                val iconLabel = markIconName(iconName)
                                 Box(
                                     modifier = Modifier
                                         .size(42.dp)
@@ -383,12 +438,16 @@ fun SessionMarkEditorSheet(
                                             customGlyphText = ""
                                             draft = draft.copy(glyph = protocolGlyph, colorTouched = true)
                                         }
-                                        .semantics { testTag = "mark-icon-$iconName" },
+                                        .semantics {
+                                            testTag = "mark-icon-$iconName"
+                                            contentDescription = iconLabel
+                                            this.selected = selected
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
                                         painter = painterResource(drawableRes),
-                                        contentDescription = iconName,
+                                        contentDescription = null,
                                         tint = if (selected) Color.White else colors.foreground,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -451,36 +510,7 @@ fun SessionMarkEditorSheet(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (initialMark != null) {
-                    OutlinedButton(
-                        onClick = { onSaveMark(null) },
-                        enabled = editingEnabled,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(DesignR.string.clear_mark))
-                    }
-                }
-                Button(
-                    onClick = { onSaveMark(draft.mark) },
-                    enabled = editingEnabled && labelValid && glyphValid && draft.mark != null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { testTag = "mark-save-button" },
-                ) {
-                    if (saving) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                    } else {
-                        Text(stringResource(DesignR.string.save))
-                    }
-                }
-            }
-
-            // Pinned Title editor + per-layer Title Sync Report
-            if (titleEditable && onSaveTitle != null) {
+            if (editTitle) {
                 AHCard(padding = 12.dp) {
                     Text(
                         text = stringResource(DesignR.string.title),
@@ -491,6 +521,7 @@ fun SessionMarkEditorSheet(
                     OutlinedTextField(
                         value = titleInput,
                         onValueChange = { titleInput = it },
+                        isError = !titleValid,
                         placeholder = { Text(stringResource(R.string.agents_pinned_title_placeholder)) },
                         singleLine = true,
                         enabled = editingEnabled,
@@ -498,31 +529,52 @@ fun SessionMarkEditorSheet(
                             .fillMaxWidth()
                             .semantics { testTag = "session-title-input" },
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(
-                            onClick = { onSaveTitle("") },
-                            enabled = editingEnabled && titleInput.isNotEmpty(),
-                        ) {
-                            Text(stringResource(R.string.agents_clear_title))
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = { onSaveTitle(titleInput.trim()) },
-                            enabled = editingEnabled && titleInput.trim() != initialTitle.trim(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                            modifier = Modifier.semantics { testTag = "session-title-save" },
-                        ) {
-                            Text(stringResource(R.string.agents_save_title))
-                        }
+                    if (!titleValid) {
+                        Text(stringResource(R.string.agents_title_required), color = colors.dangerInk)
                     }
 
-                    if (titleSyncReport != null) {
+                    if (titleSyncReport != null && !titleDirty) {
                         Spacer(modifier = Modifier.height(10.dp))
                         TitleSyncReportCard(report = titleSyncReport)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (initialMark != null && draft.mark != null) {
+                    OutlinedButton(
+                        onClick = {
+                            draft = MarkDraft.of(null, suggestedColor)
+                            customGlyphText = ""
+                        },
+                        enabled = editingEnabled,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(DesignR.string.clear_mark))
+                    }
+                }
+                Button(
+                    onClick = {
+                        val title = titleInput.trim().takeIf { titleDirty && it.isNotEmpty() }
+                        when {
+                            onSaveChanges != null -> onSaveChanges(markDirty, draft.mark, title)
+                            title != null -> {
+                                pendingMarkSave = markDirty
+                                onSaveTitle?.invoke(title)
+                            }
+                            markDirty -> onSaveMark(draft.mark)
+                        }
+                    },
+                    enabled = editingEnabled && labelValid && glyphValid && titleValid && (markDirty || titleDirty),
+                    modifier = Modifier.weight(1f).semantics { testTag = "mark-save-button" },
+                ) {
+                    if (saving) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Text(stringResource(DesignR.string.save))
                     }
                 }
             }
@@ -537,18 +589,14 @@ fun SessionMarkEditorSheet(
 }
 
 @Composable
-internal fun localizedMarkEditBlockReason(
+fun localizedMarkEditBlockReason(
     reason: SessionMarkEditBlockReason?,
     macName: String?,
 ): String? = when (reason) {
     null -> null
-    SessionMarkEditBlockReason.MAC_UNAVAILABLE -> stringResource(R.string.agents_mac_not_available)
-    SessionMarkEditBlockReason.MAC_OFFLINE -> stringResource(
-        R.string.agents_mark_edit_offline,
-        macName?.takeIf { it.isNotBlank() } ?: stringResource(DesignR.string.this_mac),
-    )
-    SessionMarkEditBlockReason.UNSUPPORTED_MAC -> stringResource(
-        R.string.agents_mark_edit_unsupported,
+    SessionMarkEditBlockReason.MAC_UNAVAILABLE -> stringResource(reason.messageRes)
+    else -> stringResource(
+        reason.messageRes,
         macName?.takeIf { it.isNotBlank() } ?: stringResource(DesignR.string.this_mac),
     )
 }
@@ -566,7 +614,14 @@ private fun TitleSyncReportCard(report: SessionTitleView) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = stringResource(DesignR.string.title_synced),
+            text = stringResource(
+                when (titleSyncSummary(report.layers.map { it.state })) {
+                    TitleSyncSummary.SYNCED -> DesignR.string.title_synced
+                    TitleSyncSummary.FAILED -> R.string.agents_title_sync_failed
+                    TitleSyncSummary.PARTIAL -> R.string.agents_title_sync_partial
+                    TitleSyncSummary.SAVED -> R.string.agents_title_saved
+                },
+            ),
             style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
             color = colors.heading,
         )
@@ -579,19 +634,30 @@ private fun TitleSyncReportCard(report: SessionTitleView) {
 @Composable
 private fun TitleLayerRow(layer: SessionTitleLayer) {
     val colors = AskHumanTheme.colors
-    val (icon, tint) = when (layer.state.lowercase()) {
-        "written", "ok", "synced" -> Icons.Rounded.CheckCircle to colors.success
-        "queued", "pending" -> Icons.Rounded.Schedule to colors.accent
-        "failed", "error" -> Icons.Rounded.ErrorOutline to colors.danger
+    val state = titleSyncState(layer.state)
+    val (icon, tint) = when (state) {
+        TitleSyncState.DONE -> Icons.Rounded.CheckCircle to colors.success
+        TitleSyncState.QUEUED -> Icons.Rounded.Schedule to colors.accent
+        TitleSyncState.FAILED -> Icons.Rounded.ErrorOutline to colors.danger
         else -> Icons.Rounded.RemoveCircleOutline to colors.secondaryForeground
     }
+    val status = stringResource(
+        when (state) {
+            TitleSyncState.DONE -> DesignR.string.done
+            TitleSyncState.FAILED -> DesignR.string.failed
+            TitleSyncState.SKIPPED -> if (layer.level == "none") R.string.agents_unsupported else R.string.agents_skipped
+            TitleSyncState.UNSUPPORTED -> R.string.agents_unsupported
+            TitleSyncState.QUEUED -> R.string.agents_sync_queued
+            TitleSyncState.UNKNOWN -> DesignR.string.unknown
+        },
+    )
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = layer.state,
+            contentDescription = null,
             tint = tint,
             modifier = Modifier
                 .padding(top = 2.dp)
@@ -599,7 +665,7 @@ private fun TitleLayerRow(layer: SessionTitleLayer) {
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${layer.id} · ${layer.state}",
+                text = "${layer.id} · $status",
                 style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.Medium),
                 color = colors.heading,
             )
@@ -610,6 +676,56 @@ private fun TitleLayerRow(layer: SessionTitleLayer) {
                     color = colors.secondaryForeground,
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun MarkQuickActions(
+    expanded: Boolean,
+    agent: AgentItem,
+    hasMark: Boolean,
+    disabledReason: String?,
+    backend: RemoteBackend,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val fallback = stringResource(DesignR.string.could_not_save)
+    var clearing by remember(agent.id) { mutableStateOf(false) }
+    var error by remember(agent.id, expanded) { mutableStateOf<String?>(null) }
+    DropdownMenu(expanded = expanded, onDismissRequest = { if (!clearing) onDismiss() }) {
+        DropdownMenuItem(
+            text = { Text(stringResource(DesignR.string.edit_mark_and_title)) },
+            enabled = disabledReason == null && !clearing,
+            onClick = {
+                onDismiss()
+                onEdit()
+            },
+        )
+        if (hasMark) {
+            DropdownMenuItem(
+                text = { Text(stringResource(DesignR.string.clear_mark)) },
+                enabled = disabledReason == null && !clearing,
+                onClick = {
+                    clearing = true
+                    scope.launch {
+                        try {
+                            backend.editSessionMark(agent.macId, agent.agentKey, null)
+                            onDismiss()
+                        } catch (exception: CancellationException) {
+                            throw exception
+                        } catch (exception: Exception) {
+                            error = exception.message ?: fallback
+                        } finally {
+                            clearing = false
+                        }
+                    }
+                },
+            )
+        }
+        (disabledReason ?: error)?.let {
+            Text(it, style = AskHumanTextStyles.footnote, modifier = Modifier.padding(12.dp))
         }
     }
 }

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -123,7 +124,9 @@ fun AgentsScreen(
     val colors = AskHumanTheme.colors
     val floatingBarInset = LocalFloatingTabBarInset.current
     val scope = rememberCoroutineScope()
-    var selectedMacFilter by remember { mutableStateOf<String?>(null) }
+    val session = agentsViewModel(backend)
+    val selectedMacFilter = session.macFilter
+    val retryFailed = stringResource(DesignR.string.could_not_start_the_task)
     var filterMenuExpanded by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var endingAway by remember { mutableStateOf(false) }
@@ -187,7 +190,7 @@ fun AgentsScreen(
                                         null
                                     },
                                     onClick = {
-                                        selectedMacFilter = null
+                                        session.macFilter = null
                                         filterMenuExpanded = false
                                     },
                                 )
@@ -213,7 +216,7 @@ fun AgentsScreen(
                                             null
                                         },
                                         onClick = {
-                                            selectedMacFilter = mac.id
+                                            session.macFilter = mac.id
                                             filterMenuExpanded = false
                                         },
                                     )
@@ -239,14 +242,13 @@ fun AgentsScreen(
                         modifier = Modifier.semantics { testTag = "agents-refresh" },
                     )
 
-                    if (canStartTask) {
-                        AHGlassIconButton(
-                            icon = Icons.Rounded.Add,
-                            contentDescription = stringResource(DesignR.string.new_task),
-                            onClick = { onOpenNewTask(selectedMacFilter) },
-                            modifier = Modifier.semantics { testTag = "agents-new-task" },
-                        )
-                    }
+                    AHGlassIconButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = stringResource(DesignR.string.new_task),
+                        enabled = canStartTask,
+                        onClick = { onOpenNewTask(selectedMacFilter) },
+                        modifier = Modifier.semantics { testTag = "agents-new-task" },
+                    )
                 },
             )
         },
@@ -281,6 +283,26 @@ fun AgentsScreen(
                     contentPadding = PaddingValues(top = 6.dp, bottom = bottomPad),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (selectedMacFilter != null) {
+                        item(key = "mac-filter") {
+                            val name = macsById[selectedMacFilter]?.name ?: selectedMacFilter
+                            AssistChip(
+                                onClick = { session.macFilter = null },
+                                label = { Text("$name · ${stringResource(DesignR.string.clear)}") },
+                                modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin),
+                            )
+                        }
+                    }
+                    if (!canStartTask) {
+                        item(key = "task-disabled") {
+                            Text(
+                                stringResource(R.string.agents_no_mac_ready_desc),
+                                style = AskHumanTextStyles.footnote,
+                                color = colors.secondaryForeground,
+                                modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin, vertical = 6.dp),
+                            )
+                        }
+                    }
                     if (engineState.syncStatus == SyncStatus.REFUSED) {
                         item(key = "notice-refused") {
                             NoticeBanner(
@@ -330,14 +352,9 @@ fun AgentsScreen(
                     } else {
                         for (section in sections) {
                             item(key = "header-${section.kind.name}") {
-                                val count = if (section.kind == AgentSectionKind.STARTING) {
-                                    section.startingTasks.size
-                                } else {
-                                    section.rows.size
-                                }
                                 AgentSectionHeader(
                                     kind = section.kind,
-                                    count = count,
+                                    count = section.count,
                                     hasHumanAttention = section.rows.any { it.requiresHumanAttention },
                                 )
                             }
@@ -348,8 +365,12 @@ fun AgentsScreen(
                                 ) { task ->
                                     StartingTaskRow(
                                         task = task,
+                                        created = session.creationComplete(task),
                                         onClick = { onOpenTaskProgress(task.id) },
-                                        onRetry = { scope.launch { backend.retryTask(task.id) } },
+                                        online = macsById[task.macId]?.link == MacLink.ONLINE,
+                                        busy = task.id in session.retrying,
+                                        retryError = session.retryErrors[task.id],
+                                        onRetry = { session.retry(backend, task, retryFailed) },
                                         onDismiss = { scope.launch { backend.dismissTask(task.id) } },
                                     )
                                 }
@@ -364,6 +385,11 @@ fun AgentsScreen(
                                     AgentTreeRowItem(
                                         row = row,
                                         mac = mac,
+                                        backend = backend,
+                                        watched = engineState.watches[row.agent.id]?.let {
+                                            it.closed == null && it.frame != null
+                                        } == true,
+                                        onSelectParent = { onSelectAgent(it.macId, it.agentKey) },
                                         mark = mark,
                                         isAway = isAway,
                                         showMacName = showMacName,
@@ -463,6 +489,10 @@ private fun AgentSectionHeader(
 private fun StartingTaskRow(
     task: TaskProgress,
     onClick: () -> Unit,
+    created: Boolean,
+    online: Boolean,
+    busy: Boolean,
+    retryError: String?,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -503,8 +533,16 @@ private fun StartingTaskRow(
                 )
                 val stageText = when (task.stage) {
                     "sending" -> stringResource(DesignR.string.sending_e70727)
-                    "launched" -> stringResource(DesignR.string.waiting_for_the_session)
-                    "failed", "lost" -> task.reason ?: stringResource(DesignR.string.the_task_was_not_started)
+                    "launched" -> stringResource(R.string.agents_waiting_for_agent)
+                    "unmatched" -> stringResource(R.string.agents_check_mac)
+                    "failed", "lost" -> when {
+                        task.isConfirmedRejection -> task.reason ?: stringResource(DesignR.string.the_task_was_not_started)
+                        !task.canRetry -> stringResource(R.string.agents_check_mac)
+                        !online -> stringResource(DesignR.string.mac_offline)
+                        retryError != null -> retryError
+                        created -> stringResource(R.string.agents_waiting_for_agent)
+                        else -> stringResource(R.string.agents_task_unconfirmed)
+                    }
                     else -> stringResource(DesignR.string.starting_4f2eb3)
                 }
                 if (task.isActive) {
@@ -515,7 +553,7 @@ private fun StartingTaskRow(
                 } else {
                     Text(
                         text = stageText,
-                        color = if (task.canRetry) colors.dangerInk else colors.accent,
+                        color = if (task.canRetry && !created) colors.warningInk else colors.accent,
                         style = AskHumanTextStyles.caption2,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -523,8 +561,8 @@ private fun StartingTaskRow(
                 }
             }
             if (task.canRetry) {
-                TextButton(onClick = onRetry) { Text(stringResource(DesignR.string.try_again)) }
-                TextButton(onClick = onDismiss) { Text(stringResource(DesignR.string.dismiss)) }
+                TextButton(onClick = onRetry, enabled = online && !busy) { Text(stringResource(DesignR.string.try_again)) }
+                TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(DesignR.string.dismiss)) }
             }
         }
     }
@@ -535,6 +573,9 @@ private fun StartingTaskRow(
 private fun AgentTreeRowItem(
     row: AgentTreeRow,
     mac: MacState?,
+    backend: RemoteBackend,
+    watched: Boolean,
+    onSelectParent: (AgentItem) -> Unit,
     mark: MarkView?,
     isAway: Boolean,
     showMacName: Boolean,
@@ -550,6 +591,11 @@ private fun AgentTreeRowItem(
     val canEditMarks = markBlockReason == null
     val editDisabledReason = localizedMarkEditBlockReason(markBlockReason, mac?.name)
     val markDisplay = remember(mark) { mark?.toMarkDisplay() }
+    val showActivity = !row.agent.isWorking || watched
+    var quickActions by remember(row.agent.id) { mutableStateOf(false) }
+    val markAction = Modifier.clickable(onClickLabel = stringResource(DesignR.string.edit_mark_and_title)) {
+        quickActions = true
+    }
     val rowSurface = if (selected) {
         colors.secondaryGroupedBackground.mixedWith(colors.accent, 0.12f)
     } else {
@@ -599,6 +645,17 @@ private fun AgentTreeRowItem(
                             size = 38.dp,
                             mark = markDisplay,
                             cutoutColor = rowSurface,
+                            modifier = markAction,
+                            spoken = true,
+                        )
+                        MarkQuickActions(
+                            expanded = quickActions,
+                            agent = row.agent,
+                            hasMark = mark != null,
+                            disabledReason = editDisabledReason,
+                            backend = backend,
+                            onEdit = onEditMarkAndTitle,
+                            onDismiss = { quickActions = false },
                         )
                         if (row.requiresHumanAttention) {
                             BouncingAttentionDot(
@@ -640,7 +697,7 @@ private fun AgentTreeRowItem(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (markDisplay != null) {
-                                MarkLabelPill(mark = markDisplay)
+                                MarkLabelPill(mark = markDisplay, modifier = markAction)
                             }
                         }
                         if (row.requiresHumanAttention) {
@@ -654,10 +711,12 @@ private fun AgentTreeRowItem(
                                 contentDescription = stringResource(R.string.agents_following),
                             )
                         }
-                        RelativeTimeText(
-                            epochMillis = row.agent.view.lastActivityAt,
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        )
+                        if (showActivity) {
+                            RelativeTimeText(
+                                epochMillis = row.agent.view.lastActivityAt,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            )
+                        }
                     }
 
                     val subtitle = buildString {
@@ -678,16 +737,18 @@ private fun AgentTreeRowItem(
                     val statusLine = when {
                         row.agent.isWaiting && !row.agent.view.waitingPreview.isNullOrBlank() ->
                             row.agent.view.waitingPreview!!
-                        row.agent.isWorking && !row.agent.view.currentTool.isNullOrBlank() ->
+                        row.agent.isWorking && (!watched || row.agent.view.currentTool.isNullOrBlank()) ->
+                            stringResource(DesignR.string.working)
+                        row.agent.isWorking ->
                             row.agent.view.currentTool!!
-                        row.agent.lastTurnFellShort ->
+                        row.agent.showsLastResult && row.agent.lastTurnFellShort ->
                             row.agent.view.lastTurnResult?.summary
                                 ?: row.agent.view.lastTurnResult?.reason
                                 ?: stringResource(DesignR.string.agent_failed)
                         else -> null
                     }
                     if (statusLine != null) {
-                        if (row.agent.isWorking) {
+                        if (row.agent.isWorking && watched && !row.agent.view.currentTool.isNullOrBlank()) {
                             ShimmerText(
                                 text = statusLine,
                                 style = AskHumanTextStyles.footnote,
@@ -696,7 +757,7 @@ private fun AgentTreeRowItem(
                             Text(
                                 text = statusLine,
                                 style = AskHumanTextStyles.footnote,
-                                color = if (row.agent.lastTurnFellShort) colors.dangerInk else colors.foreground,
+                                color = if (row.agent.showsLastResult && row.agent.lastTurnFellShort) colors.dangerInk else colors.foreground,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -704,7 +765,7 @@ private fun AgentTreeRowItem(
                     }
 
                     val hasChips = row.isSilent || row.isSupervised || row.isWaitingForParent ||
-                        row.isDetachedProvenance || row.isSubAgent || isAway ||
+                        row.isDetachedProvenance || row.isSubAgent || row.spawnLabel != null || row.lineageParent != null || isAway ||
                         row.agent.view.pendingInterject > 0L
                     if (hasChips) {
                         FlowChipRow {
@@ -718,8 +779,14 @@ private fun AgentTreeRowItem(
                             }
                             if (row.isDetachedProvenance) {
                                 CollaborationChip(CollaborationBadgeKind.DetachedProvenance(row.spawnLabel))
-                            } else if (row.isSubAgent) {
+                            } else if (row.isSubAgent || row.spawnLabel != null) {
                                 CollaborationChip(CollaborationBadgeKind.SubAgent(row.spawnLabel))
+                            }
+                            row.lineageParent?.let { parent ->
+                                AHChip(
+                                    text = stringResource(R.string.agents_parent, parent.view.title.ifBlank { parent.view.kindLabel }),
+                                    modifier = Modifier.clickable { onSelectParent(parent) },
+                                )
                             }
                             if (isAway) {
                                 AHChip(
@@ -759,7 +826,7 @@ private fun AgentTreeRowItem(
                         onDismissRequest = { menuOpen = false },
                     ) {
                         val reqId = row.agent.view.waitingRequestId
-                        if (reqId != null) {
+                        if (reqId != null && row.requiresHumanAttention) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(DesignR.string.waiting_for_you)) },
                                 leadingIcon = {
@@ -835,6 +902,7 @@ private fun AgentTreeRowItem(
                 kind = row.railKind,
                 depth = row.depth,
                 hasMoreSiblings = row.hasMoreSiblings,
+                ancestorRails = row.ancestorRails,
             ) {
                 rowContent()
             }

@@ -1,8 +1,5 @@
 package com.naituw.humaninloop.feature.agents
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -68,13 +65,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -97,9 +94,6 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.naituw.humaninloop.android.MediaAttachmentHelper
-import com.naituw.humaninloop.android.MediaAttachmentLimits
-import com.naituw.humaninloop.android.MediaReadResult
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
 import com.naituw.humaninloop.design.AHDetailTopHeader
@@ -127,26 +121,28 @@ import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.AwayOverview
 import com.naituw.humaninloop.engine.AwaySessionMode
 import com.naituw.humaninloop.engine.BackendException
+import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.InterjectInfo
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RemoteBackend
-import com.naituw.humaninloop.engine.UploadSource
 import com.naituw.humaninloop.engine.WatchFrameData
 import com.naituw.humaninloop.engine.WatchState
 import com.naituw.humaninloop.engine.WatchStep
 import com.naituw.humaninloop.engine.WatchTextPresentation
 import com.naituw.humaninloop.engine.WatchTodo
 import com.naituw.humaninloop.protocol.AwaySessionSetting
-import com.naituw.humaninloop.protocol.Wire
-import kotlinx.coroutines.Dispatchers
+import com.naituw.humaninloop.store.DraftStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Live detail screen for a single Agent session: WatchCard (with 150ms ReadingTouch passive pause
+ * Live detail screen for a single Agent session: WatchCard (with a reading pause
  * and "New content" resume pill), SessionAwayRow, Plan checklist, Steps timeline, and InterjectBar.
  */
 @Composable
@@ -162,11 +158,16 @@ fun AgentDetailScreen(
     onOpenTodoRef: (todoId: String) -> Unit = {},
     onOpenLink: (url: String) -> Unit = {},
     modifier: Modifier = Modifier,
+    draftStore: DraftStore? = null,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
-    val agent = engineState.agent(macId, agentKey)
+    val current = engineState.agent(macId, agentKey)
     val mac = engineState.macs.firstOrNull { it.id == macId }
+    val offline = mac?.link != MacLink.ONLINE
+    var lastAgent by remember(macId, agentKey) { mutableStateOf(current) }
+    LaunchedEffect(current) { if (current != null) lastAgent = current }
+    val agent = current ?: lastAgent.takeIf { offline }
     val watchKey = AgentItem.key(macId, agentKey)
     val watchState = engineState.watches[watchKey]
     val mark = engineState.marks.mark(macId, agentKey)
@@ -177,18 +178,39 @@ fun AgentDetailScreen(
     val isScrolled = rememberIsHeaderScrolled(listState)
     var overflowOpen by remember { mutableStateOf(false) }
 
-    var interjectInfo by remember(macId, agentKey) { mutableStateOf<InterjectInfo?>(null) }
+    val queueSize = current?.view?.pendingInterject ?: 0L
+    var interjectInfo by remember(watchKey, queueSize, offline) { mutableStateOf<InterjectInfo?>(null) }
 
-    // Open watch stream while visible and cleanly close when disposed/backgrounded.
-    DisposableEffect(macId, agentKey) {
-        val openJob = scope.launch {
-            runCatching { backend.watch(macId, agentKey, open = true) }
-            runCatching { interjectInfo = backend.queryInterject(macId, agentKey) }
+    var actionError by remember(watchKey) { mutableStateOf<String?>(null) }
+    val fallback = stringResource(R.string.agents_action_failed)
+    suspend fun perform(action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            actionError = error.message ?: fallback
         }
-        onDispose {
-            openJob.cancel()
-            scope.launch {
-                runCatching { backend.watch(macId, agentKey, open = false) }
+    }
+
+    LaunchedEffect(backend, watchKey) {
+        try {
+            perform { backend.watch(macId, agentKey, open = true) }
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable) { perform { backend.watch(macId, agentKey, open = false) } }
+        }
+    }
+    var consumption by remember(watchKey) { mutableStateOf(0) }
+    LaunchedEffect(backend, watchKey, offline, queueSize, consumption) {
+        if (offline || queueSize == 0L) return@LaunchedEffect
+        perform { interjectInfo = backend.queryInterject(macId, agentKey) }
+    }
+    LaunchedEffect(backend, watchKey) {
+        backend.events.collect { event ->
+            if (event is EngineEvent.InterjectConsumed && event.macId == macId && event.agentKey == agentKey) {
+                interjectInfo = InterjectInfo(0, null)
+                consumption++
             }
         }
     }
@@ -267,22 +289,21 @@ fun AgentDetailScreen(
                                     onClick = {
                                         overflowOpen = false
                                         scope.launch {
-                                            runCatching {
+                                            perform {
                                                 backend.setFollow(macId, agentKey, !agent.view.followed)
                                             }
                                         }
                                     },
                                 )
                                 val reqId = agent.view.waitingRequestId
-                                if (reqId != null) {
-                                    val waitingOnHuman = !agent.view.waitingSupervisor && !agent.view.silent
+                                if (reqId != null && agent.waitsForHuman) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(DesignR.string.waiting_for_your_reply)) },
                                         leadingIcon = {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                                 contentDescription = null,
-                                                tint = if (waitingOnHuman) colors.attentionOrange else colors.accent,
+                                                tint = colors.attentionOrange,
                                             )
                                         },
                                         onClick = {
@@ -322,6 +343,8 @@ fun AgentDetailScreen(
                     interjectInfo = interjectInfo,
                     backend = backend,
                     onInterjectUpdated = { next -> interjectInfo = next },
+                    onReviewHistory = { onOpenSessionHistory(macId, agentKey) },
+                    draftStore = draftStore,
                 )
             }
         },
@@ -334,8 +357,8 @@ fun AgentDetailScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 EmptyStateView(
-                    title = stringResource(DesignR.string.ended),
-                    description = stringResource(DesignR.string.the_mac_no_longer_lists_this_session),
+                    title = stringResource(if (offline) DesignR.string.mac_offline else DesignR.string.ended),
+                    description = if (offline) mac?.name.orEmpty() else stringResource(DesignR.string.the_mac_no_longer_lists_this_session),
                 )
             }
             return@Scaffold
@@ -349,11 +372,24 @@ fun AgentDetailScreen(
             contentPadding = PaddingValues(horizontal = AskHumanSpacing.pageMargin, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            actionError?.let { message ->
+                item(key = "action-error") {
+                    Text(message, color = colors.dangerInk, modifier = Modifier.clickable { actionError = null })
+                }
+            }
             item(key = "agent-header") {
                 AgentDetailHeaderCard(
                     agent = agent,
                     mark = mark,
                     watchFrame = watchState?.frame,
+                    offline = offline,
+                    backend = backend,
+                    editDisabledReason = editDisabledReason,
+                    onEdit = { onEditMarkAndTitle(agent) },
+                    pendingPreview = agent.view.waitingPreview?.takeIf { it.isNotBlank() }
+                        ?: engineState.inbox.firstOrNull {
+                            it.macId == macId && it.requestId == agent.view.waitingRequestId
+                        }?.summary?.preview,
                     onOpenPendingRequest = onOpenPendingRequest,
                     onOpenSessionHistory = { onOpenSessionHistory(macId, agentKey) },
                 )
@@ -366,7 +402,7 @@ fun AgentDetailScreen(
                         mac = mac,
                         onSelectSetting = { setting ->
                             scope.launch {
-                                runCatching {
+                                perform {
                                     backend.setSessionAway(macId, agent.view.sessionId, setting)
                                 }
                             }
@@ -375,13 +411,15 @@ fun AgentDetailScreen(
                 }
             }
 
-            item(key = "watch-card") {
-                WatchCard(
-                    agent = agent,
-                    watchState = watchState,
-                    onOpenTodoRef = onOpenTodoRef,
-                    onOpenLink = onOpenLink,
-                )
+            if (!offline) {
+                item(key = "watch-card") {
+                    WatchCard(
+                        agent = agent,
+                        watchState = watchState,
+                        onOpenTodoRef = onOpenTodoRef,
+                        onOpenLink = onOpenLink,
+                    )
+                }
             }
 
             item(key = "bottom-spacer") {
@@ -396,24 +434,46 @@ private fun AgentDetailHeaderCard(
     agent: AgentItem,
     mark: com.naituw.humaninloop.protocol.MarkView?,
     watchFrame: WatchFrameData?,
+    offline: Boolean,
+    backend: RemoteBackend,
+    editDisabledReason: String?,
+    onEdit: () -> Unit,
+    pendingPreview: String?,
     onOpenPendingRequest: (macId: String, requestId: String) -> Unit,
     onOpenSessionHistory: () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
     val markDisplay = remember(mark) { mark?.toMarkDisplay() }
+    var quickActions by remember(agent.id) { mutableStateOf(false) }
+    val markAction = Modifier.clickable(onClickLabel = stringResource(DesignR.string.edit_mark_and_title)) {
+        quickActions = true
+    }
 
     AHCard {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            AgentBadge(
-                kind = agent.view.kind,
-                label = agent.view.kindLabel,
-                size = 46.dp,
-                mark = markDisplay,
-                cutoutColor = colors.secondaryGroupedBackground,
-            )
+            Box {
+                AgentBadge(
+                    kind = agent.view.kind,
+                    label = agent.view.kindLabel,
+                    size = 46.dp,
+                    mark = markDisplay,
+                    cutoutColor = colors.secondaryGroupedBackground,
+                    modifier = markAction,
+                    spoken = true,
+                )
+                MarkQuickActions(
+                    expanded = quickActions,
+                    agent = agent,
+                    hasMark = mark != null,
+                    disabledReason = editDisabledReason,
+                    backend = backend,
+                    onEdit = onEdit,
+                    onDismiss = { quickActions = false },
+                )
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -428,7 +488,7 @@ private fun AgentDetailHeaderCard(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (markDisplay != null) {
-                        MarkLabelPill(mark = markDisplay)
+                        MarkLabelPill(mark = markDisplay, modifier = markAction)
                     }
                 }
                 Text(
@@ -444,9 +504,10 @@ private fun AgentDetailHeaderCard(
         Spacer(modifier = Modifier.height(10.dp))
         FlowChipRow {
             val (stateText, stateColor) = when {
-                agent.isWaiting && !agent.view.waitingSupervisor && !agent.view.silent ->
+                offline -> stringResource(DesignR.string.mac_offline) to colors.warningInk
+                agent.waitsForHuman ->
                     stringResource(DesignR.string.waiting_for_you) to colors.attentionOrange
-                agent.isWorking -> stringResource(DesignR.string.working) to colors.accent
+                agent.isWorking || agent.isWaiting -> stringResource(DesignR.string.working) to colors.accent
                 agent.isIdle -> stringResource(DesignR.string.idle) to colors.secondaryForeground
                 else -> stringResource(DesignR.string.ended) to colors.secondaryForeground
             }
@@ -463,6 +524,11 @@ private fun AgentDetailHeaderCard(
                 CollaborationChip(CollaborationBadgeKind.DetachedProvenance(agent.view.spawnLabel))
             }
 
+            if (agent.view.silent || agent.view.supervisorSessionId != null) {
+                agent.view.spawnLabel?.takeIf { it.isNotBlank() }?.let {
+                    CollaborationChip(CollaborationBadgeKind.SubAgent(it))
+                }
+            }
             watchFrame?.model?.let { model ->
                 AHChip(text = model, tint = colors.secondaryForeground)
             }
@@ -475,13 +541,23 @@ private fun AgentDetailHeaderCard(
         }
 
         val waitingReqId = agent.view.waitingRequestId
-        if (waitingReqId != null) {
-            val waitingOnHuman = !agent.view.waitingSupervisor && !agent.view.silent
+        if (agent.waitsForHuman) {
+            pendingPreview?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    text = it,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AskHumanTextStyles.footnote,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+        if (waitingReqId != null && agent.waitsForHuman) {
             Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = { onOpenPendingRequest(agent.macId, waitingReqId) },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (waitingOnHuman) colors.attentionOrange else colors.accent,
+                    containerColor = colors.attentionOrange,
                     contentColor = Color.White,
                 ),
                 modifier = Modifier
@@ -582,7 +658,7 @@ private fun SessionAwayRow(
 /**
  * Live watch panel featuring:
  * - Tail-anchored Thinking/Assistant preview using [WatchTextPresentation] (10s interval, 3s grace)
- * - Passive `ReadingTouch` (`>= 150ms` touch hold pauses updates and reveals `"New content"` pill)
+ * - Touch and scrolling pause replacement through the end of the reading lease.
  * - Expandable Plan checklist (`frame.todos`)
  * - Step timeline (`frame.steps`)
  */
@@ -601,8 +677,19 @@ fun WatchCard(
     val previewScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(frame?.latestText) {
-        presentation = presentation.receive(frame?.latestText, System.currentTimeMillis())
+    val latest = frame?.readingText()
+    LaunchedEffect(agent.id, latest) {
+        presentation = presentation.receive(latest, System.currentTimeMillis())
+    }
+
+    var fingerDown by remember(agent.id) { mutableStateOf(false) }
+    var scrolling by remember(agent.id) { mutableStateOf(false) }
+    LaunchedEffect(agent.id, previewScroll) {
+        snapshotFlow { previewScroll.isScrollInProgress }.collect { moving ->
+            scrolling = moving
+            if (moving) presentation = presentation.touchBegan()
+            else if (!fingerDown) presentation = presentation.touchEnded(System.currentTimeMillis())
+        }
     }
 
     // Periodically tick presentation deadlines (10s cadence / 3s post-touch lease).
@@ -631,7 +718,7 @@ fun WatchCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StatusDot(
-                color = if (watchState?.closed == null && agent.isWorking) colors.success else colors.secondaryForeground,
+                color = if (frame != null && watchState.closed == null && agent.isWorking) colors.success else colors.secondaryForeground,
             )
             Text(
                 text = if (presentation.displayed?.kind == "thinking") {
@@ -693,9 +780,7 @@ fun WatchCard(
             )
         }
 
-        val displayed = presentation.displayed
-        val fallbackText = frame?.text
-        val markdownText = displayed?.text ?: fallbackText
+        val markdownText = presentation.displayed?.text
 
         if (!markdownText.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
@@ -711,23 +796,18 @@ fun WatchCard(
                                 .verticalScroll(previewScroll)
                         },
                     )
-                    // Passive ReadingTouch: holding >= 150ms pauses live text replacement until release + 3s lease.
                     .pointerInput(agent.id) {
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            var engaged = false
-                            val holdJob = scope.launch {
-                                delay(150L)
-                                engaged = true
-                                presentation = presentation.touchBegan()
-                            }
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            fingerDown = true
+                            presentation = presentation.touchBegan()
                             try {
                                 do {
-                                    val event = awaitPointerEvent()
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
                                 } while (event.changes.any { it.pressed })
                             } finally {
-                                holdJob.cancel()
-                                if (engaged) {
+                                fingerDown = false
+                                if (!scrolling) {
                                     presentation = presentation.touchEnded(System.currentTimeMillis())
                                 }
                             }
@@ -764,7 +844,7 @@ fun WatchCard(
                     text = stringResource(
                         R.string.agents_plan_progress,
                         stringResource(DesignR.string.plan),
-                        todos.count { it.state == "completed" },
+                        todos.count { it.state == "completed" || it.state == "done" },
                         todos.size,
                     ),
                     style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
@@ -823,7 +903,7 @@ private fun WatchPlanTodoRow(todo: WatchTodo) {
     val colors = AskHumanTheme.colors
     val (icon, tint) = when (todo.state) {
         "completed", "done" -> Icons.Rounded.CheckCircle to colors.success
-        "in_progress", "active" -> Icons.Rounded.Schedule to colors.accent
+        "inProgress", "in_progress", "active" -> Icons.Rounded.Schedule to colors.accent
         else -> Icons.Rounded.RadioButtonUnchecked to colors.secondaryForeground
     }
     Row(
@@ -853,7 +933,7 @@ private fun WatchPlanTodoRow(todo: WatchTodo) {
 @Composable
 private fun WatchStepRow(step: WatchStep) {
     val colors = AskHumanTheme.colors
-    val running = step.state == "running" || step.state == "active"
+    val running = step.state == "running" || step.state == "active" || step.state == "inProgress"
     val failed = step.state == "failed" || step.state == "error"
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -869,9 +949,18 @@ private fun WatchStepRow(step: WatchStep) {
             },
             modifier = Modifier.size(14.dp),
         )
-        val label = listOfNotNull(step.name?.takeIf { it.isNotBlank() }, step.objectLabel?.takeIf { it.isNotBlank() })
-            .joinToString(" · ")
-            .ifBlank { step.kind }
+        val operation = if (step.kind == "other") step.name ?: step.kind else step.kind
+        val verb = when (operation.lowercase()) {
+            "read" -> stringResource(DesignR.string.read)
+            "write" -> stringResource(R.string.agents_op_write)
+            "edit" -> stringResource(DesignR.string.edited)
+            "run", "bash", "shell" -> stringResource(DesignR.string.ran)
+            "search", "grep", "glob" -> stringResource(R.string.agents_op_search)
+            else -> step.name?.takeIf { it.isNotBlank() } ?: step.kind
+        }
+        val target = step.objectLabel?.takeIf { it.isNotBlank() }
+            ?: step.name?.takeIf { it.isNotBlank() && !it.equals(operation, ignoreCase = true) }
+        val label = listOfNotNull(verb, target).joinToString(" ")
         Text(
             text = label,
             style = AskHumanTextStyles.footnote,
@@ -895,6 +984,8 @@ fun InterjectBar(
     backend: RemoteBackend,
     onInterjectUpdated: (InterjectInfo?) -> Unit,
     modifier: Modifier = Modifier,
+    draftStore: DraftStore? = null,
+    onReviewHistory: (() -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
     val context = LocalContext.current
@@ -902,8 +993,22 @@ fun InterjectBar(
     val haptic = LocalHapticFeedback.current
     val reduceMotion = LocalReduceMotion.current
 
-    var draftText by remember(agent.id) { mutableStateOf("") }
-    val attachments = remember(agent.id) { mutableStateListOf<UploadSource>() }
+    val session = agentsViewModel(backend)
+    val pending = session.pendingMessages[agent.id]
+    val editor = remember(draftStore, agent.id) {
+        AgentDraftSession(draftStore, agent.macId, agentKey = agent.agentKey)
+    }
+    LaunchedEffect(editor) {
+        editor.restore()
+        if (pending != null) {
+            editor.attachments.clear()
+            editor.attachments.addAll(pending.files)
+        }
+    }
+    if (!editor.ready) return
+    var draftText by remember(editor) { mutableStateOf(pending?.text ?: editor.restoredText.orEmpty()) }
+    val attachments = editor.attachments
+    LaunchedEffect(editor) { editor.observe({ draftText }) }
     var sending by remember(agent.id) { mutableStateOf(false) }
     var withdrawing by remember(agent.id) { mutableStateOf(false) }
     var errorMessage by remember(agent.id) { mutableStateOf<String?>(null) }
@@ -911,68 +1016,116 @@ fun InterjectBar(
     var attachMenuOpen by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
 
-    val tooLargeMsg = stringResource(R.string.agents_attachment_too_large)
     val timedOutMsg = stringResource(R.string.agents_delivery_timed_out)
     val failedSendMsg = stringResource(DesignR.string.could_not_send)
-
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null || attachments.size >= Wire.MAX_REPLY_ATTACHMENTS) return@rememberLauncherForActivityResult
-        scope.launch {
-            val prepared = withContext(Dispatchers.IO) {
-                MediaAttachmentHelper.prepareImageAttachment(context, uri)
-            }
-            when (prepared) {
-                is MediaReadResult.Success -> {
-                    attachments += UploadSource(
-                        name = prepared.attachment.name,
-                        mime = prepared.attachment.mimeType,
-                        data = prepared.attachment.data,
-                        isImage = true,
-                    )
-                }
-                is MediaReadResult.TooLarge -> errorMessage = tooLargeMsg
-                is MediaReadResult.Unreadable -> errorMessage = prepared.reason
-            }
-        }
-    }
-
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || attachments.size >= Wire.MAX_REPLY_ATTACHMENTS) return@rememberLauncherForActivityResult
-        scope.launch {
-            val read = withContext(Dispatchers.IO) {
-                MediaAttachmentHelper.readBoundedFile(context, uri, MediaAttachmentLimits.MAX_ASSET_BYTES)
-            }
-            when (read) {
-                is MediaReadResult.Success -> {
-                    attachments += UploadSource(
-                        name = read.attachment.name,
-                        mime = read.attachment.mimeType,
-                        data = read.attachment.data,
-                        isImage = read.attachment.mimeType.startsWith("image/"),
-                    )
-                }
-                is MediaReadResult.TooLarge -> errorMessage = tooLargeMsg
-                is MediaReadResult.Unreadable -> errorMessage = read.reason
-            }
-        }
-    }
-
-    val pendingCount = maxOf(agent.view.pendingInterject.toInt(), interjectInfo?.pending ?: 0)
+    val reviewMessage = stringResource(DesignR.string.the_message_may_have_been_sent_check_the_original_e2d284)
+    val locked = sending || withdrawing || pending != null
+    val picker = rememberAgentAttachmentPicker(editor, locked) { errorMessage = it }
+    val queue = pendingQueue(agent.view.pendingInterject, interjectInfo)
+    val pendingCount = queue.pending
     val canInterject = mac?.link == MacLink.ONLINE && mac.caps.interject && agent.view.canInterject.ok
 
-    if (uncertaintyReason != null) {
+    fun accepted() {
+        session.pendingMessages.remove(agent.id)
+        uncertaintyReason = null
+        draftText = ""
+        attachments.clear()
+    }
+
+    fun send(attempt: InterjectAttempt) {
+        if (sending || withdrawing || picker.preparing || !canInterject) return
+        sending = true
+        errorMessage = null
+        uncertaintyReason = null
+        // Pin before the first suspend point. Navigation can cancel an in-flight acknowledgement.
+        session.pendingMessages[agent.id] = attempt
+        scope.launch {
+            try {
+                val outcome = backend.sendInterject(
+                    macId = agent.macId,
+                    agentKey = agent.agentKey,
+                    text = attempt.text,
+                    files = attempt.files,
+                    clientMsgId = attempt.clientMsgId,
+                )
+                if (needsDeliveryReview(outcome.status)) {
+                    uncertaintyReason = context.getString(R.string.agents_delivery_uncertain_status, outcome.status)
+                } else {
+                    accepted()
+                    onInterjectUpdated(InterjectInfo(outcome.pending, null))
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: BackendException.Rejected) {
+                if (needsDeliveryReview(error.reason)) {
+                    uncertaintyReason = context.getString(R.string.agents_delivery_uncertain_status, error.reason)
+                } else {
+                    session.pendingMessages.remove(agent.id)
+                    editor.rotateUploadIds()
+                    errorMessage = error.reason
+                }
+            } catch (error: BackendException.TimedOut) {
+                uncertaintyReason = timedOutMsg
+            } catch (error: Exception) {
+                uncertaintyReason = error.message ?: failedSendMsg
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    fun changeQueue(recall: Boolean) {
+        if (withdrawing || sending || pending != null) return
+        withdrawing = true
+        errorMessage = null
+        scope.launch {
+            try {
+                if (recall) {
+                    val result = backend.recallInterject(agent.macId, agent.agentKey)
+                    draftText = mergeRecall(result.text, draftText)
+                    onInterjectUpdated(result.copy(text = null))
+                    if (result.recalled == 0L) errorMessage = context.getString(R.string.agents_no_editable_messages)
+                } else {
+                    val remaining = backend.clearInterject(agent.macId, agent.agentKey)
+                    onInterjectUpdated(InterjectInfo(remaining, null))
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                errorMessage = error.message ?: failedSendMsg
+            } finally {
+                withdrawing = false
+            }
+        }
+    }
+
+    if (uncertaintyReason != null && pending != null) {
         AlertDialog(
             onDismissRequest = { uncertaintyReason = null },
             title = { Text(stringResource(R.string.agents_delivery_uncertain_title)) },
             text = {
-                Text(
-                    uncertaintyReason
-                        ?: stringResource(DesignR.string.the_message_may_have_been_sent_check_the_original_e2d284),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(uncertaintyReason ?: reviewMessage)
+                    Text(pending.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    pending.files.forEach { Text(it.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    if (onReviewHistory != null) {
+                        TextButton(onClick = {
+                            uncertaintyReason = null
+                            onReviewHistory()
+                        }) {
+                            Text(stringResource(DesignR.string.session_history))
+                        }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = { uncertaintyReason = null }) {
-                    Text(stringResource(DesignR.string.done))
+                TextButton(enabled = canInterject && !sending, onClick = { send(pending) }) {
+                    Text(stringResource(R.string.agents_retry_message))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { accepted() }) {
+                    Text(stringResource(R.string.agents_already_delivered))
                 }
             },
         )
@@ -985,6 +1138,14 @@ fun InterjectBar(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (pending != null && !sending) {
+                TextButton(onClick = { uncertaintyReason = reviewMessage }) {
+                    Text(stringResource(R.string.agents_review_delivery))
+                }
+            }
+            if (picker.preparing) Text(stringResource(R.string.agents_preparing_attachment))
+            DraftSaveWarning(editor)
+            if (editor.missingFiles) Text(stringResource(R.string.agents_attachment_unreadable), color = colors.dangerInk)
             if (pendingCount > 0) {
                 val queuedShape = RoundedCornerShape(14.dp)
                 Box(
@@ -1004,11 +1165,15 @@ fun InterjectBar(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(DesignR.string.queued_the_agent_reads_it_at_its_next_step),
+                                text = stringResource(
+                                    R.string.agents_interject_count,
+                                    stringResource(DesignR.string.queued_the_agent_reads_it_at_its_next_step),
+                                    pendingCount,
+                                ),
                                 style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.accent,
                             )
-                            interjectInfo?.text?.takeIf { it.isNotBlank() }?.let { queued ->
+                            queue.text?.takeIf { it.isNotBlank() }?.let { queued ->
                                 Text(
                                     text = queued,
                                     style = AskHumanTextStyles.footnote,
@@ -1018,26 +1183,11 @@ fun InterjectBar(
                                 )
                             }
                         }
-                        val queuedText = interjectInfo?.text?.takeIf { it.isNotBlank() }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (queuedText != null) {
+                            if (queue.editable != 0L) {
                                 TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            withdrawing = true
-                                            errorMessage = null
-                                            try {
-                                                backend.clearInterject(agent.macId, agent.agentKey)
-                                                onInterjectUpdated(InterjectInfo(pending = 0, text = null))
-                                                draftText = queuedText
-                                            } catch (err: Throwable) {
-                                                errorMessage = err.message ?: failedSendMsg
-                                            } finally {
-                                                withdrawing = false
-                                            }
-                                        }
-                                    },
-                                    enabled = !withdrawing && mac?.link == MacLink.ONLINE,
+                                    onClick = { changeQueue(recall = true) },
+                                    enabled = !locked && mac?.link == MacLink.ONLINE,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier.semantics { testTag = "interject-edit-recall" },
                                 ) {
@@ -1045,21 +1195,8 @@ fun InterjectBar(
                                 }
                             }
                             OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        withdrawing = true
-                                        errorMessage = null
-                                        try {
-                                            backend.clearInterject(agent.macId, agent.agentKey)
-                                            onInterjectUpdated(InterjectInfo(pending = 0, text = null))
-                                        } catch (err: Throwable) {
-                                            errorMessage = err.message ?: failedSendMsg
-                                        } finally {
-                                            withdrawing = false
-                                        }
-                                    }
-                                },
-                                enabled = !withdrawing && mac?.link == MacLink.ONLINE,
+                                onClick = { changeQueue(recall = false) },
+                                enabled = !locked && mac?.link == MacLink.ONLINE,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.semantics { testTag = "interject-withdraw" },
                             ) {
@@ -1076,6 +1213,7 @@ fun InterjectBar(
                         FilterChip(
                             selected = true,
                             onClick = { attachments.removeAt(idx) },
+                            enabled = !locked,
                             label = {
                                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
@@ -1113,14 +1251,15 @@ fun InterjectBar(
                     color = colors.secondaryForeground,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                 )
-            } else {
+            }
+            if (canInterject || draftText.isNotEmpty() || attachments.isNotEmpty()) {
                 val inputShape = RoundedCornerShape(14.dp)
                 val inputBorderColor = when {
                     inputFocused -> colors.accent.copy(alpha = 0.72f)
                     colors.isDark -> Color.White.copy(alpha = 0.10f)
                     else -> Color.Black.copy(alpha = 0.08f)
                 }
-                val canSend = !sending && (draftText.isNotBlank() || attachments.isNotEmpty())
+                val canSend = canInterject && !locked && !picker.preparing && (draftText.isNotBlank() || attachments.isNotEmpty())
                 val sendInteraction = remember { MutableInteractionSource() }
                 val sendPressed by sendInteraction.collectIsPressedAsState()
                 val sendScale by animateFloatAsState(
@@ -1149,7 +1288,7 @@ fun InterjectBar(
                             icon = Icons.Rounded.AttachFile,
                             contentDescription = stringResource(DesignR.string.attachments),
                             onClick = { attachMenuOpen = true },
-                            enabled = !sending && attachments.size < Wire.MAX_REPLY_ATTACHMENTS,
+                            enabled = canInterject && picker.enabled,
                             badgeCount = attachments.size,
                         )
                         DropdownMenu(expanded = attachMenuOpen, onDismissRequest = { attachMenuOpen = false }) {
@@ -1158,7 +1297,7 @@ fun InterjectBar(
                                 leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
                                 onClick = {
                                     attachMenuOpen = false
-                                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    picker.photo()
                                 },
                             )
                             DropdownMenuItem(
@@ -1166,7 +1305,7 @@ fun InterjectBar(
                                 leadingIcon = { Icon(Icons.Rounded.AttachFile, contentDescription = null) },
                                 onClick = {
                                     attachMenuOpen = false
-                                    filePicker.launch(arrayOf("*/*"))
+                                    picker.file()
                                 },
                             )
                         }
@@ -1190,7 +1329,7 @@ fun InterjectBar(
                         BasicTextField(
                             value = draftText,
                             onValueChange = { draftText = it },
-                            enabled = !sending,
+                            enabled = !locked,
                             maxLines = 4,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
                             cursorBrush = SolidColor(colors.accent),
@@ -1228,41 +1367,7 @@ fun InterjectBar(
                                 indication = null,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val textToSend = draftText.trim()
-                                    val filesToSend = attachments.toList()
-                                    scope.launch {
-                                        sending = true
-                                        errorMessage = null
-                                        try {
-                                            val outcome = backend.sendInterject(
-                                                macId = agent.macId,
-                                                agentKey = agent.agentKey,
-                                                text = textToSend,
-                                                files = filesToSend,
-                                            )
-                                            draftText = ""
-                                            attachments.clear()
-                                            if (outcome.status == "unknown" || outcome.status == "uncertain" || outcome.status == "left") {
-                                                uncertaintyReason = context.getString(
-                                                    R.string.agents_delivery_uncertain_status,
-                                                    outcome.status,
-                                                )
-                                            } else {
-                                                onInterjectUpdated(
-                                                    InterjectInfo(
-                                                        pending = outcome.pending,
-                                                        text = if (outcome.pending > 0) textToSend else null,
-                                                    ),
-                                                )
-                                            }
-                                        } catch (err: BackendException.TimedOut) {
-                                            uncertaintyReason = timedOutMsg
-                                        } catch (err: Throwable) {
-                                            errorMessage = err.message ?: failedSendMsg
-                                        } finally {
-                                            sending = false
-                                        }
-                                    }
+                                    send(editor.interjection(draftText))
                                 },
                             )
                             .semantics {
