@@ -244,12 +244,8 @@ class KeystoreBlobStore(
     }
 
     fun keys(prefix: String = ""): List<String> = locker.withLock {
-        val entries = try {
-            readEntriesLocked()
-        } catch (_: Throwable) {
-            return@withLock emptyList()
-        }
-        entries.keys
+        // An unavailable vault must never look like an empty pairing list.
+        readEntriesLocked().keys
             .filter { prefix.isEmpty() || it.startsWith(prefix) }
             .sorted()
     }
@@ -293,7 +289,7 @@ class KeystoreBlobStore(
     }
 
     private fun readEntriesLocked(): MutableMap<String, ByteArray> {
-        if (!vaultFile.exists()) return LinkedHashMap()
+        if (Files.notExists(vaultFile.toPath())) return LinkedHashMap()
         val encrypted = vaultFile.readBytes()
         if (encrypted.isEmpty()) {
             throw IOException("Encrypted vault file is empty")

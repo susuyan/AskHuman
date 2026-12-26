@@ -42,7 +42,7 @@ class ManagedBrokerConnection(
     private var config: BrokerConfig? = null
     private var phoneId: String = ""
     private var role: String = "phone"
-    private var autoSubscriptions: List<String> = emptyList()
+    @Volatile private var autoSubscriptions: List<String> = emptyList()
     private var wantConnected: Boolean = false
 
     private var endpoints: List<BrokerEndpoint> = emptyList()
@@ -54,6 +54,7 @@ class ManagedBrokerConnection(
 
     private val backoff = ReconnectBackoff()
     private var connectTimeoutJob: Job? = null
+    private var subscribeTimeoutJob: Job? = null
     private var reconnectJob: Job? = null
     private var pumpJob: Job? = null
     private val clientIdSuffix: String = clientIdSuffixProvider()
@@ -80,13 +81,7 @@ class ManagedBrokerConnection(
             reconnectJob?.cancel()
             reconnectJob = null
             echoProbe.cancel()
-            if (_connectionState.value is ConnectionState.Connecting ||
-                _connectionState.value is ConnectionState.Connected
-            ) {
-                attemptId += 1L
-                client.disconnect()
-                _connectionState.value = ConnectionState.Idle
-            }
+            replaceSessionLocked()
             this.config = brokerConfig
             this.phoneId = phoneId
             this.role = role
@@ -106,6 +101,7 @@ class ManagedBrokerConnection(
     suspend fun stop(publishOfflinePresence: Boolean = true) {
         val goodbyeTarget = stateMutex.withLock {
             wantConnected = false
+            subscribeTimeoutJob?.cancel()
             connectTimeoutJob?.cancel()
             connectTimeoutJob = null
             reconnectJob?.cancel()
@@ -131,6 +127,7 @@ class ManagedBrokerConnection(
         }
 
         stateMutex.withLock {
+            if (wantConnected) return
             attemptId += 1L
             client.disconnect()
             _connectionState.value = ConnectionState.Idle
@@ -153,11 +150,20 @@ class ManagedBrokerConnection(
         return client.publish(topic = topic, payload = payload, retain = retain)
     }
 
+    /** A paced packet may become obsolete while waiting for a token. */
+    suspend fun publishIf(topic: String, payload: ByteArray, stillNeeded: suspend () -> Boolean): Boolean {
+        val session = connectionState.value as? ConnectionState.Connected ?: return false
+        rateLimiter.acquire()
+        if (!stillNeeded() || connectionState.value !== session) return false
+        return client.publish(topic = topic, payload = payload, retain = false)
+    }
+
     fun subscribe(topics: List<String>) {
         client.subscribe(topics)
     }
 
     fun unsubscribe(topics: List<String>) {
+        autoSubscriptions = autoSubscriptions - topics.toSet()
         client.unsubscribe(topics)
     }
 
@@ -166,10 +172,10 @@ class ManagedBrokerConnection(
      * If the probe fails or times out, immediately drops and reconnects with zero backoff.
      */
     suspend fun probeLink(reconnectOnFailure: Boolean = true): Boolean {
-        val downlink = stateMutex.withLock {
+        val (downlink, attempt) = stateMutex.withLock {
             val cfg = config ?: return false
             if (_connectionState.value !is ConnectionState.Connected || phoneId.isEmpty()) return false
-            TransportTopics.downlink(cfg.username, phoneId)
+            TransportTopics.downlink(cfg.username, phoneId) to attemptId
         }
         echoProbe.start(
             scope = scope,
@@ -178,26 +184,39 @@ class ManagedBrokerConnection(
             onResult = { result ->
                 eventChannel.trySend(result)
                 if (!result.ok && reconnectOnFailure) {
-                    reconnectNow()
+                    scope.launch { reconnect(attempt) }
                 }
             },
         )
         return true
     }
 
+    /** Wake only a pending retry. A concurrent connection or refusal must remain untouched. */
+    suspend fun wakeBackoff() {
+        stateMutex.withLock {
+            if (wantConnected && _connectionState.value is ConnectionState.Backoff) {
+                startConnectingLocked()
+            }
+        }
+    }
+
     /**
      * Immediately drops any active or pending connection and reconnects with zero backoff.
      */
-    suspend fun reconnectNow() {
+    suspend fun reconnectNow() = reconnect(null)
+
+    private suspend fun reconnect(probeAttempt: Long?) {
         stateMutex.withLock {
-            if (!wantConnected) return
+            if (config == null) return
+            if (probeAttempt != null && (!wantConnected || probeAttempt != attemptId)) return
+            if (!wantConnected && _connectionState.value !is ConnectionState.Refused) return
+            wantConnected = true
             connectTimeoutJob?.cancel()
             connectTimeoutJob = null
             reconnectJob?.cancel()
             reconnectJob = null
             echoProbe.cancel()
-            attemptId += 1L
-            client.disconnect()
+            replaceSessionLocked()
             backoff.reset()
             fastFallbackUsed = false
             _connectionState.value = ConnectionState.Idle
@@ -205,7 +224,22 @@ class ManagedBrokerConnection(
         }
     }
 
+    private fun replaceSessionLocked() {
+        subscribeTimeoutJob?.cancel()
+        val state = _connectionState.value
+        if (state is ConnectionState.Connected) {
+            // The client's close callback will be stale once the clean session starts.
+            eventChannel.trySend(BrokerEvent.Disconnected("session replaced", false, true, attemptId))
+        }
+        if (state is ConnectionState.Connected || state is ConnectionState.Connecting) {
+            attemptId += 1L
+            client.disconnect()
+            _connectionState.value = ConnectionState.Idle
+        }
+    }
+
     fun close() {
+        subscribeTimeoutJob?.cancel()
         connectTimeoutJob?.cancel()
         reconnectJob?.cancel()
         echoProbe.cancel()
@@ -323,21 +357,31 @@ class ManagedBrokerConnection(
     private suspend fun handleClientEvent(event: BrokerEvent) {
         when (event) {
             is BrokerEvent.Connected -> {
-                val shouldEmit = stateMutex.withLock {
-                    if (event.attempt != attemptId) return@withLock false
+                stateMutex.withLock {
+                    if (event.attempt != attemptId || !wantConnected) return
                     connectTimeoutJob?.cancel()
                     connectTimeoutJob = null
                     lastSucceededTransport = event.via
                     fastFallbackUsed = false
-                    backoff.reset()
                     _connectionState.value = ConnectionState.Connected(event.via, event.attempt)
-                    if (autoSubscriptions.isNotEmpty()) {
-                        client.subscribe(autoSubscriptions)
-                    }
-                    true
-                }
-                if (shouldEmit) {
                     eventChannel.trySend(event)
+                    val topics = autoSubscriptions
+                    if (topics.isNotEmpty()) {
+                        client.subscribe(topics)
+                        val timeout = checkNotNull(config).publishTimeoutMs
+                        subscribeTimeoutJob = scope.launch {
+                            delay(timeout)
+                            stateMutex.withLock {
+                                if (event.attempt != attemptId || !wantConnected || subscribeTimeoutJob !== coroutineContext[Job]) return@launch
+                                eventChannel.trySend(BrokerEvent.Disconnected("SUBACK timed out", false, false, attemptId))
+                                attemptId += 1L
+                                client.disconnect()
+                                scheduleReconnectLocked("SUBACK timed out")
+                            }
+                        }
+                    } else {
+                        backoff.reset()
+                    }
                 }
             }
 
@@ -350,6 +394,7 @@ class ManagedBrokerConnection(
                     connectTimeoutJob = null
                     echoProbe.cancel()
 
+                    subscribeTimeoutJob?.cancel()
                     if (event.authFailed) {
                         wantConnected = false
                         _connectionState.value = ConnectionState.Refused(event.reason, authFailed = true)
@@ -390,33 +435,32 @@ class ManagedBrokerConnection(
                 }
             }
 
-            is BrokerEvent.Subscribed -> {
+            is BrokerEvent.Subscribed -> stateMutex.withLock {
+                if (_connectionState.value !is ConnectionState.Connected ||
+                    (event.attempt != null && event.attempt != attemptId)
+                ) return
+                eventChannel.trySend(event)
                 if (event.failed.isNotEmpty()) {
-                    val refused = stateMutex.withLock {
-                        wantConnected = false
-                        connectTimeoutJob?.cancel()
-                        connectTimeoutJob = null
-                        echoProbe.cancel()
-                        val reason = "broker refused subscription to ${event.failed.joinToString(", ")}"
-                        _connectionState.value = ConnectionState.Refused(reason, authFailed = false)
-                        attemptId += 1L
-                        client.disconnect()
-                        BrokerEvent.ConnectionRefused(reason = reason, authFailed = false, attempt = attemptId)
-                    }
-                    eventChannel.trySend(event)
-                    eventChannel.trySend(refused)
-                } else {
-                    eventChannel.trySend(event)
+                    wantConnected = false
+                    subscribeTimeoutJob?.cancel()
+                    echoProbe.cancel()
+                    val reason = "broker refused subscription to ${event.failed.joinToString(", ")}"
+                    _connectionState.value = ConnectionState.Refused(reason, authFailed = false)
+                    eventChannel.trySend(BrokerEvent.ConnectionRefused(reason, false, attemptId))
+                    attemptId += 1L
+                    client.disconnect()
+                } else if (event.topics.containsAll(autoSubscriptions)) {
+                    subscribeTimeoutJob?.cancel()
+                    subscribeTimeoutJob = null
+                    backoff.reset()
                 }
             }
 
-            is BrokerEvent.Message -> {
-                val echoResult = echoProbe.handleInbound(event.topic, event.payload)
-                if (echoResult != null) {
-                    eventChannel.trySend(echoResult)
-                } else {
-                    eventChannel.trySend(event)
-                }
+            is BrokerEvent.Message -> stateMutex.withLock {
+                if (_connectionState.value !is ConnectionState.Connected ||
+                    (event.attempt != null && event.attempt != attemptId)
+                ) return
+                eventChannel.trySend(echoProbe.handleInbound(event.topic, event.payload) ?: event)
             }
 
             is BrokerEvent.ConnectionRefused,

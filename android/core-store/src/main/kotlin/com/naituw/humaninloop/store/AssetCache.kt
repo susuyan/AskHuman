@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -103,16 +104,18 @@ class AssetCache(
         val targets = candidateFiles(assetId, normalizedHash, variant)
         require(targets.isNotEmpty()) { "At least one valid assetId or sha256 is required" }
 
-        var primary: File? = null
+        val created = mutableListOf<File>()
         for (target in targets) {
-            if (AtomicFileWriter.writeBytes(target, bytes)) {
-                runCatching { target.setLastModified(nowMs) }
-                if (primary == null) primary = target
+            val existed = target.isFile
+            if (!AtomicFileWriter.writeBytes(target, bytes)) {
+                for (partial in created) java.nio.file.Files.deleteIfExists(partial.toPath())
+                throw IOException("Cannot write asset cache")
             }
+            if (!existed) created.add(target)
+            target.setLastModified(nowMs)
         }
-        val written = primary ?: error("Failed to write asset into ${directory.absolutePath}")
         evictToBudgetLocked(protect = targets.toSet())
-        written
+        targets.first()
     }
 
     /** Deletes cached files matching [assetId] and/or [sha256] for [variant]. */
@@ -233,7 +236,7 @@ class HtmlBlockCache(
         val existing = indexFile.load().orEmpty().filter { it.assetId != assetId }
         val updated = (listOf(IndexEntry(assetId = assetId, map = map.copyOf())) + existing)
             .take(MAX_RECENT_FILES)
-        indexFile.save(updated)
+        if (!indexFile.save(updated)) throw IOException("Cannot write HTML asset index")
     }
 
     /** Returns asset ids currently tracked in this Mac's HTML block index (most recent first). */

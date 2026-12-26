@@ -100,7 +100,7 @@ class HiveMqBrokerClient internal constructor(
                     wireBytes = MqttWireEstimator.publishBytes(topic, payload.size, qos = qosCode),
                     retained = retained,
                 )
-                emitEvent(BrokerEvent.Message(topic = topic, payload = payload, retained = retained))
+                emitEvent(BrokerEvent.Message(topic = topic, payload = payload, retained = retained, attempt = link.attempt))
             }
         }
 
@@ -175,8 +175,9 @@ class HiveMqBrokerClient internal constructor(
             // HiveMQ completes exceptionally with Mqtt3SubAckException when any topic in a
             // batch returns 0x80 (FAILURE); unwrap it so per-topic success/failure is preserved.
             val resolvedSubAck = subAck ?: (error?.let(::unwrap) as? Mqtt3SubAckException)?.mqttMessage
-            if (resolvedSubAck == null) {
-                emitEvent(BrokerEvent.Subscribed(topics = emptyList(), failed = topics))
+            if (resolvedSubAck == null || resolvedSubAck.returnCodes.size != topics.size) {
+                onUnexpectedDisconnect(link, error ?: IllegalStateException("Incomplete SUBACK"))
+                link.mqtt.disconnect()
                 return@whenComplete
             }
 
@@ -184,14 +185,13 @@ class HiveMqBrokerClient internal constructor(
             val failed = mutableListOf<String>()
             val codes = resolvedSubAck.returnCodes
             for (i in topics.indices) {
-                val code = codes.getOrNull(i)
-                if (code != null && code != Mqtt3SubAckReturnCode.FAILURE) {
+                if (codes[i] != Mqtt3SubAckReturnCode.FAILURE) {
                     ok += topics[i]
                 } else {
                     failed += topics[i]
                 }
             }
-            emitEvent(BrokerEvent.Subscribed(topics = ok, failed = failed))
+            emitEvent(BrokerEvent.Subscribed(topics = ok, failed = failed, attempt = link.attempt))
         }
     }
 
@@ -207,8 +207,7 @@ class HiveMqBrokerClient internal constructor(
     override suspend fun publish(topic: String, payload: ByteArray, retain: Boolean): Boolean {
         val wireBytes = MqttWireEstimator.publishBytes(topic, payload.size, qos = 1)
         val link = synchronized(lock) { activeLink?.takeIf { it.connected } }
-        if (link == null || payload.size > link.maxPacketBytes) {
-            trafficObserver.onBytesSent(topic, payload.size, wireBytes, confirmed = false)
+        if (link == null || wireBytes > link.maxPacketBytes) {
             return false
         }
 
@@ -223,7 +222,6 @@ class HiveMqBrokerClient internal constructor(
             }
         }
         if (!registered) {
-            trafficObserver.onBytesSent(topic, payload.size, wireBytes, confirmed = false)
             return false
         }
 
@@ -247,12 +245,12 @@ class HiveMqBrokerClient internal constructor(
                 synchronized(lock) { inFlightPublishes.remove(inFlight) }
                 deferred.complete(false)
             }
-            trafficObserver.onBytesSent(topic, payload.size, wireBytes, confirmed = ok)
+            if (ok) trafficObserver.onBytesSent(topic, payload.size, wireBytes, confirmed = true)
             return ok
-        } catch (_: Throwable) {
+        } catch (error: Exception) {
             synchronized(lock) { inFlightPublishes.remove(inFlight) }
             deferred.complete(false)
-            trafficObserver.onBytesSent(topic, payload.size, wireBytes, confirmed = false)
+            if (error is kotlinx.coroutines.CancellationException) throw error
             return false
         }
     }

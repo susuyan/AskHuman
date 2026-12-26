@@ -65,7 +65,7 @@ class ReplayTable(
      * Validates timestamp skew (`|msgTsMs - nowMs| <= clockSkewMs`) and inserts [msgId].
      */
     fun checkAndInsert(msgId: String, msgTsMs: Long, nowMs: Long): Result {
-        if (kotlin.math.abs(msgTsMs - nowMs) > clockSkewMs) {
+        if (msgTsMs !in (nowMs - clockSkewMs)..(nowMs + clockSkewMs)) {
             return Result.CLOCK_SKEW
         }
         return insertId(msgId, nowMs)

@@ -1,7 +1,11 @@
 package com.naituw.humaninloop.engine
 
+import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.markdown.PreviewLine
+import com.naituw.humaninloop.protocol.AnnotationItem
 import com.naituw.humaninloop.protocol.AnswerDirective
+import com.naituw.humaninloop.protocol.AnswerItem
+import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AwayGlobal
 import com.naituw.humaninloop.protocol.AwayState
 import com.naituw.humaninloop.protocol.Caps
@@ -69,6 +73,20 @@ data class MacState(
     val effectiveIcon: DeviceIcon get() = DeviceIcon.effective(iconOverride, macIcon, DeviceIcon.IMAC)
 }
 
+data class SubmissionKey(val macId: String, val requestId: String, val clientMsgId: String) {
+    val memberId: String get() = InboxItem.key(macId, requestId)
+}
+
+sealed interface SubmissionVerdict {
+    data object Pending : SubmissionVerdict
+    data class Retryable(val reason: String) : SubmissionVerdict
+    data class Rejected(val code: String, val reason: String) : SubmissionVerdict
+    data object Accepted : SubmissionVerdict
+    data class EndedElsewhere(val outcome: HistoryOutcome, val by: String? = null) : SubmissionVerdict
+}
+
+enum class EndAwayResult { PUBLISHED, OFFLINE, UNSUPPORTED, FAILED }
+
 sealed class RequestState {
     data object Pending : RequestState()
     data class Sending(val clientMsgId: String, val sinceMs: Long) : RequestState()
@@ -107,12 +125,14 @@ data class InboxItem(
     val unread: Boolean,
     val state: RequestState,
     val submissionAction: String? = null,
+    val rejection: SubmissionVerdict.Rejected? = null,
 ) {
     val id: String get() = key(macId, requestId)
 
     val noteReplyRejection: NoteReplyRejection?
         get() {
             if (view?.ask?.isNote != true) return null
+            rejection?.let { return NoteReplyRejection.fromWire(it.code) }
             val failed = state as? RequestState.Failed ?: return null
             return NoteReplyRejection.fromWire(failed.reason)
         }
@@ -203,6 +223,12 @@ data class HistoryEntry(
     val answeredBy: String? = null,
     val answeredAtMs: Long,
     val answerSummary: String? = null,
+    val answers: List<AnswerItem> = emptyList(),
+    val annotations: List<AnnotationItem> = emptyList(),
+    val attachmentAnnotations: List<AttachmentAnnotationGroup> = emptyList(),
+    val confirmChoice: String? = null,
+    val confirmWireIndex: Int? = null,
+    val confirmInput: String? = null,
 ) {
     val headline: String
         get() {
@@ -349,6 +375,8 @@ data class UploadSource(
     val isImage: Boolean,
     val draftAttachmentId: String? = null,
 ) {
+    val uploadId: String = draftAttachmentId?.takeIf(Bytes::isValidId) ?: Bytes.newId()
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is UploadSource) return false
@@ -413,6 +441,7 @@ data class EngineConfig(
  * Complete immutable UI snapshot emitted by [PhoneEngine].
  */
 data class EngineState(
+    val pairingsLoaded: Boolean = false,
     val phase: ConnectionPhase = ConnectionPhase.Idle,
     val uiForeground: Boolean = false,
     val serviceActive: Boolean = false,
@@ -436,6 +465,9 @@ data class EngineState(
     val taskTodos: Map<String, List<TodoOption>> = emptyMap(),
     val tasks: List<TaskProgress> = emptyList(),
     val marks: MarkBook = MarkBook(),
+    val submissions: Map<SubmissionKey, SubmissionVerdict> = emptyMap(),
+    val endAwayResults: Map<String, EndAwayResult> = emptyMap(),
+    val pairingStorageIssue: Boolean = false,
 ) {
     /** True when either UI is visible or Android Foreground Service is actively maintaining the link. */
     val foreground: Boolean get() = uiForeground || serviceActive
@@ -490,17 +522,21 @@ sealed class EngineEvent {
         val requestId: String,
         val outcome: HistoryOutcome,
         val by: String? = null,
+        val acceptedClientMsgId: String? = null,
     ) : EngineEvent()
 
     data class SubmissionFailed(
         val macId: String,
         val requestId: String,
         val reason: String,
+        val code: String? = null,
+        val clientMsgId: String? = null,
     ) : EngineEvent()
 
     data class MacUnpaired(
         val macId: String,
         val macName: String,
+        val cleanupFailed: Boolean = false,
     ) : EngineEvent()
 
     data class PairingFinished(val macId: String) : EngineEvent()

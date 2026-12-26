@@ -81,6 +81,12 @@ data class StoredBrokerSettings(
     )
 }
 
+data class PendingPairing(
+    val broker: StoredBrokerSettings,
+    val record: StoredPairing,
+    val expiresAtMs: Long,
+)
+
 /**
  * Per-Mac non-secret metadata persisted across restarts.
  */
@@ -118,6 +124,7 @@ data class StoredOutboxItem(
     val createdAtMs: Long,
     val answerSummary: String? = null,
 ) {
+    val key: SubmissionKey get() = SubmissionKey(macId, subject, clientMsgId)
     enum class Kind { ANSWER, CONFIRM }
 }
 
@@ -131,9 +138,24 @@ interface EngineStorage : HtmlBlockLookup {
     fun loadBroker(): StoredBrokerSettings?
     fun saveBroker(settings: StoredBrokerSettings?)
     fun loadPairings(): List<StoredPairing>
+    fun readPairings(): Result<List<StoredPairing>> = Result.success(loadPairings())
     fun savePairing(record: StoredPairing)
     fun deletePairing(macId: String)
     fun clearAllSecrets()
+    fun loadCandidate(): PendingPairing? = null
+    fun saveCandidate(candidate: PendingPairing?) {
+        if (candidate != null) throw BackendException.Unavailable("Pairing storage unavailable")
+    }
+    fun commitPairing(candidate: PendingPairing) {
+        saveBroker(candidate.broker)
+        savePairing(candidate.record)
+        saveCandidate(null)
+    }
+    fun deleteAllMacData() {
+        (loadPairings().map { it.macId } + loadOutbox().map { it.macId } +
+            loadCachedRequests().map { it.macId }).distinct().forEach(::deleteMacData)
+        clearHistory()
+    }
 
     fun loadMacMeta(macId: String): StoredMacMeta
     fun saveMacMeta(macId: String, meta: StoredMacMeta)
@@ -144,6 +166,11 @@ interface EngineStorage : HtmlBlockLookup {
     fun deleteCachedRequest(macId: String, requestId: String)
 
     fun loadOutbox(): List<StoredOutboxItem>
+    fun loadOutbox(pairedMacIds: Set<String>): List<StoredOutboxItem> = loadOutbox().filter {
+        val paired = it.macId in pairedMacIds
+        if (!paired) deleteOutboxItem(it.clientMsgId)
+        paired
+    }
     fun saveOutboxItem(item: StoredOutboxItem)
     fun deleteOutboxItem(clientMsgId: String)
 
@@ -160,6 +187,12 @@ interface EngineStorage : HtmlBlockLookup {
     fun recordHtmlManifest(macId: String, assetId: String, manifestBytes: ByteArray, fileBytes: ByteArray)
 
     fun recordTraffic(brokerHost: String, nowMs: Long, bytesIn: Long, bytesOut: Long, msgsIn: Long, msgsOut: Long)
+    fun recordPacket(host: String, nowMs: Long, outbound: Boolean, wireBytes: Long, payloadBytes: Long) {
+        if (outbound) recordTraffic(host, nowMs, 0, wireBytes, 0, 1)
+        else recordTraffic(host, nowMs, wireBytes, 0, 1, 0)
+    }
+    fun classifyAsset(host: String, nowMs: Long, outbound: Boolean, payloadBytes: Long) = Unit
+    fun persistTraffic(): Boolean = true
     fun mergeRemoteTraffic(records: List<TrafficRecord>)
     fun trafficRecordsForBroker(brokerHost: String, month: String): List<TrafficRecord>
     fun localPhoneTraffic(brokerHost: String, month: String): TrafficStats?
@@ -176,6 +209,7 @@ class InMemoryEngineStorage(
 ) : EngineStorage {
     private val lock = Any()
     private var broker: StoredBrokerSettings? = null
+    private var pending: PendingPairing? = null
     private val pairings = LinkedHashMap<String, StoredPairing>()
     private val macMeta = HashMap<String, StoredMacMeta>()
     private val cachedRequests = LinkedHashMap<String, StoredCachedRequest>()
@@ -191,11 +225,17 @@ class InMemoryEngineStorage(
     override fun loadBroker(): StoredBrokerSettings? = synchronized(lock) { broker }
     override fun saveBroker(settings: StoredBrokerSettings?) = synchronized(lock) { broker = settings }
 
+    override fun loadCandidate() = synchronized(lock) { pending }
+    override fun saveCandidate(candidate: PendingPairing?) = synchronized(lock) { pending = candidate }
+    override fun commitPairing(candidate: PendingPairing) = synchronized(lock) {
+        super.commitPairing(candidate)
+    }
     override fun loadPairings(): List<StoredPairing> = synchronized(lock) { pairings.values.toList() }
     override fun savePairing(record: StoredPairing) = synchronized(lock) { pairings[record.macId] = record }
     override fun deletePairing(macId: String) = synchronized(lock) { pairings.remove(macId); Unit }
     override fun clearAllSecrets() = synchronized(lock) {
         broker = null
+        pending = null
         pairings.clear()
     }
 
@@ -203,6 +243,9 @@ class InMemoryEngineStorage(
     override fun saveMacMeta(macId: String, meta: StoredMacMeta) = synchronized(lock) { macMeta[macId] = meta }
     override fun deleteMacData(macId: String) = synchronized(lock) {
         macMeta.remove(macId)
+        history.removeAll { it.macId == macId }
+        timelines.keys.removeAll { it.startsWith("$macId|") }
+        htmlBlocksByMac.remove(macId)
         cachedRequests.keys.removeAll { it.startsWith("$macId|") }
         outbox.values.removeAll { it.macId == macId }
         Unit

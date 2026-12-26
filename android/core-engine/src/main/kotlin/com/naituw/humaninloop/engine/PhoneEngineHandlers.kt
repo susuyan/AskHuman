@@ -95,6 +95,8 @@ import com.naituw.humaninloop.protocol.WatchFrame
 import com.naituw.humaninloop.protocol.WatchOpen
 import com.naituw.humaninloop.protocol.Wire
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -110,11 +112,11 @@ internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain,
             ErrorBody.TYPE -> onError(macId, plain.body(ErrorBody.serializer(), ErrorBody.TYPE))
             Ping.TYPE -> {
                 val ping = plain.body(Ping.serializer(), Ping.TYPE)
-                sendTyped(Pong.serializer(), Pong(ping.t), macId)
+                scope.launch { sendTyped(Pong.serializer(), Pong(ping.t), macId) }
             }
             Pong.TYPE -> Unit
             MacInfo.TYPE -> onMacInfo(macId, plain.body(MacInfo.serializer(), MacInfo.TYPE))
-            Unpaired.TYPE -> removeMacLocally(macId, notifyEvent = true)
+            Unpaired.TYPE -> removeMacLocally(macId, remote = true)
             PushState.TYPE -> {
                 val ps = plain.body(PushState.serializer(), PushState.TYPE)
                 mutex.withLock {
@@ -151,7 +153,7 @@ internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain,
 
             AwayState.TYPE -> onAwayState(macId, plain.body(AwayState.serializer(), AwayState.TYPE))
             MarksState.TYPE -> onMarksState(macId, plain.body(MarksState.serializer(), MarksState.TYPE))
-            SessionEditResult.TYPE -> onSessionEditResult(plain.body(SessionEditResult.serializer(), SessionEditResult.TYPE))
+            SessionEditResult.TYPE -> onSessionEditResult(macId, plain.body(SessionEditResult.serializer(), SessionEditResult.TYPE))
 
             TodoProjects.TYPE -> onTodoProjects(macId, plain.body(TodoProjects.serializer(), TodoProjects.TYPE))
             ProjectTodos.TYPE -> onProjectTodos(macId, plain.body(ProjectTodos.serializer(), ProjectTodos.TYPE))
@@ -163,13 +165,13 @@ internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain,
             }
 
             SessionHistory.TYPE -> onSessionHistory(macId, plain.body(SessionHistory.serializer(), SessionHistory.TYPE))
-            HistoryExchange.TYPE -> onHistoryExchange(plain.body(HistoryExchange.serializer(), HistoryExchange.TYPE))
+            HistoryExchange.TYPE -> onHistoryExchange(macId, plain.body(HistoryExchange.serializer(), HistoryExchange.TYPE))
 
             AssetLink.TYPE -> onAssetLink(plain.body(AssetLink.serializer(), AssetLink.TYPE))
             AssetChunk.TYPE -> onAssetChunk(macId, plain.body(AssetChunk.serializer(), AssetChunk.TYPE), blobBytes)
             HtmlChunk.TYPE -> onHtmlChunk(macId, plain.body(HtmlChunk.serializer(), HtmlChunk.TYPE), blobBytes)
             AssetError.TYPE -> onAssetError(macId, plain.body(AssetError.serializer(), AssetError.TYPE))
-            UploadAck.TYPE -> onUploadAck(plain.body(UploadAck.serializer(), UploadAck.TYPE))
+            UploadAck.TYPE -> onUploadAck(macId, plain.body(UploadAck.serializer(), UploadAck.TYPE))
 
             TrafficSync.TYPE -> onTrafficSync(macId, plain.body(TrafficSync.serializer(), TrafficSync.TYPE))
         }
@@ -182,8 +184,8 @@ internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain,
 
 private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
     val postHelloActions: Pair<String, Boolean>? = mutex.withLock {
-        val rt = macs[macId] ?: return
-        if (!rt.awaitsHelloAck(ack.nonce)) return
+        val rt = handshakeMac(macId) ?: return
+        if (!rt.awaitsHelloAck(ack.nonce) || ack.epoch.isEmpty()) return
         cancelTimerLocked("hello.$macId")
         cancelTimerLocked("hello.retry.$macId")
         rt.helloNonces.clear()
@@ -215,7 +217,13 @@ private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
         val nextName = if (ack.macName.isNotEmpty()) ack.macName else prevRecord.macName
         val nextIcon = DeviceIcon.fromWireValue(ack.macIcon)?.wireValue ?: prevRecord.macIcon
         rt.record = prevRecord.copy(macName = nextName, macIcon = nextIcon, caps = ack.caps)
-        if (rt.record != prevRecord) storage.savePairing(rt.record)
+        val activating = rt === candidateRuntime
+        if (activating) {
+            if (!activateCandidateLocked(rt)) return
+        } else if (rt.record != prevRecord) {
+            storage.savePairing(rt.record)
+        }
+        awaitSnapshotLocked(macId, rt, resync = true)
         rt.lastSeenAtMs = clock.nowMs()
         val meta = storage.loadMacMeta(macId)
         storage.saveMacMeta(
@@ -227,6 +235,7 @@ private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
             ),
         )
         publishLocked()
+        if (activating) emitEvent(EngineEvent.PairingFinished(macId))
         ack.epoch to ack.caps.trafficUsage
     }
     if (postHelloActions != null) {
@@ -248,13 +257,47 @@ private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
     }
 }
 
+private fun PhoneEngine.awaitSnapshotLocked(macId: String, rt: PhoneEngine.MacRuntime, resync: Boolean) {
+    scheduleTimerLocked("snapshot.$macId", config.replyTimeoutMs) {
+        mutex.withLock {
+            if (macs[macId] !== rt || rt.sync != PhoneEngine.SyncPhase.ACKED) return@scheduleTimerLocked
+            if (resync) awaitSnapshotLocked(macId, rt, resync = false)
+        }
+        if (resync) sendTyped(Resync.serializer(), Resync("inbox"), macId)
+        else sendHello(macId, attempt = 1)
+    }
+}
+
 private suspend fun PhoneEngine.onError(macId: String, err: ErrorBody) {
-    mutex.withLock {
-        val rt = macs[macId] ?: return
-        if (err.code == "clock_skew" && (rt.awaitsHelloAck(err.ref) || err.ref.isEmpty())) {
+    val resync = mutex.withLock {
+        val rt = handshakeMac(macId) ?: return
+        if (err.code == "clock_skew" && rt.sync == PhoneEngine.SyncPhase.HELLO_SENT && rt.currentHelloNonce == err.ref) {
             rt.clockSkew = true
             publishLocked()
         }
+        val id = rt.fetching.entries.firstOrNull { it.key == err.ref || it.value == err.ref }?.key ?: return
+        rt.fetching.remove(id)
+        cancelTimerLocked("fetch.$id.$macId")
+        err.code == "not_found"
+    }
+    if (resync) scope.launch { sendTyped(Resync.serializer(), Resync("inbox"), macId) }
+}
+
+internal suspend fun PhoneEngine.fetchRequest(macId: String, id: String) {
+    val ref = Bytes.newMsgId()
+    val timer = "fetch.$id.$macId"
+    val rt = mutex.withLock {
+        val rt = macs[macId] ?: return
+        val request = requests[InboxItem.key(macId, id)] ?: return
+        if (!rt.isHandshaken || request.view != null || id in rt.fetching) return
+        rt.fetching[id] = ref
+        scheduleTimerLocked(timer, config.replyTimeoutMs) {
+            mutex.withLock { rt.fetching.remove(id, ref) }
+        }
+        rt
+    }
+    if (!sendTyped(RequestGet.serializer(), RequestGet(id), macId, msgId = ref)) {
+        mutex.withLock { if (rt.fetching.remove(id, ref)) cancelTimerLocked(timer) }
     }
 }
 
@@ -271,24 +314,46 @@ private suspend fun PhoneEngine.onMacInfo(macId: String, info: MacInfo) {
 
 // MARK: Inbox & Requests
 
+// A summary alone does not say whether an ask is a silent note. Wait for its view.
+private fun PhoneEngine.takeArrival(
+    request: PhoneEngine.RequestRuntime,
+    view: RequestView? = request.view,
+): EngineEvent.RequestArrived? {
+    if (!request.arrivalPending || view == null) return null
+    request.arrivalPending = false
+    if (!request.unread || request.state != RequestState.Pending) return null
+    return EngineEvent.RequestArrived(
+        macId = request.macId,
+        requestId = request.requestId,
+        glowOnly = view.isQuietNote,
+        observedMonoMs = clock.monoMs(),
+        inBackgroundService = !uiForeground && serviceActive,
+    )
+}
+
 private suspend fun PhoneEngine.onInboxSnapshot(macId: String, snap: InboxSnapshot) {
     val fetchIds = mutableListOf<String>()
     val replayOutbox = mutableListOf<StoredOutboxItem>()
     mutex.withLock {
         val rt = macs[macId] ?: return
-        if (rt.epoch != snap.epoch) return
+        if (!rt.isHandshaken || rt.epoch != snap.epoch) return
+        if (snap.rev < (rt.inboxRev ?: 0L)) return
+        cancelTimerLocked("snapshot.$macId")
+        val firstSnapshot = rt.sync == PhoneEngine.SyncPhase.ACKED
         rt.inboxRev = snap.rev
         rt.sync = PhoneEngine.SyncPhase.SYNCED
         rt.lastSeenAtMs = clock.nowMs()
         removedForNowIds.removeAll { it.startsWith("$macId|") }
 
         val inlineById = snap.inlineViews.associateBy { it.id }
-        val presentIds = HashSet<String>(snap.items.size)
+        val presentIds = LinkedHashSet<String>(snap.items.size)
 
         for (summary in snap.items) {
             val key = InboxItem.key(macId, summary.id)
             presentIds.add(key)
-            val inlineView = inlineById[summary.id]
+            val inlineView = inlineById[summary.id]?.takeIf {
+                it.kind == summary.kind && it.contentHash == summary.contentHash
+            }
             val existing = requests[key]
             if (existing != null) {
                 val hashChanged = existing.summary.contentHash != summary.contentHash
@@ -298,7 +363,7 @@ private suspend fun PhoneEngine.onInboxSnapshot(macId: String, snap: InboxSnapsh
                 } else if (hashChanged) {
                     existing.view = null
                 }
-                if (existing.view == null && rt.fetching.add(summary.id)) {
+                if (existing.view == null && summary.id !in rt.fetching) {
                     fetchIds.add(summary.id)
                 }
                 storage.saveCachedRequest(
@@ -312,9 +377,10 @@ private suspend fun PhoneEngine.onInboxSnapshot(macId: String, snap: InboxSnapsh
                     view = inlineView,
                     receivedAtMs = clock.nowMs(),
                     unread = true,
+                    arrivalPending = true,
                 )
                 requests[key] = runtime
-                if (inlineView == null && rt.fetching.add(summary.id)) {
+                if (inlineView == null && summary.id !in rt.fetching) {
                     fetchIds.add(summary.id)
                 }
                 storage.saveCachedRequest(
@@ -323,27 +389,27 @@ private suspend fun PhoneEngine.onInboxSnapshot(macId: String, snap: InboxSnapsh
             }
         }
 
-        // Remove requests that are no longer pending on this Mac.
+        // An omitted request can still have an ACK in the Mac journal.
         val toRemove = requests.keys.filter { it.startsWith("$macId|") && it !in presentIds }
         for (k in toRemove) {
-            val removed = requests.remove(k)
-            if (removed != null) {
-                storage.deleteCachedRequest(macId, removed.requestId)
-                val deadOutbox = outbox.values.filter { it.macId == macId && it.subject == removed.requestId }
-                for (o in deadOutbox) {
-                    outbox.remove(o.clientMsgId)
-                    storage.deleteOutboxItem(o.clientMsgId)
-                    cancelTimerLocked("ack.${o.clientMsgId}")
-                }
-            }
+            val missing = requests[k] ?: continue
+            if (outbox.values.any { it.key.memberId == k }) continue
+            requests.remove(k)
+            storage.deleteCachedRequest(macId, missing.requestId)
+            emitEvent(EngineEvent.RequestFinished(macId, missing.requestId, HistoryOutcome.ANSWERED_ELSEWHERE))
         }
 
-        // Replay durable outbox submissions whose request is still pending.
-        for (item in outbox.values) {
-            val reqKey = InboxItem.key(macId, item.subject)
-            if (item.macId == macId && reqKey in presentIds) {
-                requests[reqKey]?.state = RequestState.Sending(item.clientMsgId, item.createdAtMs)
-                requests[reqKey]?.submissionAction = item.action
+        if (firstSnapshot) {
+            for (entry in outbox.entries) {
+                if (entry.value.macId != macId || "ack.${entry.key}" in timers) continue
+                // A late publish result from the previous session must not settle this attempt.
+                val item = entry.value.copy()
+                entry.setValue(item)
+                requests[item.key.memberId]?.let {
+                    it.state = RequestState.Sending(item.clientMsgId, clock.nowMs())
+                    it.submissionAction = item.action
+                }
+                submissions[item.key] = SubmissionVerdict.Pending
                 replayOutbox.add(item)
             }
         }
@@ -355,22 +421,21 @@ private suspend fun PhoneEngine.onInboxSnapshot(macId: String, snap: InboxSnapsh
             if (fetchIds.remove(prioReqId)) fetchIds.add(0, prioReqId)
         }
         publishLocked()
+        for (key in presentIds) {
+            val request = requests[key] ?: continue
+            takeArrival(request)?.let { emitEvent(it) }
+        }
     }
 
-    ensureForegroundPresence()
-    for (reqId in fetchIds) {
-        sendTyped(RequestGet.serializer(), RequestGet(reqId), macId)
-    }
-    for (item in replayOutbox) {
-        transmitOutboxItem(item)
-    }
+    scope.launch { ensureForegroundPresence() }
+    scope.launch { for (reqId in fetchIds) fetchRequest(macId, reqId) }
+    scope.launch { for (item in replayOutbox) transmitOutboxItem(item) }
 }
 
 private suspend fun PhoneEngine.onRequestNew(macId: String, msg: RequestNew) {
     var needResync = false
     var needAck = false
     var needFull = false
-    var arriveEvent: EngineEvent.RequestArrived? = null
     mutex.withLock {
         val rt = macs[macId] ?: return
         val curRev = rt.inboxRev ?: return
@@ -410,35 +475,34 @@ private suspend fun PhoneEngine.onRequestNew(macId: String, msg: RequestNew) {
                 view = fullView,
                 receivedAtMs = clock.nowMs(),
                 unread = true,
+                arrivalPending = true,
             ).also { requests[key] = it }
         }
         storage.saveCachedRequest(
             StoredCachedRequest(macId, view.id, summary, runtime.view, runtime.receivedAtMs, runtime.unread),
         )
         if (rt.ackSent.add(view.id)) needAck = true
-        if (!msg.full && runtime.view == null && rt.fetching.add(view.id)) needFull = true
-        arriveEvent = EngineEvent.RequestArrived(
-            macId = macId,
-            requestId = view.id,
-            glowOnly = view.isQuietNote,
-            observedMonoMs = clock.monoMs(),
-            inBackgroundService = !uiForeground && serviceActive,
-        )
+        if (!msg.full && runtime.view == null && view.id !in rt.fetching) needFull = true
         publishLocked()
+        takeArrival(runtime, view)?.let { emitEvent(it) }
     }
     if (needResync) {
-        sendTyped(Resync.serializer(), Resync("inbox"), macId)
+        scope.launch { sendTyped(Resync.serializer(), Resync("inbox"), macId) }
         return
     }
-    if (needAck) sendTyped(RequestAck.serializer(), RequestAck(msg.request.id), macId)
-    if (needFull) sendTyped(RequestGet.serializer(), RequestGet(msg.request.id), macId)
-    arriveEvent?.let { emitEvent(it) }
+    if (needAck) scope.launch {
+        if (!sendTyped(RequestAck.serializer(), RequestAck(msg.request.id), macId)) {
+            mutex.withLock { macs[macId]?.ackSent?.remove(msg.request.id) }
+        }
+    }
+    if (needFull) scope.launch { fetchRequest(macId, msg.request.id) }
 }
 
 private suspend fun PhoneEngine.onRequestFull(macId: String, msg: RequestFull) {
     mutex.withLock {
         val rt = macs[macId] ?: return
         rt.fetching.remove(msg.request.id)
+        cancelTimerLocked("fetch.${msg.request.id}.$macId")
         val key = InboxItem.key(macId, msg.request.id)
         val existing = requests[key] ?: return
         existing.view = msg.request
@@ -446,6 +510,7 @@ private suspend fun PhoneEngine.onRequestFull(macId: String, msg: RequestFull) {
             StoredCachedRequest(macId, existing.requestId, existing.summary, msg.request, existing.receivedAtMs, existing.unread),
         )
         publishLocked()
+        takeArrival(existing)?.let { emitEvent(it) }
     }
 }
 
@@ -461,38 +526,16 @@ private suspend fun PhoneEngine.onRequestResolved(macId: String, msg: RequestRes
             return@withLock
         }
         rt.inboxRev = msg.rev
-        val key = InboxItem.key(macId, msg.requestId)
-        removedForNowIds.remove(key)
-        val removed = requests.remove(key)
-        storage.deleteCachedRequest(macId, msg.requestId)
-        val matchingOutbox = outbox.values.filter { it.macId == macId && it.subject == msg.requestId }
-        val summaryText = matchingOutbox.firstNotNullOfOrNull { it.answerSummary }
-        for (o in matchingOutbox) {
-            outbox.remove(o.clientMsgId)
-            storage.deleteOutboxItem(o.clientMsgId)
-            cancelTimerLocked("ack.${o.clientMsgId}")
-        }
         val outcome = HistoryOutcome.fromWire(msg.how)
-        if (removed?.view != null) {
-            storage.appendHistory(
-                HistoryEntry(
-                    id = key,
-                    macId = macId,
-                    macName = rt.record.displayName,
-                    request = removed.view!!,
-                    outcome = outcome,
-                    answeredBy = msg.by,
-                    answeredAtMs = clock.nowMs(),
-                    answerSummary = summaryText,
-                ),
-            )
-            historyRevision += 1
-        }
-        event = EngineEvent.RequestFinished(macId, msg.requestId, outcome, msg.by)
+        // An unattributed resolution may precede our ACK. Only the ACK identifies the winner.
+        if (msg.by == null && msg.how in setOf("answered", "cancelled") &&
+            outbox.values.any { it.macId == macId && it.subject == msg.requestId }
+        ) return
+        event = finishRequestLocked(macId, msg.requestId, outcome, msg.by)
         publishLocked()
     }
     if (needResync) {
-        sendTyped(Resync.serializer(), Resync("inbox"), macId)
+        scope.launch { sendTyped(Resync.serializer(), Resync("inbox"), macId) }
         return
     }
     event?.let { emitEvent(it) }
@@ -549,6 +592,7 @@ internal suspend fun PhoneEngine.submitAnswerImpl(
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
         val key = InboxItem.key(macId, requestId)
         val req = requests[key] ?: throw BackendException.UnknownRequest()
+        if (req.state != RequestState.Pending) throw BackendException.Invalid("Submission already pending")
         val clientMsgId = Bytes.newMsgId()
         val body = AnswerSubmit(
             clientMsgId = clientMsgId,
@@ -574,15 +618,17 @@ internal suspend fun PhoneEngine.submitAnswerImpl(
             createdAtMs = nowMs,
             answerSummary = summaryText,
         )
-        outbox[clientMsgId] = outItem
         storage.saveOutboxItem(outItem)
+        outbox[clientMsgId] = outItem
+        submissions[outItem.key] = SubmissionVerdict.Pending
+        req.rejection = null
         req.state = RequestState.Sending(clientMsgId, nowMs)
         req.submissionAction = action
         req.unread = false
         publishLocked()
         outItem
     }
-    transmitOutboxItem(item)
+    if (!transmitOutboxItem(item)) throw BackendException.MacOffline()
     return item.clientMsgId
 }
 
@@ -598,6 +644,7 @@ internal suspend fun PhoneEngine.submitConfirmImpl(
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
         val key = InboxItem.key(macId, requestId)
         val req = requests[key] ?: throw BackendException.UnknownRequest()
+        if (req.state != RequestState.Pending) throw BackendException.Invalid("Submission already pending")
         val clientMsgId = Bytes.newMsgId()
         val body = ConfirmDecide(
             clientMsgId = clientMsgId,
@@ -617,51 +664,53 @@ internal suspend fun PhoneEngine.submitConfirmImpl(
             createdAtMs = nowMs,
             answerSummary = input,
         )
-        outbox[clientMsgId] = outItem
         storage.saveOutboxItem(outItem)
+        outbox[clientMsgId] = outItem
+        submissions[outItem.key] = SubmissionVerdict.Pending
+        req.rejection = null
         req.state = RequestState.Sending(clientMsgId, nowMs)
         req.submissionAction = null
         req.unread = false
         publishLocked()
         outItem
     }
-    transmitOutboxItem(item)
+    if (!transmitOutboxItem(item)) throw BackendException.MacOffline()
     return item.clientMsgId
 }
 
-internal suspend fun PhoneEngine.transmitOutboxItem(item: StoredOutboxItem) {
+internal suspend fun PhoneEngine.transmitOutboxItem(item: StoredOutboxItem): Boolean {
+    val timer = "ack.${item.clientMsgId}"
     mutex.withLock {
-        scheduleTimerLocked("ack.${item.clientMsgId}", config.replyTimeoutMs) {
-            onOutboxAckTimedOut(item.clientMsgId)
+        if (outbox[item.clientMsgId] !== item || submissions[item.key] != SubmissionVerdict.Pending || timer in timers) return false
+        scheduleTimerLocked(timer, config.replyTimeoutMs) {
+            mutex.withLock { failSubmissionLocked(item, "timeout") }
         }
     }
     val sent = when (item.kind) {
         StoredOutboxItem.Kind.ANSWER -> {
             val body = AhJson.decodeFromString(AnswerSubmit.serializer(), item.payloadJson)
-            sendTyped(AnswerSubmit.serializer(), body, item.macId)
+            sendTyped(AnswerSubmit.serializer(), body, item.macId, submission = item)
         }
         StoredOutboxItem.Kind.CONFIRM -> {
             val body = AhJson.decodeFromString(ConfirmDecide.serializer(), item.payloadJson)
-            sendTyped(ConfirmDecide.serializer(), body, item.macId)
+            sendTyped(ConfirmDecide.serializer(), body, item.macId, submission = item)
         }
     }
-    if (!sent) {
-        onOutboxAckTimedOut(item.clientMsgId)
+    if (sent) return true
+    return mutex.withLock {
+        failSubmissionLocked(item, "connection")
+        submissions[item.key] == SubmissionVerdict.Accepted
     }
 }
 
-private suspend fun PhoneEngine.onOutboxAckTimedOut(clientMsgId: String) {
-    var failedEvent: EngineEvent.SubmissionFailed? = null
-    mutex.withLock {
-        val item = outbox[clientMsgId] ?: return
-        val req = requests[InboxItem.key(item.macId, item.subject)] ?: return
-        if (req.state.submissionId == clientMsgId) {
-            req.state = RequestState.Failed(clientMsgId, "timeout")
-            failedEvent = EngineEvent.SubmissionFailed(item.macId, item.subject, "timeout")
-            publishLocked()
-        }
-    }
-    failedEvent?.let { emitEvent(it) }
+internal fun PhoneEngine.failSubmissionLocked(item: StoredOutboxItem, reason: String) {
+    if (outbox[item.clientMsgId] !== item || submissions[item.key] != SubmissionVerdict.Pending) return
+    cancelTimerLocked("ack.${item.clientMsgId}")
+    submissions[item.key] = SubmissionVerdict.Retryable(reason)
+    requests[item.key.memberId]?.takeIf { it.state.submissionId == item.clientMsgId }?.state =
+        RequestState.Failed(item.clientMsgId, reason)
+    publishLocked()
+    emitEvent(EngineEvent.SubmissionFailed(item.macId, item.subject, reason, clientMsgId = item.clientMsgId))
 }
 
 internal suspend fun PhoneEngine.retrySubmissionImpl(clientMsgId: String) {
@@ -669,21 +718,26 @@ internal suspend fun PhoneEngine.retrySubmissionImpl(clientMsgId: String) {
         val existing = outbox[clientMsgId] ?: throw BackendException.UnknownRequest()
         val rt = macs[existing.macId] ?: throw BackendException.UnknownMac()
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
-        requests[InboxItem.key(existing.macId, existing.subject)]?.state =
-            RequestState.Sending(clientMsgId, clock.nowMs())
+        if (submissions[existing.key] !is SubmissionVerdict.Retryable) return
+        val attempt = existing.copy()
+        outbox[clientMsgId] = attempt
+        submissions[existing.key] = SubmissionVerdict.Pending
+        requests[existing.key.memberId]?.state = RequestState.Sending(clientMsgId, clock.nowMs())
         publishLocked()
-        existing
+        attempt
     }
-    transmitOutboxItem(item)
+    if (!transmitOutboxItem(item)) throw BackendException.MacOffline()
 }
 
 internal suspend fun PhoneEngine.discardSubmissionImpl(clientMsgId: String) {
     mutex.withLock {
-        cancelTimerLocked("ack.$clientMsgId")
-        val item = outbox.remove(clientMsgId) ?: return
+        val item = outbox[clientMsgId] ?: return
         storage.deleteOutboxItem(clientMsgId)
-        val req = requests[InboxItem.key(item.macId, item.subject)]
-        if (req != null && req.state.submissionId == clientMsgId) {
+        cancelTimerLocked("ack.$clientMsgId")
+        outbox.remove(clientMsgId)
+        submissions.remove(item.key)
+        val req = requests[item.key.memberId]
+        if (!restoreRemainingSubmissionLocked(item) && req != null && req.state.submissionId == clientMsgId) {
             req.state = RequestState.Pending
             req.submissionAction = null
         }
@@ -704,63 +758,113 @@ internal suspend fun PhoneEngine.removeRequestForNowImpl(macId: String, requestI
 }
 
 private suspend fun PhoneEngine.onAnswerAck(macId: String, ack: AnswerAck) {
-    handleSubmissionAck(macId, ack.clientMsgId, ack.requestId, ack.status, ack.reason)
+    handleSubmissionAck(SubmissionKey(macId, ack.requestId, ack.clientMsgId), StoredOutboxItem.Kind.ANSWER, ack.status, ack.reason)
 }
 
 private suspend fun PhoneEngine.onConfirmAck(macId: String, ack: ConfirmAck) {
-    handleSubmissionAck(macId, ack.clientMsgId, ack.requestId, ack.status, ack.reason)
+    handleSubmissionAck(SubmissionKey(macId, ack.requestId, ack.clientMsgId), StoredOutboxItem.Kind.CONFIRM, ack.status, ack.reason)
+}
+
+private fun PhoneEngine.settleLocked(item: StoredOutboxItem, verdict: SubmissionVerdict) {
+    storage.deleteOutboxItem(item.clientMsgId)
+    cancelTimerLocked("ack.${item.clientMsgId}")
+    outbox.remove(item.clientMsgId)
+    submissions[item.key] = verdict
+    // Retain recent terminal receipts across StateFlow conflation. Never evict live submissions.
+    if (submissions.size > outbox.size + 128) {
+        submissions.keys.firstOrNull { it.clientMsgId !in outbox }?.let(submissions::remove)
+    }
+}
+
+// Older outboxes can hold more than one attempt for a single request.
+private fun PhoneEngine.restoreRemainingSubmissionLocked(settled: StoredOutboxItem): Boolean {
+    val key = settled.key.memberId
+    val remaining = outbox.values.filter { it.key.memberId == key }.maxByOrNull { it.createdAtMs } ?: return false
+    val request = requests[key] ?: return true
+    if (request.state.submissionId == settled.clientMsgId) {
+        request.submissionAction = remaining.action
+        request.state = when (val verdict = submissions[remaining.key]) {
+            is SubmissionVerdict.Retryable -> RequestState.Failed(remaining.clientMsgId, verdict.reason)
+            else -> RequestState.Sending(remaining.clientMsgId, remaining.createdAtMs)
+        }
+    }
+    return true
 }
 
 private suspend fun PhoneEngine.handleSubmissionAck(
-    macId: String,
-    clientMsgId: String,
-    requestId: String,
+    key: SubmissionKey,
+    kind: StoredOutboxItem.Kind,
     status: String,
     reason: String?,
 ) {
-    var failedEvent: EngineEvent.SubmissionFailed? = null
     mutex.withLock {
-        cancelTimerLocked("ack.$clientMsgId")
-        val item = outbox.remove(clientMsgId)
-        storage.deleteOutboxItem(clientMsgId)
-        val key = InboxItem.key(macId, requestId)
-        val req = requests[key]
-        when (status) {
-            "accepted" -> {
-                if (req?.view != null) {
-                    val macName = macs[macId]?.record?.displayName ?: macId
-                    val outcome = if (item?.action == "cancel") HistoryOutcome.CANCELLED else HistoryOutcome.ANSWERED
-                    storage.appendHistory(
-                        HistoryEntry(
-                            id = key,
-                            macId = macId,
-                            macName = macName,
-                            request = req.view!!,
-                            outcome = outcome,
-                            answeredAtMs = clock.nowMs(),
-                            answerSummary = item?.answerSummary,
-                        ),
-                    )
-                    historyRevision += 1
-                }
-                requests.remove(key)
-                storage.deleteCachedRequest(macId, requestId)
-            }
+        val item = outbox[key.clientMsgId] ?: return
+        if (item.key != key || item.kind != kind) return
+        val event = when (status) {
+            "accepted" -> finishRequestLocked(key.macId, key.requestId, HistoryOutcome.ANSWERED, accepted = item)
             "lost", "expired" -> {
-                requests.remove(key)
-                storage.deleteCachedRequest(macId, requestId)
+                val outcome = if (status == "lost") HistoryOutcome.ANSWERED_ELSEWHERE else HistoryOutcome.EXPIRED
+                settleLocked(item, SubmissionVerdict.EndedElsewhere(outcome))
+                if (restoreRemainingSubmissionLocked(item)) {
+                    publishLocked()
+                    return
+                }
+                finishRequestLocked(key.macId, key.requestId, outcome)
             }
             else -> {
-                val msg = reason ?: status
-                if (req != null) {
-                    req.state = RequestState.Failed(clientMsgId, msg)
+                val code = reason?.takeIf { NoteReplyRejection.fromWire(it) != null } ?: status
+                val rejection = SubmissionVerdict.Rejected(code, reason ?: status)
+                settleLocked(item, rejection)
+                restoreRemainingSubmissionLocked(item)
+                requests[key.memberId]?.takeIf { it.state.submissionId == key.clientMsgId }?.let {
+                    it.state = RequestState.Pending
+                    it.submissionAction = null
+                    it.rejection = rejection
                 }
-                failedEvent = EngineEvent.SubmissionFailed(macId, requestId, msg)
+                EngineEvent.SubmissionFailed(key.macId, key.requestId, rejection.reason, code, key.clientMsgId)
             }
         }
         publishLocked()
+        event?.let(::emitEvent)
     }
-    failedEvent?.let { emitEvent(it) }
+}
+
+private fun PhoneEngine.finishRequestLocked(
+    macId: String,
+    requestId: String,
+    outcome: HistoryOutcome,
+    by: String? = null,
+    accepted: StoredOutboxItem? = null,
+): EngineEvent.RequestFinished? {
+    val key = InboxItem.key(macId, requestId)
+    val request = requests.remove(key)
+    if (request == null && accepted == null && outbox.values.none { it.key.memberId == key }) return null
+    val answer = accepted?.takeIf { it.kind == StoredOutboxItem.Kind.ANSWER }
+        ?.let { AhJson.decodeFromString(AnswerSubmit.serializer(), it.payloadJson) }
+    val decision = accepted?.takeIf { it.kind == StoredOutboxItem.Kind.CONFIRM }
+        ?.let { AhJson.decodeFromString(ConfirmDecide.serializer(), it.payloadJson) }
+    val finalOutcome = if (answer?.action == "cancel" || decision?.dismiss == true) HistoryOutcome.CANCELLED else outcome
+    request?.view?.let { view ->
+        val choice = view.confirm?.choices?.firstOrNull { it.wireIndex == decision?.wireIndex }?.label
+        val summary = (listOfNotNull(choice, decision?.input) + answer?.answers.orEmpty().mapNotNull { it.text })
+            .joinToString(" · ").ifEmpty { null }
+        storage.appendHistory(
+            HistoryEntry(
+                id = key, macId = macId, macName = macs[macId]?.record?.displayName ?: macId,
+                request = view, outcome = finalOutcome, answeredBy = by, answeredAtMs = clock.nowMs(),
+                answerSummary = summary, answers = answer?.answers.orEmpty(), annotations = answer?.annotations.orEmpty(),
+                attachmentAnnotations = answer?.attachmentAnnotations.orEmpty(),
+                confirmChoice = choice, confirmWireIndex = decision?.wireIndex, confirmInput = decision?.input,
+            ),
+        )
+        historyRevision += 1
+    }
+    for (item in outbox.values.filter { it.key.memberId == key }) {
+        settleLocked(item, if (item == accepted) SubmissionVerdict.Accepted else SubmissionVerdict.EndedElsewhere(finalOutcome, by))
+    }
+    removedForNowIds.remove(key)
+    storage.deleteCachedRequest(macId, requestId)
+    return EngineEvent.RequestFinished(macId, requestId, finalOutcome, by, accepted?.clientMsgId)
 }
 
 // MARK: Agents, Follow, Watch & Interject
@@ -791,7 +895,7 @@ private suspend fun PhoneEngine.onAgentsDelta(macId: String, delta: AgentsDelta)
         for (k in delta.remove) rt.agents.remove(k)
         publishLocked()
     }
-    if (needResync) sendTyped(Resync.serializer(), Resync("agents"), macId)
+    if (needResync) scope.launch { sendTyped(Resync.serializer(), Resync("agents"), macId) }
 }
 
 internal suspend fun PhoneEngine.setFollowImpl(macId: String, agentKey: String, on: Boolean) {
@@ -833,9 +937,7 @@ internal suspend fun PhoneEngine.watchImpl(macId: String, agentKey: String, open
     val shouldSend = mutex.withLock {
         if (open) {
             wantedWatches.add(id)
-            if (id !in watches) {
-                watches[id] = WatchState(macId = macId, agentKey = agentKey, receivedAtMs = clock.nowMs())
-            }
+            watches[id] = WatchState(macId = macId, agentKey = agentKey, receivedAtMs = clock.nowMs())
         } else {
             wantedWatches.remove(id)
             watches.remove(id)
@@ -854,10 +956,14 @@ internal suspend fun PhoneEngine.watchImpl(macId: String, agentKey: String, open
 
 internal suspend fun PhoneEngine.reopenWatchesForMac(macId: String) {
     val keys = mutex.withLock {
-        wantedWatches.mapNotNull { id ->
+        if (!uiForeground || macs[macId]?.isHandshaken != true) return
+        val keys = wantedWatches.mapNotNull { id ->
             val (m, k) = AgentItem.split(id) ?: return@mapNotNull null
             if (m == macId) k else null
         }.take(Wire.MAX_LIVE_WATCH_PER_PHONE)
+        for (key in keys) watches[AgentItem.key(macId, key)] = WatchState(macId, key, receivedAtMs = clock.nowMs())
+        publishLocked()
+        keys
     }
     for (agentKey in keys) {
         sendTyped(WatchOpen.serializer(), WatchOpen(agentKey), macId)
@@ -868,12 +974,13 @@ private suspend fun PhoneEngine.onWatchFrame(macId: String, msg: WatchFrame) {
     val id = AgentItem.key(macId, msg.agentKey)
     val shouldClose = mutex.withLock { !uiForeground || id !in wantedWatches }
     if (shouldClose) {
-        sendTyped(WatchClose.serializer(), WatchClose(msg.agentKey), macId)
+        scope.launch { sendTyped(WatchClose.serializer(), WatchClose(msg.agentKey), macId) }
         return
     }
     val parsed = WatchFrameData.fromJson(msg.frame) ?: return
     mutex.withLock {
-        val current = watches[id] ?: WatchState(macId = macId, agentKey = msg.agentKey, receivedAtMs = clock.nowMs())
+        if (!uiForeground || id !in wantedWatches) return
+        val current = watches[id] ?: return
         watches[id] = current.mergingFrame(msg.seq, parsed, clock.nowMs())
         publishLocked()
     }
@@ -883,7 +990,7 @@ private suspend fun PhoneEngine.onWatchClosed(macId: String, msg: WatchClosed) {
     val id = AgentItem.key(macId, msg.agentKey)
     mutex.withLock {
         val current = watches[id] ?: return
-        watches[id] = current.copy(closed = msg.reason)
+        watches[id] = current.resetStream(msg.reason)
         wantedWatches.remove(id)
         publishLocked()
     }
@@ -910,7 +1017,10 @@ internal suspend fun PhoneEngine.sendInterjectImpl(
     }
     val msgId = clientMsgId ?: Bytes.newMsgId()
     val deferred = CompletableDeferred<InterjectAck>()
-    mutex.withLock { interjectBoxes[msgId] = deferred }
+    val previousRecall = mutex.withLock {
+        interjectBoxes[msgId] = deferred
+        macs[macId]?.recallIds?.get(agentKey)
+    }
     try {
         val ok = sendTyped(
             InterjectSend.serializer(),
@@ -918,6 +1028,7 @@ internal suspend fun PhoneEngine.sendInterjectImpl(
             macId,
         )
         if (!ok) throw BackendException.MacOffline()
+        if (previousRecall != null) mutex.withLock { macs[macId]?.recallIds?.remove(agentKey, previousRecall) }
         val ack = withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() }
             ?: throw BackendException.TimedOut()
         if (ack.status == "rejected") throw BackendException.Rejected(ack.reason ?: "rejected")
@@ -937,54 +1048,61 @@ private suspend fun PhoneEngine.onInterjectAck(macId: String, ack: InterjectAck)
     }
 }
 
-internal suspend fun PhoneEngine.clearInterjectImpl(macId: String, agentKey: String): Int {
-    val msgId = Bytes.newMsgId()
-    val key = AgentItem.key(macId, agentKey)
-    val deferred = CompletableDeferred<InterjectState>()
-    mutex.withLock {
-        val rt = macs[macId] ?: throw BackendException.UnknownMac()
-        if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
-        interjectStateBoxes[key] = deferred
-    }
-    try {
-        if (!sendTyped(InterjectClear.serializer(), InterjectClear(msgId, agentKey), macId)) {
-            throw BackendException.MacOffline()
-        }
-        val state = withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() }
-            ?: throw BackendException.TimedOut()
-        return state.pending.toInt()
-    } finally {
-        mutex.withLock { interjectStateBoxes.remove(key) }
-    }
-}
+internal suspend fun PhoneEngine.clearInterjectImpl(macId: String, agentKey: String): Int =
+    queryInterjectImpl(macId, agentKey, clear = true).pending
 
-internal suspend fun PhoneEngine.queryInterjectImpl(macId: String, agentKey: String): InterjectInfo {
-    val key = AgentItem.key(macId, agentKey)
+internal suspend fun PhoneEngine.queryInterjectImpl(
+    macId: String,
+    agentKey: String,
+    take: Boolean = false,
+    clear: Boolean = false,
+): InterjectInfo {
     val deferred = CompletableDeferred<InterjectState>()
-    mutex.withLock {
+    val key = mutex.withLock {
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
-        interjectStateBoxes[key] = deferred
-    }
-    try {
-        if (!sendTyped(InterjectQuery.serializer(), InterjectQuery(agentKey), macId)) {
-            throw BackendException.MacOffline()
+        val msgId = when {
+            // The Mac journals the text taken by this ID. A timeout must preserve it for replay.
+            take -> rt.recallIds.getOrPut(agentKey) { Bytes.newMsgId() }
+            clear -> {
+                rt.recallIds.remove(agentKey)
+                Bytes.newMsgId()
+            }
+            else -> null
         }
-        val state = withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() }
-            ?: throw BackendException.TimedOut()
-        return InterjectInfo(state.pending.toInt(), state.text)
+        val key = PhoneEngine.QueryKey(macId, agentKey, msgId)
+        if (key in interjectStateBoxes) throw BackendException.Unavailable("Query already pending")
+        interjectStateBoxes[key] = deferred
+        key
+    }
+    val msgId = key.clientMsgId
+    try {
+        val sent = if (clear) {
+            sendTyped(InterjectClear.serializer(), InterjectClear(checkNotNull(msgId), agentKey), macId)
+        } else {
+            sendTyped(InterjectQuery.serializer(), InterjectQuery(agentKey, msgId, editable = take, take = take), macId)
+        }
+        if (!sent) throw BackendException.MacOffline()
+        val state = withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() } ?: throw BackendException.TimedOut()
+        if (take) {
+            mutex.withLock { macs[macId]?.recallIds?.remove(agentKey, checkNotNull(msgId)) }
+            if (state.recalled == null) throw BackendException.Rejected("Recall unavailable")
+        }
+        return InterjectInfo(state.pending.toInt(), state.text, state.editable, state.revision, state.recalled)
     } finally {
-        mutex.withLock { interjectStateBoxes.remove(key) }
+        withContext(NonCancellable) { mutex.withLock { interjectStateBoxes.remove(key, deferred) } }
     }
 }
 
 private suspend fun PhoneEngine.onInterjectState(macId: String, state: InterjectState) {
-    val key = AgentItem.key(macId, state.agentKey)
+    val key = PhoneEngine.QueryKey(macId, state.agentKey, state.clientMsgId)
     mutex.withLock {
-        macs[macId]?.agents?.get(state.agentKey)?.let { agent ->
-            macs[macId]!!.agents[state.agentKey] = agent.copy(pendingInterject = state.pending)
+        val deferred = interjectStateBoxes[key]
+        if (state.clientMsgId != null && deferred == null) return
+        macs[macId]?.agents?.let { agents ->
+            agents[state.agentKey]?.let { agents[state.agentKey] = it.copy(pendingInterject = state.pending) }
         }
-        interjectStateBoxes.remove(key)?.complete(state)
+        deferred?.complete(state)
         publishLocked()
     }
 }
@@ -992,30 +1110,43 @@ private suspend fun PhoneEngine.onInterjectState(macId: String, state: Interject
 // MARK: Tasks & Slot
 
 internal suspend fun PhoneEngine.loadTaskOptionsImpl(macId: String, forceReload: Boolean, agentKind: String?) {
-    val reqId = mutex.withLock {
+    val reqId = Bytes.newMsgId()
+    mutex.withLock {
         val rt = macs[macId] ?: return
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) {
+            refreshingTaskOptions.remove(macId)
             taskOptions[macId] = TaskOptionsState.Failed("Mac is offline")
             publishLocked()
             return
         }
-        if (forceReload) {
-            refreshingTaskOptions.add(macId)
-        } else if (macId !in taskOptions) {
-            taskOptions[macId] = TaskOptionsState.Loading
+        if (forceReload) refreshingTaskOptions.add(macId) else refreshingTaskOptions.remove(macId)
+        if (taskOptions[macId] !is TaskOptionsState.Ready) taskOptions[macId] = TaskOptionsState.Loading
+        taskOptionsRequests[macId] = reqId
+        scheduleTimerLocked("options.$macId", config.replyTimeoutMs) {
+            mutex.withLock { failOptionsLocked(macId, reqId, "timeout") }
         }
         publishLocked()
-        Bytes.newMsgId()
     }
-    sendTyped(
-        TaskOptionsGet.serializer(),
-        TaskOptionsGet(reqId = reqId, forceReload = if (forceReload) true else null, agentKind = agentKind),
-        macId,
-    )
+    val query = TaskOptionsGet(reqId = reqId, forceReload = true.takeIf { forceReload }, agentKind = agentKind)
+    if (!sendTyped(TaskOptionsGet.serializer(), query, macId)) mutex.withLock {
+        failOptionsLocked(macId, reqId, "connection")
+    }
+}
+
+private fun PhoneEngine.failOptionsLocked(macId: String, reqId: String, reason: String) {
+    if (!taskOptionsRequests.remove(macId, reqId)) return
+    cancelTimerLocked("options.$macId")
+    refreshingTaskOptions.remove(macId)
+    taskOptions[macId] = TaskOptionsState.Failed(reason)
+    publishLocked()
 }
 
 private suspend fun PhoneEngine.onTaskOptions(macId: String, options: TaskOptions) {
     mutex.withLock {
+        if (options.reqId != null && taskOptionsRequests[macId] != options.reqId) return
+        if (macs[macId]?.isHandshaken != true) return
+        taskOptionsRequests.remove(macId)
+        cancelTimerLocked("options.$macId")
         refreshingTaskOptions.remove(macId)
         taskOptions[macId] = TaskOptionsState.Ready(options)
         publishLocked()
@@ -1024,27 +1155,38 @@ private suspend fun PhoneEngine.onTaskOptions(macId: String, options: TaskOption
 
 internal suspend fun PhoneEngine.loadTaskSkillsImpl(macId: String, workspaceId: String, agentKind: String, forceReload: Boolean) {
     val key = TaskSkillsKey(macId, workspaceId, agentKind)
-    val reqId = mutex.withLock {
-        val rt = macs[macId] ?: return
-        if (rt.sync != PhoneEngine.SyncPhase.SYNCED || !rt.caps.taskSkills) {
-            taskSkills[key] = TaskSkillsState.Failed("unsupported")
-            publishLocked()
+    val reqId = Bytes.newMsgId()
+    mutex.withLock {
+        val rt = macs[macId]
+        taskSkillsRequests.put(key, reqId)?.let { cancelTimerLocked("skills.$it") }
+        if (rt?.sync != PhoneEngine.SyncPhase.SYNCED || !rt.caps.taskSkills) {
+            failSkillsLocked(key, reqId, if (rt?.sync == PhoneEngine.SyncPhase.SYNCED) "unsupported" else "offline")
             return
         }
         taskSkills[key] = TaskSkillsState.Loading
+        scheduleTimerLocked("skills.$reqId", config.replyTimeoutMs) {
+            mutex.withLock { failSkillsLocked(key, reqId, "timeout") }
+        }
         publishLocked()
-        Bytes.newMsgId()
     }
-    sendTyped(
-        TaskSkillsGet.serializer(),
-        TaskSkillsGet(reqId, workspaceId, agentKind, forceReload = if (forceReload) true else null),
-        macId,
-    )
+    val query = TaskSkillsGet(reqId, workspaceId, agentKind, forceReload = true.takeIf { forceReload })
+    if (!sendTyped(TaskSkillsGet.serializer(), query, macId)) mutex.withLock {
+        failSkillsLocked(key, reqId, "connection")
+    }
+}
+
+private fun PhoneEngine.failSkillsLocked(key: TaskSkillsKey, reqId: String, reason: String) {
+    if (!taskSkillsRequests.remove(key, reqId)) return
+    cancelTimerLocked("skills.$reqId")
+    taskSkills[key] = TaskSkillsState.Failed(reason)
+    publishLocked()
 }
 
 private suspend fun PhoneEngine.onTaskSkills(macId: String, skills: TaskSkills) {
     val key = TaskSkillsKey(macId, skills.workspaceId, skills.agentKind)
     mutex.withLock {
+        if (!taskSkillsRequests.remove(key, skills.reqId)) return
+        cancelTimerLocked("skills.${skills.reqId}")
         taskSkills[key] = if (skills.status == "ok") {
             TaskSkillsState.Ready(skills)
         } else {
@@ -1121,14 +1263,7 @@ internal suspend fun PhoneEngine.createTaskImpl(macId: String, draft: TaskDraft,
         )
         publishLocked()
     }
-    val sent = sendTyped(TaskCreate.serializer(), body, macId)
-    if (!sent) {
-        mutex.withLock {
-            val idx = tasks.indexOfFirst { it.id == clientMsgId }
-            if (idx >= 0) tasks[idx] = tasks[idx].copy(stage = "failed", reason = "connection")
-            publishLocked()
-        }
-    }
+    transmitTask(macId, body)
     return clientMsgId
 }
 
@@ -1137,13 +1272,57 @@ internal suspend fun PhoneEngine.retryTaskImpl(id: String) {
         val idx = tasks.indexOfFirst { it.id == id }
         if (idx < 0) throw BackendException.UnknownRequest()
         val task = tasks[idx]
+        if (!task.canRetry) return
         val savedBody = taskBodies[id] ?: throw BackendException.UnknownRequest()
         if (macs[task.macId]?.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
         tasks[idx] = task.copy(stage = "sending", reason = null)
         publishLocked()
         task.macId to savedBody
     }
-    sendTyped(TaskCreate.serializer(), body, macId)
+    transmitTask(macId, body)
+}
+
+private suspend fun PhoneEngine.transmitTask(macId: String, body: TaskCreate) {
+    val task = mutex.withLock {
+        tasks.firstOrNull { it.id == body.clientMsgId && it.stage == "sending" }?.also { awaitTaskLocked(it) } ?: return
+    }
+    if (!sendTyped(TaskCreate.serializer(), body, macId)) {
+        mutex.withLock {
+            failTaskLocked(task)
+            publishLocked()
+        }
+    }
+}
+
+// The Mac can spend 60 seconds matching a launched session before reporting unmatched.
+private const val TASK_MATCH_TIMEOUT_MS = 65_000L
+
+private fun PhoneEngine.awaitTaskLocked(task: TaskProgress) {
+    val timeout = if (task.stage == "sending") config.replyTimeoutMs else TASK_MATCH_TIMEOUT_MS
+    scheduleTimerLocked("task.${task.id}", timeout) {
+        mutex.withLock {
+            failTaskLocked(task)
+            publishLocked()
+        }
+    }
+}
+
+private fun PhoneEngine.failTaskLocked(task: TaskProgress) {
+    val i = tasks.indexOfFirst { it === task }
+    if (i < 0 || !task.isActive) return
+    cancelTimerLocked("task.${task.id}")
+    tasks[i] = when (task.stage) {
+        "sending" -> task.copy(stage = "failed", reason = "connection")
+        else -> task.copy(stage = "lost", reason = "connection")
+    }
+}
+
+private fun taskStageRank(stage: String): Int = when (stage) {
+    "sending", "lost" -> 0
+    "accepted" -> 1
+    "launching" -> 2
+    "launched" -> 3
+    else -> 4
 }
 
 private suspend fun PhoneEngine.onTaskStatus(macId: String, status: TaskStatus) {
@@ -1151,6 +1330,8 @@ private suspend fun PhoneEngine.onTaskStatus(macId: String, status: TaskStatus) 
         val idx = tasks.indexOfFirst { it.id == status.clientMsgId && it.macId == macId }
         if (idx < 0) return
         val current = tasks[idx]
+        if (!current.canRetry && (current.isFinal || taskStageRank(status.stage) < taskStageRank(current.stage))) return
+        cancelTimerLocked("task.${status.clientMsgId}")
         val agentKind = taskBodies[status.clientMsgId]?.agentKind.orEmpty()
         val loc = status.launchTarget?.let { TaskLaunchLocation.from(it, agentKind) } ?: current.launchLocation
         tasks[idx] = current.copy(
@@ -1159,17 +1340,50 @@ private suspend fun PhoneEngine.onTaskStatus(macId: String, status: TaskStatus) 
             agentKey = status.agentKey ?: current.agentKey,
             launchLocation = loc,
         )
+        if (tasks[idx].isActive) awaitTaskLocked(tasks[idx])
         publishLocked()
     }
 }
 
 internal suspend fun PhoneEngine.takeSlotImpl(macId: String) {
+    val deferred = CompletableDeferred<Unit>()
     mutex.withLock {
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
+        if (rt.slot?.active == true) return
+        if (macId in slotBoxes) throw BackendException.Unavailable("Takeover already pending")
+        slotBoxes[macId] = deferred
     }
-    if (!sendTyped(SlotTake.serializer(), SlotTake(Bytes.newMsgId()), macId)) {
-        throw BackendException.MacOffline()
+    try {
+        if (!sendTyped(SlotTake.serializer(), SlotTake(Bytes.newMsgId()), macId) && !deferred.isCompleted) {
+            throw BackendException.MacOffline()
+        }
+        withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() } ?: throw BackendException.TimedOut()
+    } finally {
+        mutex.withLock { slotBoxes.remove(macId, deferred) }
+    }
+}
+
+internal fun PhoneEngine.cancelPendingForMacLocked(macId: String) {
+    cancelTimerLocked("snapshot.$macId")
+    macs[macId]?.fetching?.clear()
+    watches.keys.removeAll { it.startsWith("$macId|") }
+    taskOptionsRequests[macId]?.let { failOptionsLocked(macId, it, "offline") }
+    taskSkillsRequests.filterKeys { it.macId == macId }.forEach { (key, id) -> failSkillsLocked(key, id, "offline") }
+    tasks.filter { it.macId == macId }.forEach { failTaskLocked(it) }
+    outbox.values.filter { it.macId == macId }.forEach { failSubmissionLocked(it, "connection") }
+    val error = BackendException.MacOffline()
+    slotBoxes.remove(macId)?.completeExceptionally(error)
+    for (key in todoListBoxes.keys.filter { it.startsWith("$macId|") }) {
+        todoListBoxes.remove(key)?.forEach { it.completeExceptionally(error) }
+    }
+    for (key in uploadChannels.keys.filter { it.startsWith("$macId|") }) uploadChannels.remove(key)?.close(error)
+    for (key in downloads.keys.filter { it.macId == macId }) downloads.remove(key)?.deferred?.completeExceptionally(error)
+    for (boxes in listOf(sessionEditBoxes, historySessionBoxes, historyExchangeBoxes)) {
+        for (key in boxes.keys.filter { it.startsWith("$macId|") }) boxes.remove(key)?.completeExceptionally(error)
+    }
+    for (key in interjectStateBoxes.keys.filter { it.macId == macId }) {
+        interjectStateBoxes.remove(key)?.completeExceptionally(error)
     }
 }
 
@@ -1178,6 +1392,7 @@ private suspend fun PhoneEngine.onSlotState(macId: String, slot: SlotState) {
         val rt = macs[macId] ?: return
         val prev = rt.slotRev
         if (prev != null && slot.rev < prev) return
+        if (slot.active) slotBoxes.remove(macId)?.complete(Unit)
         rt.slotRev = slot.rev
         rt.slot = com.naituw.humaninloop.protocol.SlotInfo(slot.active, slot.autoActivation)
         publishLocked()
@@ -1221,15 +1436,28 @@ internal suspend fun PhoneEngine.setSessionAwayImpl(macId: String, sessionId: St
     if (!ok) throw BackendException.MacOffline()
 }
 
-internal suspend fun PhoneEngine.endAllAwayImpl() {
-    val targetIds = mutex.withLock {
-        macs.values
-            .filter { it.sync == PhoneEngine.SyncPhase.SYNCED && it.caps.away && it.away?.global != null }
-            .map { it.record.macId }
+internal suspend fun PhoneEngine.endAllAwayImpl(): Map<String, EndAwayResult> {
+    val targets = mutex.withLock { macs.values.filter { it.away?.global != null }.map { it.record.macId } }
+    val results = targets.associateWith { macId ->
+        val issue = mutex.withLock {
+            val rt = macs[macId]
+            when {
+                rt?.sync != PhoneEngine.SyncPhase.SYNCED -> EndAwayResult.OFFLINE
+                !rt.caps.away -> EndAwayResult.UNSUPPORTED
+                else -> null
+            }
+        }
+        issue ?: if (sendTyped(AwaySet.serializer(), AwaySet(Bytes.newMsgId(), on = false), macId)) {
+            EndAwayResult.PUBLISHED
+        } else {
+            EndAwayResult.FAILED
+        }
     }
-    for (macId in targetIds) {
-        sendTyped(AwaySet.serializer(), AwaySet(Bytes.newMsgId(), on = false), macId)
+    mutex.withLock {
+        endAwayResults = results
+        publishLocked()
     }
+    return results
 }
 
 // MARK: Session Marks & Titles
@@ -1265,7 +1493,7 @@ private suspend fun PhoneEngine.sendSessionEdit(macId: String, edit: SessionEdit
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
         if (!rt.caps.sessionMarks) throw BackendException.Rejected("unsupported")
-        sessionEditBoxes[edit.clientMsgId] = deferred
+        sessionEditBoxes["$macId|${edit.clientMsgId}"] = deferred
     }
     try {
         if (!sendTyped(SessionEdit.serializer(), edit, macId)) {
@@ -1276,13 +1504,13 @@ private suspend fun PhoneEngine.sendSessionEdit(macId: String, edit: SessionEdit
         if (!res.ok) throw BackendException.Rejected(res.error ?: "rejected")
         return res
     } finally {
-        mutex.withLock { sessionEditBoxes.remove(edit.clientMsgId) }
+        mutex.withLock { sessionEditBoxes.remove("$macId|${edit.clientMsgId}") }
     }
 }
 
-private suspend fun PhoneEngine.onSessionEditResult(res: SessionEditResult) {
+private suspend fun PhoneEngine.onSessionEditResult(macId: String, res: SessionEditResult) {
     mutex.withLock {
-        sessionEditBoxes.remove(res.clientMsgId)?.complete(res)
+        sessionEditBoxes.remove("$macId|${res.clientMsgId}")?.complete(res)
     }
 }
 
@@ -1320,24 +1548,46 @@ internal suspend fun PhoneEngine.todoListImpl(macId: String, projectId: String):
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
         if (!rt.caps.todos) throw BackendException.Rejected("unsupported")
-        todoListBoxes.getOrPut(key) { mutableListOf() }.add(deferred)
-    }
-    try {
-        if (!sendTyped(TodoListGet.serializer(), TodoListGet(projectId), macId)) {
-            throw BackendException.MacOffline()
+        val queue = todoListBoxes.getOrPut(key) { mutableListOf() }
+        queue.add(deferred)
+        if (queue.size == 1) {
+            scope.launch { drainTodoListQueue(macId, projectId, key, queue) }
         }
-        return withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() }
-            ?: throw BackendException.TimedOut()
-    } finally {
-        mutex.withLock { todoListBoxes[key]?.remove(deferred) }
+    }
+    return deferred.await()
+}
+
+// ProjectTodos has no request ID. Keep the current wire request until its reply or timeout,
+// even when its caller was cancelled by a new todo.changed refresh.
+private suspend fun PhoneEngine.drainTodoListQueue(
+    macId: String,
+    projectId: String,
+    key: String,
+    queue: MutableList<CompletableDeferred<ProjectTodos>>,
+) {
+    while (true) {
+        val head = mutex.withLock {
+            if (todoListBoxes[key] !== queue) return
+            queue.first()
+        }
+        if (!sendTyped(TodoListGet.serializer(), TodoListGet(projectId), macId)) {
+            head.completeExceptionally(BackendException.MacOffline())
+        } else if (withTimeoutOrNull(config.replyTimeoutMs) { head.join() } == null) {
+            head.completeExceptionally(BackendException.TimedOut())
+        }
+        mutex.withLock {
+            if (todoListBoxes[key] !== queue) return
+            queue.removeAt(0)
+            if (queue.isEmpty()) {
+                todoListBoxes.remove(key)
+                return
+            }
+        }
     }
 }
 
 private suspend fun PhoneEngine.onProjectTodos(macId: String, list: ProjectTodos) {
-    val key = "$macId|${list.id}"
-    mutex.withLock {
-        todoListBoxes.remove(key)?.forEach { it.complete(list) }
-    }
+    mutex.withLock { todoListBoxes["$macId|${list.id}"]?.firstOrNull()?.complete(list) }
 }
 
 internal suspend fun PhoneEngine.todoApplyImpl(macId: String, operation: TodoOperation): TodoAck {
@@ -1418,7 +1668,7 @@ internal suspend fun PhoneEngine.sessionHistoryImpl(
         if (!rt.caps.sessionHistory) throw BackendException.Rejected("unsupported")
         seqCounter += 1L
         val id = "h$seqCounter"
-        historySessionBoxes[id] = deferred
+        historySessionBoxes["$macId|$id"] = deferred
         id to SessionHistoryGet(
             reqId = id,
             agentKey = agentKey,
@@ -1437,16 +1687,17 @@ internal suspend fun PhoneEngine.sessionHistoryImpl(
         return withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() }
             ?: throw BackendException.TimedOut()
     } finally {
-        mutex.withLock { historySessionBoxes.remove(reqId) }
+        mutex.withLock { historySessionBoxes.remove("$macId|$reqId") }
     }
 }
 
 private suspend fun PhoneEngine.onSessionHistory(macId: String, page: SessionHistory) {
-    if (page.titleHistory.isNotEmpty()) {
-        storage.saveTitleTimeline(macId, page.agentKey, page.titleHistory)
-    }
     mutex.withLock {
-        historySessionBoxes.remove(page.reqId)?.complete(page)
+        val waiter = historySessionBoxes.remove("$macId|${page.reqId}") ?: return
+        if (page.titleHistory.isNotEmpty()) {
+            storage.saveTitleTimeline(macId, page.agentKey, page.titleHistory)
+        }
+        waiter.complete(page)
     }
 }
 
@@ -1458,7 +1709,7 @@ internal suspend fun PhoneEngine.sessionExchangeImpl(macId: String, id: String):
         if (!rt.caps.historyPictures) throw BackendException.Rejected("unsupported")
         seqCounter += 1L
         val rid = "x$seqCounter"
-        historyExchangeBoxes[rid] = deferred
+        historyExchangeBoxes["$macId|$rid"] = deferred
         rid to HistoryExchangeGet(
             reqId = rid,
             id = id,
@@ -1474,13 +1725,13 @@ internal suspend fun PhoneEngine.sessionExchangeImpl(macId: String, id: String):
             ?: throw BackendException.TimedOut()
         return reply.item
     } finally {
-        mutex.withLock { historyExchangeBoxes.remove(reqId) }
+        mutex.withLock { historyExchangeBoxes.remove("$macId|$reqId") }
     }
 }
 
-private suspend fun PhoneEngine.onHistoryExchange(reply: HistoryExchange) {
+private suspend fun PhoneEngine.onHistoryExchange(macId: String, reply: HistoryExchange) {
     mutex.withLock {
-        historyExchangeBoxes.remove(reply.reqId)?.complete(reply)
+        historyExchangeBoxes.remove("$macId|${reply.reqId}")?.complete(reply)
     }
 }
 
@@ -1582,14 +1833,14 @@ internal suspend fun PhoneEngine.downloadImpl(
             )
         }
         if (!ok) {
-            mutex.withLock { downloads.remove(key) }
+            mutex.withLock { downloads.entries.removeAll { it.value === active } }
             active.deferred.completeExceptionally(BackendException.MacOffline())
         }
     }
 
     return withTimeoutOrNull(60_000L) { active.deferred.await() }
         ?: run {
-            mutex.withLock { downloads.remove(key) }
+            mutex.withLock { downloads.entries.removeAll { it.value === active } }
             throw BackendException.TimedOut()
         }
 }
@@ -1622,7 +1873,7 @@ private suspend fun PhoneEngine.onAssetChunk(macId: String, chunk: AssetChunk, b
         dl.progress(if (total > 0L) dl.chunks.size.toDouble() / total.toDouble() else 1.0)
 
         if (dl.chunks.size.toLong() >= total) {
-            val out = ByteArrayOutputStream(dl.expectedSize?.toInt()?.coerceAtLeast(0) ?: 0)
+            val out = ByteArrayOutputStream()
             for (i in 0L until total) {
                 val part = dl.chunks[i]
                 if (part == null) {
@@ -1640,9 +1891,7 @@ private suspend fun PhoneEngine.onAssetChunk(macId: String, chunk: AssetChunk, b
                 return
             }
             val isPreview = dl.resolvedVariant == "preview"
-            val file = storage.saveCachedAsset(macId, chunk.assetId, dl.asset.sha256, preview = isPreview, bytes = bytes)
-            downloads.entries.removeAll { it.value === dl }
-            dl.deferred.complete(ViewableAsset(file, isPreview = isPreview))
+            finishDownloadLocked(dl, bytes, isPreview)
         } else if (chunk.index + 1L >= dl.nextFrom + Wire.MAX_ASSET_CHUNKS_PER_GET.toLong()) {
             val nextFrom = dl.chunks.size.toLong()
             if (nextFrom > dl.nextFrom && nextFrom < total) {
@@ -1657,13 +1906,12 @@ private suspend fun PhoneEngine.onAssetChunk(macId: String, chunk: AssetChunk, b
             }
         }
     }
-    nextWindow?.let { sendTyped(AssetGet.serializer(), it, macId) }
+    nextWindow?.let { sendAssetWindow(macId, it) }
 }
 
 private suspend fun PhoneEngine.onHtmlChunk(macId: String, chunk: HtmlChunk, blobBytes: ByteArray?) {
     val rawBytes = blobBytes ?: return
     var nextReq: com.naituw.humaninloop.protocol.HtmlGet? = null
-    var fallbackAssetGet: AssetGet? = null
     mutex.withLock {
         val key = PhoneEngine.DownloadKey(macId, chunk.assetId, null)
         val dl = downloads[key] ?: return
@@ -1677,27 +1925,49 @@ private suspend fun PhoneEngine.onHtmlChunk(macId: String, chunk: HtmlChunk, blo
                 }
                 is HtmlDownload.Step.Complete -> {
                     dl.progress(1.0)
-                    val file = storage.saveCachedAsset(macId, chunk.assetId, dl.asset.sha256 ?: step.sha256Hex, preview = false, bytes = step.bytes)
-                    storage.recordHtmlManifest(macId, chunk.assetId, step.manifest, step.bytes)
-                    downloads.remove(key)
-                    dl.deferred.complete(ViewableAsset(file, isPreview = false))
+                    finishDownloadLocked(dl, step.bytes, false, step.manifest, step.sha256Hex)
                 }
             }
-        } catch (_: Exception) {
-            // File may have changed between manifest and range read: fall back to verified AssetGet.
-            dl.htmlDownload = null
-            dl.chunks.clear()
-            dl.nextFrom = 0L
-            fallbackAssetGet = AssetGet(
-                assetId = chunk.assetId,
-                from = 0L,
-                count = Wire.MAX_ASSET_CHUNKS_PER_GET.toLong(),
-                variant = null,
-            )
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            downloads.remove(key)
+            dl.deferred.completeExceptionally(BackendException.Unavailable(error.message ?: "Invalid HTML asset"))
         }
     }
-    nextReq?.let { sendTyped(com.naituw.humaninloop.protocol.HtmlGet.serializer(), it, macId) }
-    fallbackAssetGet?.let { sendTyped(AssetGet.serializer(), it, macId) }
+    nextReq?.let { request ->
+        scope.launch {
+            if (!sendTyped(com.naituw.humaninloop.protocol.HtmlGet.serializer(), request, macId)) {
+                onAssetError(macId, AssetError(chunk.assetId, "connection"))
+            }
+        }
+    }
+}
+
+private fun PhoneEngine.finishDownloadLocked(
+    dl: PhoneEngine.ActiveDownload,
+    bytes: ByteArray,
+    preview: Boolean,
+    manifest: ByteArray? = null,
+    hash: String? = null,
+) {
+    downloads.entries.removeAll { it.value === dl }
+    val (macId, assetId) = dl.key
+    try {
+        val file = storage.saveCachedAsset(macId, assetId, dl.asset.sha256 ?: hash, preview, bytes)
+        if (manifest != null) storage.recordHtmlManifest(macId, assetId, manifest, bytes)
+        dl.deferred.complete(ViewableAsset(file, preview))
+    } catch (error: Exception) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        dl.deferred.completeExceptionally(BackendException.Unavailable(error.message ?: "Cannot cache attachment"))
+    }
+}
+
+private fun PhoneEngine.sendAssetWindow(macId: String, request: AssetGet) {
+    scope.launch {
+        if (!sendTyped(AssetGet.serializer(), request, macId)) {
+            onAssetError(macId, AssetError(request.assetId, "connection"))
+        }
+    }
 }
 
 private suspend fun PhoneEngine.onAssetError(macId: String, err: AssetError) {
@@ -1724,7 +1994,7 @@ private suspend fun PhoneEngine.onAssetError(macId: String, err: AssetError) {
             dl.deferred.completeExceptionally(error)
         }
     }
-    fallbackAssetGet?.let { sendTyped(AssetGet.serializer(), it, macId) }
+    fallbackAssetGet?.let { sendAssetWindow(macId, it) }
 }
 
 internal suspend fun PhoneEngine.uploadImpl(
@@ -1741,7 +2011,8 @@ internal suspend fun PhoneEngine.uploadImpl(
         Triple(rt.record.p2mKey, rt.takesBinary, Wire.topicUp(broker.username, macId))
     }
 
-    val uploadId = source.draftAttachmentId?.takeIf { Bytes.isValidId(it) } ?: Bytes.newId()
+    val uploadId = source.uploadId
+    val key = "$macId|$uploadId"
     val totalChunks = maxOf(1L, ((source.data.size.toLong() + Wire.ASSET_CHUNK_BYTES - 1L) / Wire.ASSET_CHUNK_BYTES))
     val sha256 = Bytes.sha256Hex(source.data)
     val begin = UploadBegin(
@@ -1761,7 +2032,10 @@ internal suspend fun PhoneEngine.uploadImpl(
     }
 
     val channel = Channel<UploadAck>(Channel.UNLIMITED)
-    mutex.withLock { uploadChannels[uploadId] = channel }
+    mutex.withLock {
+        if (key in uploadChannels) throw BackendException.Unavailable("Upload already in progress")
+        uploadChannels[key] = channel
+    }
 
     suspend fun awaitAck(): UploadAck {
         return withTimeoutOrNull(config.replyTimeoutMs) {
@@ -1791,7 +2065,7 @@ internal suspend fun PhoneEngine.uploadImpl(
         // Send windows of up to UPLOAD_ACK_EVERY_CHUNKS (4) chunks before awaiting upload.ack,
         // matching `src-tauri/src/ios/gateway/assets.rs` and `AHCore/PhoneEngine+Transfers.swift`.
         var nextIndex = begun.nextIndex
-        var sinceAck = 0
+        var sinceAck = (nextIndex % Wire.UPLOAD_ACK_EVERY_CHUNKS).toInt()
         while (nextIndex < totalChunks) {
             val start = (nextIndex * Wire.ASSET_CHUNK_BYTES).toInt()
             val end = minOf(source.data.size, start + Wire.ASSET_CHUNK_BYTES)
@@ -1809,31 +2083,39 @@ internal suspend fun PhoneEngine.uploadImpl(
             if (!connection.publish(topic, chunkWire, retain = false)) {
                 throw BackendException.MacOffline()
             }
+            classifyAsset(true, chunkWire.size)
             nextIndex += 1L
             sinceAck += 1
             progress(minOf(0.98, nextIndex.toDouble() / totalChunks.toDouble()))
 
             if (sinceAck >= Wire.UPLOAD_ACK_EVERY_CHUNKS || nextIndex == totalChunks) {
-                sinceAck = 0
                 val ack = awaitAck()
                 if (ack.status == "error") throw mapUploadError(ack)
                 if (ack.status == "complete") break
                 nextIndex = ack.nextIndex
+                sinceAck = (nextIndex % Wire.UPLOAD_ACK_EVERY_CHUNKS).toInt()
             }
         }
         progress(1.0)
         completed = true
         return uploadId
     } catch (e: kotlinx.coroutines.CancellationException) {
-        if (!completed) sendTyped(UploadCancel.serializer(), UploadCancel(uploadId), macId)
+        if (!completed) withContext(NonCancellable) {
+            if (!sendTyped(UploadCancel.serializer(), UploadCancel(uploadId), macId)) {
+                e.addSuppressed(BackendException.MacOffline())
+            }
+        }
         throw e
     } finally {
-        mutex.withLock { uploadChannels.remove(uploadId)?.close() }
+        withContext(NonCancellable) {
+            mutex.withLock { uploadChannels.remove(key, channel) }
+            channel.close()
+        }
     }
 }
 
-private suspend fun PhoneEngine.onUploadAck(ack: UploadAck) {
-    mutex.withLock { uploadChannels[ack.uploadId]?.trySend(ack) }
+private suspend fun PhoneEngine.onUploadAck(macId: String, ack: UploadAck) {
+    mutex.withLock { uploadChannels["$macId|${ack.uploadId}"]?.trySend(ack) }
 }
 
 // MARK: Traffic Ledger Sync
@@ -1841,15 +2123,17 @@ private suspend fun PhoneEngine.onUploadAck(ack: UploadAck) {
 private suspend fun PhoneEngine.onTrafficSync(macId: String, sync: TrafficSync) {
     val replyNeeded = mutex.withLock {
         storage.mergeRemoteTraffic(sync.records)
+        trafficChanged()
         publishLocked()
         sync.want
     }
     if (replyNeeded) {
-        flushTrafficIfDue(macId, want = false, force = true)
+        scope.launch { flushTrafficIfDue(macId, want = false, force = true) }
     }
 }
 
 internal suspend fun PhoneEngine.refreshTrafficImpl() {
+    persistTraffic()
     val targets = mutex.withLock {
         val now = clock.nowMs()
         macs.values

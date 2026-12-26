@@ -152,13 +152,58 @@ class LocalStoreAndDraftStoreTest {
         store.saveRequest(CachedRequest(macA, "rA", sampleSummary("rA"), receivedAtMs = now))
         store.saveDraft(Draft(answers = listOf(DraftAnswer(text = "wip")), updatedAtMs = now), CachedRequest.key(macA, "rA"))
 
+        val draft = Draft(answers = listOf(DraftAnswer(text = "draft")), updatedAtMs = now)
+        store.saveDraftInBackground(draft, "$macA|rA")
+        store.saveDraftInBackground(draft, "$macB|rB")
+        val staged = store.draftFiles("$macA|unsubmitted")
+        staged.mkdirs()
+        File(staged, "sample").writeText("pending")
         store.forget(macA)
+        val reopened = LocalStore(root)
+        assertFalse(reopened.hasDraft("$macA|rA"))
+        assertFalse(staged.exists())
+        assertTrue(reopened.hasDraft("$macB|rB"))
+        assertEquals(listOf("m1"), reopened.outboxItems().map { it.clientMsgId })
         assertTrue(store.cachedRequests().none { it.macId == macA })
         assertEquals(listOf("m1"), store.outboxItems().map { it.clientMsgId })
         assertEquals(listOf("hB"), store.history().map { it.id })
         assertTrue(store.titleTimelines().isEmpty())
         assertFalse(store.hasDraft(CachedRequest.key(macA, "rA")))
         assertEquals(ledger, LocalStore(root).trafficLedger())
+        store.forgetAll()
+        val cleared = LocalStore(root)
+        assertTrue(cleared.outboxItems().isEmpty())
+        assertTrue(cleared.history().isEmpty())
+        assertFalse(cleared.hasDraft("$macB|rB"))
+        assertEquals(ledger, cleared.trafficLedger())
+    }
+
+    @Test
+    fun draftWritesReportAttachmentAndJsonFailuresAndPreserveTheLastSavedVersion() {
+        val root = tempFolder.newFolder("save-results")
+        val drafts = DraftStore(root)
+        val macId = Bytes.newId()
+        val agent = "agent:session"
+        val saved = InterjectDraft(agent, "saved")
+        assertTrue(drafts.saveInterjectDraft(macId, saved))
+        val id = Bytes.newId()
+        val files = mapOf(id to byteArrayOf(1, 2, 3))
+        val dir = drafts.interjectFiles(macId, agent)
+        dir.parentFile!!.mkdirs()
+        dir.writeText("blocked")
+        val changed = saved.copy(text = "changed")
+        assertFalse(drafts.saveInterjectDraftInBackground(macId, changed, files).get())
+        assertEquals(saved, DraftStore(root).interjectDraft(macId, agent))
+        assertTrue(dir.delete())
+        assertTrue(drafts.saveInterjectDraftInBackground(macId, changed, files).get())
+        assertEquals(changed, DraftStore(root).interjectDraft(macId, agent))
+
+        File(root, "drafts-task").writeText("blocked")
+        val task = NewTaskDraft(macId, text = "task")
+        assertFalse(drafts.saveNewTaskDraft(task))
+        assertFalse(drafts.saveNewTaskDraftInBackground(task, files).get())
+        File(root, "drafts").writeText("blocked")
+        assertFalse(drafts.saveDraft(Draft(answers = listOf(DraftAnswer(text = "reply"))), "$macId|request"))
     }
 
     @Test

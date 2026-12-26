@@ -139,6 +139,7 @@ sealed interface BrokerEvent {
     data class Subscribed(
         val topics: List<String>,
         val failed: List<String>,
+        val attempt: Long? = null,
     ) : BrokerEvent
 
     /** Inbound MQTT PUBLISH message. */
@@ -146,6 +147,7 @@ sealed interface BrokerEvent {
         val topic: String,
         val payload: ByteArray,
         val retained: Boolean,
+        val attempt: Long? = null,
     ) : BrokerEvent {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true

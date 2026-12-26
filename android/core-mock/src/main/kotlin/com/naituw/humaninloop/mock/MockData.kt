@@ -1054,11 +1054,11 @@ object MockData {
         val workspaces = if (macId == STUDIO_MAC_ID) {
             listOf(
                 WorkspaceOption("ws-billing", "Billing Service", "~/Workspace/billing-service", pinned = true, lastUsedAt = nowMs - 600_000L),
-                WorkspaceOption("ws-sample-app", "SampleApp", "~/Workspace/SampleApp", pinned = false, lastUsedAt = nowMs - 7_200_000L),
+                WorkspaceOption(TODO_PROJECT_STUDIO_LOCAL, "SampleApp", "~/Workspace/SampleApp", pinned = false, lastUsedAt = nowMs - 7_200_000L),
             )
         } else {
             listOf(
-                WorkspaceOption("ws-sample-app", "SampleApp", "~/Workspace/SampleApp", pinned = true, lastUsedAt = nowMs),
+                WorkspaceOption(TODO_PROJECT_SAMPLE_APP, "SampleApp", "~/Workspace/SampleApp", pinned = true, lastUsedAt = nowMs),
                 WorkspaceOption("ws-docs", "Docs Site", "~/Workspace/docs-site", pinned = false, lastUsedAt = nowMs - 3_600_000L),
                 WorkspaceOption("ws-dotfiles", "dotfiles", "~/.dotfiles", pinned = false, lastUsedAt = nowMs - 86_400_000L),
             )
@@ -1101,7 +1101,7 @@ object MockData {
     }
 
     fun taskTodos(workspaceId: String): List<TodoOption> = when (workspaceId) {
-        "ws-sample-app" -> listOf(
+        TODO_PROJECT_SAMPLE_APP, "ws-sample-app" -> listOf(
             TodoOption(TODO_ID_WAITING, "Ship Android Todos detail view", auto = false, attachments = 1L),
             TodoOption(TODO_ID_CLAIMED, "Document sync latency bounds", auto = true, attachments = 0L),
             TodoOption(TODO_ID_NOTED, "Fix dark-mode divider contrast on Settings", auto = false, attachments = 0L),

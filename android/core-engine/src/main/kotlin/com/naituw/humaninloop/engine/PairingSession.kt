@@ -88,6 +88,7 @@ class PairingSession private constructor(
      * (see [tryHandlePairAccept]).
      */
     fun handlePairTopic(wireBytes: ByteArray, nowMs: Long): InboundOutcome {
+        if (stage == PairingStage.Finishing) return InboundOutcome.Ignored
         val frame = try {
             AhEnvelope.parseFrame(wireBytes)
         } catch (_: EnvelopeException) {
@@ -148,6 +149,7 @@ class PairingSession private constructor(
         pushEnv: String? = null,
         pushExpiresAtSec: Long? = null,
     ): InboundOutcome.Accepted? {
+        if (!requestSent || accepted != null) return null
         val frame = try {
             AhEnvelope.parseFrame(wireBytes)
         } catch (_: EnvelopeException) {
@@ -180,18 +182,12 @@ class PairingSession private constructor(
             env = pushEnv,
             expiresAt = pushExpiresAtSec,
         )
-        val donePlain = Plain.of(PairDone.serializer(), done, nowMs = nowMs)
-        val doneBytes = donePlain.sealed(
-            key = pairKeys.p2m,
-            scope = EnvelopeScope.Topic(uplinkTopic),
-            sender = phoneId,
-            kid = Wire.KID_PAIR,
-            format = WireFormat.JSON,
-        )
+        val doneBytes = sealPairDone(done, nowMs, uplinkTopic, phoneId, pairKeys.p2m)
         return InboundOutcome.Accepted(accept = accept, pairDonePayload = doneBytes, uplinkTopic = uplinkTopic)
     }
 
     fun markDone() {
+        check(stage == PairingStage.Finishing)
         stage = PairingStage.Done(macId)
     }
 
@@ -200,6 +196,15 @@ class PairingSession private constructor(
     }
 
     companion object {
+        internal fun sealPairDone(done: PairDone, nowMs: Long, topic: String, phoneId: String, key: ByteArray): ByteArray =
+            Plain.of(PairDone.serializer(), done, nowMs = nowMs).sealed(
+                key = key,
+                scope = EnvelopeScope.Topic(topic),
+                sender = phoneId,
+                kid = Wire.KID_PAIR,
+                format = WireFormat.JSON,
+            )
+
         sealed class StartResult {
             data class Ready(val session: PairingSession) : StartResult()
             data class Failed(val failure: PairingFailure, val macName: String) : StartResult()

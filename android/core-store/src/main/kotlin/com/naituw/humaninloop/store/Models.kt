@@ -310,6 +310,7 @@ data class HistoryEntry(
     val confirmInput: String? = null,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val receivedAtMs: Long,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val finishedAtMs: Long,
+    val confirmWireIndex: Int? = null,
 )
 
 /**

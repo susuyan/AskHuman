@@ -44,6 +44,7 @@ import com.naituw.humaninloop.protocol.MarkEntry
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.MarksState
 import com.naituw.humaninloop.protocol.OpenedMessage
+import com.naituw.humaninloop.protocol.PairDone
 import com.naituw.humaninloop.protocol.Ping
 import com.naituw.humaninloop.protocol.Plain
 import com.naituw.humaninloop.protocol.Pong
@@ -111,6 +112,7 @@ import com.naituw.humaninloop.transport.SelfEchoProbe
 import com.naituw.humaninloop.transport.TrafficObserver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -124,6 +126,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import java.io.ByteArrayOutputStream
@@ -184,6 +187,32 @@ class PhoneEngine(
     )
     override val events: SharedFlow<EngineEvent> = _events.asSharedFlow()
 
+    private val trafficWrites = Channel<Unit>(Channel.CONFLATED)
+    private val trafficWriter = Mutex()
+    private var trafficStorageIssue = false
+    private var pairingStorageIssue = false
+    private var trafficJob: Job? = null
+
+    internal fun trafficChanged() {
+        trafficWrites.trySend(Unit)
+    }
+
+    internal fun classifyAsset(outbound: Boolean, payloadBytes: Int) {
+        val host = currentBrokerHost ?: return
+        storage.classifyAsset(host, clock.nowMs(), outbound, payloadBytes.toLong())
+        trafficChanged()
+    }
+
+    internal suspend fun persistTraffic() {
+        trafficWriter.withLock {
+            val ok = withContext(Dispatchers.IO) { storage.persistTraffic() }
+            mutex.withLock {
+                trafficStorageIssue = !ok
+                publishLocked()
+            }
+        }
+    }
+
     /**
      * Traffic observer that can be passed to `HiveMqBrokerClient` / `LoopbackBroker.makeClient`
      * so exact MQTT wire bytes are recorded into [EngineStorage].
@@ -191,12 +220,15 @@ class PhoneEngine(
     val trafficObserver: TrafficObserver = object : TrafficObserver {
         override fun onBytesSent(topic: String, payloadBytes: Int, wireBytes: Int, confirmed: Boolean) {
             val host = currentBrokerHost ?: return
-            storage.recordTraffic(host, clock.nowMs(), bytesIn = 0, bytesOut = payloadBytes.toLong(), msgsIn = 0, msgsOut = 1)
+            if (!confirmed) return
+            storage.recordPacket(host, clock.nowMs(), true, wireBytes.toLong(), payloadBytes.toLong())
+            trafficChanged()
         }
 
         override fun onBytesReceived(topic: String, payloadBytes: Int, wireBytes: Int, retained: Boolean) {
             val host = currentBrokerHost ?: return
-            storage.recordTraffic(host, clock.nowMs(), bytesIn = payloadBytes.toLong(), bytesOut = 0, msgsIn = 1, msgsOut = 0)
+            storage.recordPacket(host, clock.nowMs(), false, wireBytes.toLong(), payloadBytes.toLong())
+            trafficChanged()
         }
     }
 
@@ -224,8 +256,13 @@ class PhoneEngine(
     internal val requests = LinkedHashMap<String, RequestRuntime>()
     internal val removedForNowIds = LinkedHashSet<String>()
     internal val outbox = LinkedHashMap<String, StoredOutboxItem>()
+    internal val submissions = LinkedHashMap<SubmissionKey, SubmissionVerdict>()
+    internal var endAwayResults = emptyMap<String, EndAwayResult>()
     internal val presenceCache = LinkedHashMap<String, Presence>()
     internal var pairingSession: PairingSession? = null
+    internal var candidate: PendingPairing? = null
+    internal var candidateRuntime: MacRuntime? = null
+    private var pairDoneJob: Job? = null
     internal var terminalPairing: PairingState? = null
     internal var historyRevision = 0
     internal var priorityRequestKey: String? = null
@@ -235,6 +272,9 @@ class PhoneEngine(
     internal val wantedWatches = LinkedHashSet<String>()
     internal val watches = LinkedHashMap<String, WatchState>()
     internal val wantedTodoWatches = LinkedHashSet<String>()
+    internal val taskOptionsRequests = HashMap<String, String>()
+    internal val taskSkillsRequests = HashMap<TaskSkillsKey, String>()
+    internal val slotBoxes = HashMap<String, CompletableDeferred<Unit>>()
     internal val taskOptions = LinkedHashMap<String, TaskOptionsState>()
     internal val refreshingTaskOptions = LinkedHashSet<String>()
     internal val taskSkills = LinkedHashMap<TaskSkillsKey, TaskSkillsState>()
@@ -247,7 +287,8 @@ class PhoneEngine(
 
     // Pending RPC mailboxes.
     internal val interjectBoxes = HashMap<String, CompletableDeferred<InterjectAck>>()
-    internal val interjectStateBoxes = HashMap<String, CompletableDeferred<InterjectState>>()
+    internal data class QueryKey(val macId: String, val agentKey: String, val clientMsgId: String?)
+    internal val interjectStateBoxes = HashMap<QueryKey, CompletableDeferred<InterjectState>>()
     internal val sessionEditBoxes = HashMap<String, CompletableDeferred<SessionEditResult>>()
     internal val todoProjectsBoxes = HashMap<String, MutableList<CompletableDeferred<TodoProjects>>>()
     internal val todoListBoxes = HashMap<String, MutableList<CompletableDeferred<ProjectTodos>>>()
@@ -286,7 +327,8 @@ class PhoneEngine(
         var marksRev: Long? = null
         val marks: LinkedHashMap<String, MarkEntry> = LinkedHashMap()
         val agents: LinkedHashMap<String, AgentView> = LinkedHashMap()
-        val fetching: HashSet<String> = HashSet()
+        val fetching = HashMap<String, String>()
+        val recallIds = HashMap<String, String>()
         val ackSent: HashSet<String> = HashSet()
         val seenSent: HashSet<String> = HashSet()
         val replay: ReplayTable = ReplayTable()
@@ -307,6 +349,8 @@ class PhoneEngine(
         var unread: Boolean,
         var state: RequestState = RequestState.Pending,
         var submissionAction: String? = null,
+        var arrivalPending: Boolean = false,
+        var rejection: SubmissionVerdict.Rejected? = null,
     ) {
         val id: String get() = InboxItem.key(macId, requestId)
     }
@@ -333,17 +377,24 @@ class PhoneEngine(
     override suspend fun start() {
         mutex.withLock {
             if (started) return
+            val pairings = storage.readPairings().getOrElse {
+                pairingStorageIssue = true
+                publishLocked()
+                return
+            }
+            pairingStorageIssue = false
             started = true
             settings = storage.loadBroker()
             currentBrokerHost = settings?.host
-            for (pairing in storage.loadPairings()) {
+            for (pairing in pairings) {
                 val meta = storage.loadMacMeta(pairing.macId)
                 val rt = MacRuntime(record = pairing, lastSeenAtMs = meta.lastSeenAtMs)
                 for (entry in meta.marks) rt.marks[entry.key] = entry
                 macs[pairing.macId] = rt
             }
-            for (item in storage.loadOutbox()) {
+            for (item in storage.loadOutbox(macs.keys)) {
                 outbox[item.clientMsgId] = item
+                submissions[item.key] = SubmissionVerdict.Pending
             }
             for (cached in storage.loadCachedRequests()) {
                 if (cached.macId !in macs) continue
@@ -366,6 +417,23 @@ class PhoneEngine(
                     submissionAction = pendingOut?.action,
                 )
             }
+            storage.loadCandidate()?.let { pending ->
+                if (pending.expiresAtMs > clock.nowMs()) {
+                    stageCandidateLocked(pending)
+                } else {
+                    storage.saveCandidate(null)
+                    terminalPairing = PairingState(
+                        PairingStage.Failed(PairingFailure.Timeout), pending.record.macName, null, pending.expiresAtMs,
+                    )
+                }
+            }
+            trafficJob = scope.launch {
+                for (signal in trafficWrites) {
+                    delay(1_000L)
+                    trafficWrites.tryReceive()
+                    persistTraffic()
+                }
+            }
             startEventPumpsLocked()
             if (wantsConnectionLocked()) {
                 connectLocked()
@@ -376,6 +444,8 @@ class PhoneEngine(
 
     suspend fun close() {
         mutex.withLock {
+            pairDoneJob?.cancel()
+            pairDoneJob = null
             cancelAllTimersLocked()
             eventPumpJob?.cancel()
             statePumpJob?.cancel()
@@ -385,6 +455,8 @@ class PhoneEngine(
         }
         connection.stop(publishOfflinePresence = false)
         connection.close()
+        trafficJob?.cancel()
+        persistTraffic()
     }
 
     override suspend fun setUiForeground(foreground: Boolean) {
@@ -399,6 +471,8 @@ class PhoneEngine(
             if (foreground) {
                 if (!wasWanting && nowWants) {
                     connectLocked()
+                } else if (nowWants && phase is ConnectionPhase.Backoff && lastNetworkPath?.first != false) {
+                    pendingActions += { connection.wakeBackoff() }
                 } else if (subscribed) {
                     // UI returned while Foreground Service kept MQTT alive: reopen open watches & todo watches.
                     for ((macId, rt) in macs) {
@@ -416,6 +490,7 @@ class PhoneEngine(
                 if (subscribed) {
                     for (watchId in wantedWatches.toList()) {
                         val (macId, agentKey) = AgentItem.split(watchId) ?: continue
+                        watches[watchId] = watches[watchId]?.resetStream() ?: continue
                         if (macs[macId]?.sync == SyncPhase.SYNCED) {
                             pendingActions += { sendTyped(WatchClose.serializer(), WatchClose(agentKey), macId) }
                         }
@@ -467,6 +542,7 @@ class PhoneEngine(
     }
 
     override suspend fun refresh() {
+        if (mutex.withLock { !started && pairingStorageIssue }) return start()
         val actions = mutex.withLock {
             val out = mutableListOf<suspend () -> Unit>()
             when (phase) {
@@ -529,9 +605,8 @@ class PhoneEngine(
             lastNetworkPath = satisfied to interfaceFingerprint
             if (!satisfied || !wantsConnectionLocked()) return
             when (phase) {
-                is ConnectionPhase.Backoff, ConnectionPhase.Idle -> {
-                    { connection.reconnectNow() }
-                }
+                is ConnectionPhase.Backoff -> { { connection.wakeBackoff() } }
+                ConnectionPhase.Idle -> { { connection.reconnectNow() } }
                 is ConnectionPhase.Connected -> {
                     if (subscribed && prev != null && prev.second != interfaceFingerprint) {
                         { connection.probeLink(reconnectOnFailure = true) }
@@ -584,14 +659,14 @@ class PhoneEngine(
     // MARK: Connection Orchestration
 
     internal fun wantsConnectionLocked(): Boolean {
-        if (pairingSession != null) return true
+        if (pairingSession != null || candidate != null) return true
         val hasBroker = settings != null && macs.isNotEmpty()
         if (!hasBroker) return false
         return uiForeground || serviceActive || activeExports > 0
     }
 
     internal fun activeBrokerSettingsLocked(): StoredBrokerSettings? =
-        pairingSession?.let {
+        candidate?.broker ?: pairingSession?.let {
             StoredBrokerSettings(
                 host = it.code.h,
                 port = it.code.p,
@@ -603,7 +678,7 @@ class PhoneEngine(
             )
         } ?: settings
 
-    internal fun connectLocked() {
+    private suspend fun connectLocked() {
         val brokerSettings = activeBrokerSettingsLocked() ?: return
         currentBrokerHost = brokerSettings.host
         val phoneId = storage.phoneId()
@@ -611,14 +686,13 @@ class PhoneEngine(
             Wire.topicDown(brokerSettings.username, phoneId),
             Wire.topicPresenceFilter(brokerSettings.username),
         )
-        pairingSession?.let { subs.add(it.pairTopic) }
+        if (candidate == null) pairingSession?.let { subs.add(it.pairTopic) }
         val brokerCfg = brokerSettings.toBrokerConfig(
             allowPlainLoopback = config.allowPlainLoopback,
             fastFallbackTimeoutMs = config.fastFallbackTimeoutMs,
         )
-        scope.launch {
-            connection.start(brokerConfig = brokerCfg, phoneId = phoneId, subscriptions = subs)
-        }
+        // Register the connection before a later background transition can stop it.
+        connection.start(brokerConfig = brokerCfg, phoneId = phoneId, subscriptions = subs)
     }
 
     internal suspend fun disconnectCleanly() {
@@ -694,7 +768,7 @@ class PhoneEngine(
                     presenceSettled = false
                     // Persist last working transport for future fast-connect.
                     val cur = settings
-                    if (cur != null && cur.lastTransport != event.via.wireValue) {
+                    if (cur != null && candidate == null && pairingSession == null && cur.lastTransport != event.via.wireValue) {
                         val updated = cur.copy(lastTransport = event.via.wireValue)
                         settings = updated
                         storage.saveBroker(updated)
@@ -710,9 +784,7 @@ class PhoneEngine(
                     foregroundAnnounced = false
                     presenceSettled = false
                     resetMacSessionsLocked()
-                    failActiveDownloadsLocked(BackendException.MacOffline())
-                    failActiveUploadsLocked(BackendException.MacOffline())
-                    if (pairingSession != null && event.authFailed) {
+                    if ((pairingSession != null || candidate != null) && event.authFailed) {
                         failPairingLocked(PairingFailure.AuthFailed)
                     }
                     publishLocked()
@@ -724,7 +796,7 @@ class PhoneEngine(
                     cancelConnectionTimersLocked()
                     subscribed = false
                     resetMacSessionsLocked()
-                    if (pairingSession != null) {
+                    if (pairingSession != null || candidate != null) {
                         val failure = if (event.authFailed) {
                             PairingFailure.AuthFailed
                         } else {
@@ -741,6 +813,7 @@ class PhoneEngine(
                 val pairToSend: Pair<String, ByteArray>?
                 val macIdsToEvaluate: List<String>
                 mutex.withLock {
+                    if (!subscribed) candidate?.let { sendPairDoneLocked(it) }
                     subscribed = true
                     val ps = pairingSession
                     pairToSend = if (ps != null && !ps.requestSent && ps.pairTopic in event.topics) {
@@ -749,27 +822,25 @@ class PhoneEngine(
                     } else {
                         null
                     }
-                    macIdsToEvaluate = macs.keys.toList()
+                    macIdsToEvaluate = (macs.keys + listOfNotNull(candidate?.record?.macId)).distinct()
                     if (macIdsToEvaluate.isNotEmpty() && !presenceSettled) {
                         scheduleTimerLocked("settle", config.settleDelayMs) {
-                            presenceSettled = true
+                            mutex.withLock { presenceSettled = true }
                             ensureForegroundPresence()
                         }
                     }
                     publishLocked()
                 }
-                if (pairToSend != null) {
+                if (pairToSend != null) scope.launch {
                     val sent = connection.publish(pairToSend.first, pairToSend.second, retain = false)
-                    if (!sent) {
-                        mutex.withLock {
+                    if (!sent) mutex.withLock {
+                        if (pairingSession?.pairTopic == pairToSend.first && candidate == null) {
                             failPairingLocked(PairingFailure.BrokerUnreachable("Could not publish pairing request"))
                             publishLocked()
                         }
                     }
                 }
-                for (macId in macIdsToEvaluate) {
-                    evaluateHello(macId)
-                }
+                for (macId in macIdsToEvaluate) scope.launch { evaluateHello(macId) }
             }
 
             is BrokerEvent.Message -> {
@@ -808,6 +879,7 @@ class PhoneEngine(
         var subscribeOnlyTopic: String? = null
         var needReconnect = false
         mutex.withLock {
+            clearPairingLocked()
             terminalPairing = null
             val existingBroker = settings?.toBrokerConfig(config.allowPlainLoopback, config.fastFallbackTimeoutMs)
             when (val res = PairingSession.start(
@@ -834,8 +906,7 @@ class PhoneEngine(
                     val remaining = (session.expiresAtMs - clock.nowMs()).coerceAtLeast(1L)
                     scheduleTimerLocked("pairing", remaining) {
                         mutex.withLock {
-                            val ps = pairingSession ?: return@withLock
-                            if (ps.stage !is PairingStage.Finishing) {
+                            if (pairingSession === session && candidate == null) {
                                 failPairingLocked(PairingFailure.Expired)
                                 publishLocked()
                             }
@@ -864,15 +935,13 @@ class PhoneEngine(
     }
 
     override suspend fun cancelPairing() {
-        val pairTopic = mutex.withLock {
-            cancelTimerLocked("pairing")
-            val ps = pairingSession
-            pairingSession = null
+        val stop = mutex.withLock {
+            clearPairingLocked()
             terminalPairing = null
             publishLocked()
-            ps?.pairTopic
+            !wantsConnectionLocked()
         }
-        if (pairTopic != null) connection.unsubscribe(listOf(pairTopic))
+        if (stop) disconnectCleanly()
     }
 
     override suspend fun finishPairing() {
@@ -887,7 +956,7 @@ class PhoneEngine(
         if (sendUnpair) {
             sendTyped(Unpair.serializer(), Unpair, macId)
         }
-        removeMacLocally(macId, notifyEvent = false)
+        removeMacLocally(macId, remote = false)
     }
 
     override suspend fun renameMac(macId: String, alias: String?) {
@@ -918,8 +987,26 @@ class PhoneEngine(
             }
         }
         mutex.withLock {
+            storage.deleteAllMacData()
+            storage.clearAllSecrets()
+            val removed = macs.values.map { EngineEvent.MacUnpaired(it.record.macId, it.record.displayName) }
+            historyRevision += 1
             cancelAllTimersLocked()
+            failAllMailboxesLocked(BackendException.Cancelled())
             macs.clear()
+            candidate = null
+            candidateRuntime = null
+            pairDoneJob?.cancel()
+            pairDoneJob = null
+            presenceCache.clear()
+            submissions.clear()
+            endAwayResults = emptyMap()
+            refreshingTaskOptions.clear()
+            taskOptionsRequests.clear()
+            taskSkillsRequests.clear()
+            subscribed = false
+            foregroundAnnounced = false
+            presenceSettled = false
             requests.clear()
             outbox.clear()
             removedForNowIds.clear()
@@ -935,23 +1022,47 @@ class PhoneEngine(
             terminalPairing = null
             settings = null
             currentBrokerHost = null
-            storage.clearAllSecrets()
-            storage.clearHistory()
             publishLocked()
+            removed.forEach(::emitEvent)
         }
         connection.stop(publishOfflinePresence = true)
     }
 
-    internal suspend fun removeMacLocally(macId: String, notifyEvent: Boolean) {
+    internal suspend fun removeMacLocally(macId: String, remote: Boolean) {
         var shouldDisconnect = false
+        var cleanupFailed = false
+        // A remote revocation is final even if one local store cannot be updated.
+        fun cleanup(action: () -> Unit) {
+            try {
+                action()
+            } catch (error: Exception) {
+                if (!remote || error is kotlinx.coroutines.CancellationException) throw error
+                cleanupFailed = true
+            }
+        }
         val removedName: String? = mutex.withLock {
-            val rt = macs.remove(macId) ?: return@withLock null
+            val rt = macs[macId] ?: return@withLock null
+            if (candidate?.record?.macId == macId || pairingSession?.macId == macId) {
+                cleanup { clearPairingLocked() }
+            }
+            cleanup { storage.deleteMacData(macId) }
+            cleanup { storage.deletePairing(macId) }
+            macs.remove(macId)
+            historyRevision += 1
             cancelMacTimersLocked(macId)
-            storage.deletePairing(macId)
-            storage.deleteMacData(macId)
+            outbox.values.removeAll { item ->
+                if (item.macId != macId) return@removeAll false
+                cancelTimerLocked("ack.${item.clientMsgId}")
+                true
+            }
+            cancelPendingForMacLocked(macId)
+            presenceCache.remove(macId)
+            submissions.keys.removeAll { it.macId == macId }
+            endAwayResults = endAwayResults - macId
+            tasks.filter { it.macId == macId }.forEach { taskBodies.remove(it.id) }
+            tasks.removeAll { it.macId == macId }
             requests.keys.removeAll { it.startsWith("$macId|") }
             removedForNowIds.removeAll { it.startsWith("$macId|") }
-            outbox.values.removeAll { it.macId == macId }
             watches.keys.removeAll { it.startsWith("$macId|") }
             wantedWatches.removeAll { it.startsWith("$macId|") }
             wantedTodoWatches.remove(macId)
@@ -961,37 +1072,106 @@ class PhoneEngine(
             if (macs.isEmpty()) {
                 settings = null
                 currentBrokerHost = null
-                storage.saveBroker(null)
-                shouldDisconnect = true
+                cleanup { storage.saveBroker(null) }
+                shouldDisconnect = !wantsConnectionLocked()
             }
             publishLocked()
             rt.record.displayName
         }
-        if (notifyEvent && removedName != null) {
-            _events.tryEmit(EngineEvent.MacUnpaired(macId, removedName))
+        if (removedName != null) {
+            _events.tryEmit(EngineEvent.MacUnpaired(macId, removedName, cleanupFailed))
         }
-        if (shouldDisconnect) {
-            connection.stop(publishOfflinePresence = true)
+        if (shouldDisconnect) scope.launch {
+            if (mutex.withLock { !wantsConnectionLocked() }) connection.stop(publishOfflinePresence = true)
+        }
+    }
+
+    internal fun handshakeMac(macId: String): MacRuntime? =
+        candidateRuntime?.takeIf { it.record.macId == macId } ?: macs[macId]
+
+    private fun stageCandidateLocked(pending: PendingPairing) {
+        candidate = pending
+        val macId = pending.record.macId
+        cancelTimerLocked("hello.$macId")
+        cancelTimerLocked("hello.retry.$macId")
+        candidateRuntime = MacRuntime(pending.record).apply { presence = presenceCache[macId] }
+        val remaining = (pending.expiresAtMs - clock.nowMs()).coerceIn(1L, Wire.PAIR_DONE_TIMEOUT_SECS * 1_000L)
+        scheduleTimerLocked("pairing", remaining) {
+            mutex.withLock {
+                if (candidate === pending) {
+                    failPairingLocked(PairingFailure.Timeout)
+                    publishLocked()
+                }
+            }
+        }
+    }
+
+    private fun clearPairingLocked() {
+        cancelTimerLocked("pairing")
+        pairingSession?.let { connection.unsubscribe(listOf(it.pairTopic)) }
+        pairingSession = null
+        val pending = candidate
+        candidate = null
+        candidateRuntime = null
+        pairDoneJob?.cancel()
+        pairDoneJob = null
+        if (pending != null) {
+            cancelTimerLocked("hello.${pending.record.macId}")
+            cancelTimerLocked("hello.retry.${pending.record.macId}")
+            storage.saveCandidate(null)
         }
     }
 
     internal fun failPairingLocked(failure: PairingFailure) {
-        cancelTimerLocked("pairing")
-        val ps = pairingSession
-        if (ps != null) {
-            ps.markFailed(failure)
-            terminalPairing = ps.toPairingState()
-            pairingSession = null
-            connection.unsubscribe(listOf(ps.pairTopic))
+        val pending = candidate
+        val session = pairingSession
+        session?.markFailed(failure)
+        terminalPairing = session?.toPairingState() ?: pending?.let {
+            PairingState(PairingStage.Failed(failure), it.record.macName, null, it.expiresAtMs)
         }
+        clearPairingLocked()
+        currentBrokerHost = settings?.host
+        if (!wantsConnectionLocked()) scope.launch {
+            mutex.withLock {
+                if (!wantsConnectionLocked()) connection.stop(publishOfflinePresence = false)
+            }
+        }
+    }
+
+    internal fun activateCandidateLocked(rt: MacRuntime): Boolean {
+        val pending = candidate ?: return false
+        if (rt !== candidateRuntime) return false
+        val macId = rt.record.macId
+        if (clock.nowMs() >= pending.expiresAtMs) {
+            failPairingLocked(PairingFailure.Timeout)
+            publishLocked()
+            return false
+        }
+        try {
+            storage.commitPairing(pending.copy(record = rt.record))
+        } catch (error: Exception) {
+            failPairingLocked(PairingFailure.Failed(error.message ?: "Cannot save pairing"))
+            publishLocked()
+            return false
+        }
+        settings = pending.broker
+        macs[macId] = rt
+        pairingSession?.markDone()
+        terminalPairing = PairingState(PairingStage.Done(macId), rt.record.macName, pairingSession?.sas, pending.expiresAtMs)
+        candidate = null
+        clearPairingLocked()
+        return true
     }
 
     // MARK: Handshake & Sync
 
+    private fun canSendHelloLocked(rt: MacRuntime): Boolean =
+        subscribed && if (rt === candidateRuntime) pairDoneJob == null else rt.online
+
     internal suspend fun evaluateHello(macId: String) {
         val shouldSend = mutex.withLock {
-            val rt = macs[macId] ?: return
-            if (!subscribed || phase !is ConnectionPhase.Connected || !rt.online) return
+            val rt = handshakeMac(macId) ?: return
+            if (!canSendHelloLocked(rt)) return
             when (rt.sync) {
                 SyncPhase.NONE -> true
                 SyncPhase.HELLO_SENT -> false
@@ -1008,8 +1188,11 @@ class PhoneEngine(
 
     internal suspend fun sendHello(macId: String, attempt: Int) {
         val plain = mutex.withLock {
-            val rt = macs[macId] ?: return
+            val rt = handshakeMac(macId) ?: return
+            if (!canSendHelloLocked(rt)) return
+            if (attempt == 1 && rt.sync == SyncPhase.HELLO_SENT) return
             val nonce = Bytes.newMsgId()
+            cancelTimerLocked("snapshot.$macId")
             rt.sync = SyncPhase.HELLO_SENT
             rt.currentHelloNonce = nonce
             rt.currentHelloAttempt = attempt
@@ -1049,7 +1232,7 @@ class PhoneEngine(
 
     private suspend fun onHelloTimedOut(macId: String, nonce: String) {
         val nextAttempt: Int? = mutex.withLock {
-            val rt = macs[macId] ?: return
+            val rt = handshakeMac(macId) ?: return
             if (rt.sync != SyncPhase.HELLO_SENT || rt.currentHelloNonce != nonce) return
             if (rt.currentHelloAttempt < config.helloAttempts) {
                 rt.currentHelloAttempt + 1
@@ -1116,10 +1299,9 @@ class PhoneEngine(
         }
         if (frame.kid != Wire.KID_PAIR) return
 
-        val (macId, m2pKey) = mutex.withLock {
-            val rt = macs[frame.sender] ?: return
-            rt.record.macId to rt.record.m2pKey
-        }
+        val macId = frame.sender
+        val sender = mutex.withLock { handshakeMac(macId) } ?: return
+        val m2pKey = sender.record.m2pKey
         val opened = try {
             WireCodec.openMessage(frame, m2pKey, EnvelopeScope.Topic(downTopic))
         } catch (_: EnvelopeException) {
@@ -1132,11 +1314,29 @@ class PhoneEngine(
         val blobBytes = (opened as? OpenedMessage.Blob)?.bytes
 
         val accepted = mutex.withLock {
-            val rt = macs[macId] ?: return
-            rt.replay.checkAndInsert(plain.i, plain.ts, clock.nowMs())
+            if (handshakeMac(macId) !== sender) return
+            if (sender === candidateRuntime && plain.t != HelloAck.TYPE && plain.t != ErrorBody.TYPE) return
+            val result = sender.replay.checkAndInsert(plain.i, plain.ts, clock.nowMs())
+            if (result == ReplayTable.Result.CLOCK_SKEW && sender.sync == SyncPhase.HELLO_SENT) {
+                val ref = try {
+                    when (plain.t) {
+                        HelloAck.TYPE -> plain.body(HelloAck.serializer(), HelloAck.TYPE).nonce
+                        ErrorBody.TYPE -> plain.body(ErrorBody.serializer(), ErrorBody.TYPE).takeIf { it.code == "clock_skew" }?.ref
+                        else -> null
+                    }
+                } catch (_: EnvelopeException) {
+                    return
+                }
+                if (ref != null && sender.currentHelloNonce == ref) {
+                    sender.clockSkew = true
+                    publishLocked()
+                }
+            }
+            result
         }
         if (accepted != ReplayTable.Result.ACCEPTED) return
 
+        if (plain.t == AssetChunk.TYPE || plain.t == HtmlChunk.TYPE) classifyAsset(false, payload.size)
         dispatchMacMessage(macId, plain, blobBytes)
     }
 
@@ -1152,12 +1352,15 @@ class PhoneEngine(
             if (presenceCache.size < PRESENCE_CACHE_MAX || deviceId in presenceCache) {
                 presenceCache[deviceId] = presence
             }
-            val rt = macs[deviceId] ?: return
+            val rt = handshakeMac(deviceId) ?: return
             rt.presence = presence
             if (presence.o == 0) {
                 cancelTimerLocked("hello.$deviceId")
                 cancelTimerLocked("hello.retry.$deviceId")
                 rt.sync = SyncPhase.NONE
+                rt.helloNonces.clear()
+                rt.fetching.clear()
+                cancelPendingForMacLocked(deviceId)
                 rt.agents.clear()
                 rt.agentsRev = null
                 publishLocked()
@@ -1168,7 +1371,7 @@ class PhoneEngine(
             }
         }
         if (needHello) {
-            evaluateHello(deviceId)
+            scope.launch { evaluateHello(deviceId) }
         }
     }
 
@@ -1195,9 +1398,7 @@ class PhoneEngine(
         downTopic: String,
         payload: ByteArray,
     ): Boolean {
-        var pairDoneSend: Pair<String, ByteArray>? = null
-        var finishedMacId: String? = null
-        val consumed = mutex.withLock {
+        mutex.withLock {
             if (pairingSession !== session) return false
             val outcome = session.tryHandlePairAccept(downTopic, payload, clock.nowMs(), config.deviceName)
                 ?: return false
@@ -1211,9 +1412,7 @@ class PhoneEngine(
                 relayUrl = session.code.r,
                 lastTransport = connection.lastWorkingTransport?.wireValue ?: settings?.lastTransport,
             )
-            settings = brokerSettings
             currentBrokerHost = brokerSettings.host
-            storage.saveBroker(brokerSettings)
 
             val existing = macs[outcome.accept.macId]?.record
             val resolvedName = outcome.accept.macName.ifEmpty { session.code.mn }
@@ -1228,29 +1427,37 @@ class PhoneEngine(
                 caps = outcome.accept.caps,
                 pairedAtMs = clock.nowMs(),
             )
-            storage.savePairing(record)
-            val rt = MacRuntime(record = record, lastSeenAtMs = clock.nowMs())
-            presenceCache[record.macId]?.let { rt.presence = it }
-            macs[record.macId] = rt
-
-            session.markDone()
-            terminalPairing = session.toPairingState()
-            pairingSession = null
-            connection.unsubscribe(listOf(session.pairTopic))
-            pairDoneSend = outcome.uplinkTopic to outcome.pairDonePayload
-            finishedMacId = record.macId
+            val pending = PendingPairing(brokerSettings, record, clock.nowMs() + Wire.PAIR_DONE_TIMEOUT_SECS * 1_000L)
+            try {
+                storage.saveCandidate(pending)
+            } catch (error: Exception) {
+                failPairingLocked(PairingFailure.Failed(error.message ?: "Cannot stage pairing"))
+                publishLocked()
+                return true
+            }
+            stageCandidateLocked(pending)
+            sendPairDoneLocked(pending, outcome.pairDonePayload)
             publishLocked()
-            true
-        }
-        if (!consumed) return false
-        pairDoneSend?.let { (topic, bytes) ->
-            connection.publish(topic, bytes, retain = false)
-        }
-        finishedMacId?.let { macId ->
-            _events.tryEmit(EngineEvent.PairingFinished(macId))
-            evaluateHello(macId)
         }
         return true
+    }
+
+    private fun sendPairDoneLocked(pending: PendingPairing, initialPayload: ByteArray? = null) {
+        // A restart can occur after staging the keys but before the Mac receives pair.done.
+        val topic = Wire.topicUp(pending.broker.username, pending.record.macId)
+        val payload = initialPayload ?: PairingSession.sealPairDone(
+            PairDone(config.deviceName), clock.nowMs(), topic, storage.phoneId(), pending.record.p2mKey,
+        )
+        pairDoneJob?.cancel()
+        pairDoneJob = scope.launch {
+            // A missing PUBACK cannot tell us whether the Mac activated the pairing.
+            connection.publishIf(topic, payload) { mutex.withLock { candidate === pending } }
+            mutex.withLock {
+                if (candidate !== pending || pairDoneJob !== coroutineContext[Job]) return@launch
+                pairDoneJob = null
+            }
+            evaluateHello(pending.record.macId)
+        }
     }
 
     // MARK: Sending Helpers
@@ -1261,15 +1468,22 @@ class PhoneEngine(
         macId: String,
         msgId: String = Bytes.newMsgId(),
         forceJson: Boolean = false,
+        submission: StoredOutboxItem? = null,
     ): Boolean {
         val plain = Plain.of(serializer, body, nowMs = clock.nowMs(), msgId = msgId)
-        return sendPlain(plain, macId, forceJson = forceJson)
+        return sendPlain(plain, macId, forceJson, submission)
     }
 
-    internal suspend fun sendPlain(plain: Plain, macId: String, forceJson: Boolean = false): Boolean {
+    internal suspend fun sendPlain(
+        plain: Plain,
+        macId: String,
+        forceJson: Boolean = false,
+        submission: StoredOutboxItem? = null,
+    ): Boolean {
         val target = mutex.withLock {
             val broker = activeBrokerSettingsLocked() ?: return false
-            val rt = macs[macId] ?: return false
+            val rt = handshakeMac(macId) ?: return false
+            if (rt === candidateRuntime && plain.t != Hello.TYPE) return false
             val topic = Wire.topicUp(broker.username, macId)
             val wire = WireCodec.sealPlain(
                 plain = plain,
@@ -1281,7 +1495,17 @@ class PhoneEngine(
             )
             topic to wire
         }
-        return connection.publish(target.first, target.second, retain = false)
+        return connection.publishIf(target.first, target.second) {
+            mutex.withLock {
+                val rt = handshakeMac(macId) ?: return@withLock false
+                when {
+                    plain.t == Hello.TYPE -> rt.currentHelloNonce == plain.i
+                    submission != null -> rt.sync == SyncPhase.SYNCED &&
+                        outbox[submission.clientMsgId] === submission && submissions[submission.key] == SubmissionVerdict.Pending
+                    else -> rt !== candidateRuntime
+                }
+            }
+        }
     }
 
     // MARK: Snapshot Projection & Timers
@@ -1293,7 +1517,7 @@ class PhoneEngine(
             val link = when {
                 phase is ConnectionPhase.Backoff || phase is ConnectionPhase.Refused || phase is ConnectionPhase.Idle ->
                     MacLink.BROKER_DOWN
-                phase is ConnectionPhase.Connecting || !subscribed -> MacLink.CONNECTING
+                phase is ConnectionPhase.Connecting || !subscribed || candidate?.record?.macId == rt.record.macId -> MacLink.CONNECTING
                 !rt.online -> MacLink.MAC_OFFLINE
                 rt.sync == SyncPhase.SYNCED -> MacLink.ONLINE
                 else -> MacLink.CONNECTING
@@ -1334,6 +1558,7 @@ class PhoneEngine(
                     unread = req.unread,
                     state = req.state,
                     submissionAction = req.submissionAction,
+                    rejection = req.rejection,
                 )
             }
 
@@ -1372,6 +1597,8 @@ class PhoneEngine(
         }
 
         _state.value = EngineState(
+            pairingsLoaded = started,
+            pairingStorageIssue = pairingStorageIssue,
             phase = phase,
             uiForeground = uiForeground,
             serviceActive = serviceActive,
@@ -1379,12 +1606,15 @@ class PhoneEngine(
             macs = macStates,
             inbox = inboxItems,
             removedForNowIds = removedForNowIds.toSet(),
-            pairing = pairingSession?.toPairingState() ?: terminalPairing,
-            clockSkew = macs.values.any { it.clockSkew },
+            pairing = candidate?.let {
+                PairingState(PairingStage.Finishing, it.record.macName, pairingSession?.sas, it.expiresAtMs)
+            } ?: pairingSession?.toPairingState() ?: terminalPairing,
+            clockSkew = candidateRuntime?.clockSkew == true || macs.values.any { it.clockSkew },
             push = pushStatus,
             historyRevision = historyRevision,
             traffic = trafficStats,
             brokerTraffic = brokerTraffic,
+            trafficStorageIssue = trafficStorageIssue,
             brokerHost = brokerHost,
             agents = agentItems,
             watches = watches.toMap(),
@@ -1394,6 +1624,8 @@ class PhoneEngine(
             taskTodos = taskTodos.toMap(),
             tasks = tasks.toList(),
             marks = markBook,
+            submissions = submissions.toMap(),
+            endAwayResults = endAwayResults,
         )
     }
 
@@ -1436,13 +1668,16 @@ class PhoneEngine(
     }
 
     internal fun resetMacSessionsLocked() {
-        for (rt in macs.values) {
+        failAllMailboxesLocked(BackendException.MacOffline())
+        for (macId in macs.keys) cancelPendingForMacLocked(macId)
+        for (rt in macs.values + listOfNotNull(candidateRuntime)) {
             rt.sync = SyncPhase.NONE
             rt.currentHelloNonce = null
             rt.currentHelloAttempt = 0
             rt.helloNonces.clear()
             rt.helloRounds = 0
             rt.presence = null
+            rt.inboxRev = null
             rt.agents.clear()
             rt.agentsRev = null
             rt.fetching.clear()
@@ -1467,6 +1702,8 @@ class PhoneEngine(
     internal fun failAllMailboxesLocked(error: Throwable) {
         failActiveDownloadsLocked(error)
         failActiveUploadsLocked(error)
+        slotBoxes.values.forEach { it.completeExceptionally(error) }
+        slotBoxes.clear()
         interjectBoxes.values.forEach { it.completeExceptionally(error) }
         interjectBoxes.clear()
         interjectStateBoxes.values.forEach { it.completeExceptionally(error) }
@@ -1504,8 +1741,9 @@ class PhoneEngine(
     // Domain methods delegated cleanly to PhoneEngineHandlers.kt.
     override suspend fun requestState(id: String): RequestState? = mutex.withLock { requests[id]?.state }
     override suspend fun markSeen(macId: String, requestId: String) = markSeenImpl(macId, requestId)
-    override suspend fun prioritizeRequest(macId: String, requestId: String) = mutex.withLock {
-        priorityRequestKey = InboxItem.key(macId, requestId)
+    override suspend fun prioritizeRequest(macId: String, requestId: String) {
+        mutex.withLock { priorityRequestKey = InboxItem.key(macId, requestId) }
+        scope.launch { fetchRequest(macId, requestId) }
     }
 
     override suspend fun submitAnswer(
@@ -1533,6 +1771,15 @@ class PhoneEngine(
     override suspend fun removeRequestForNow(macId: String, requestId: String) = removeRequestForNowImpl(macId, requestId)
     override suspend fun upload(macId: String, requestId: String, source: UploadSource, progress: (Double) -> Unit): String =
         uploadImpl(macId, UploadScope(requestId = requestId), source, progress)
+
+    override suspend fun cancelUpload(macId: String, uploadId: String) {
+        if (!Bytes.isValidId(uploadId)) throw BackendException.Invalid("Invalid upload ID")
+        mutex.withLock {
+            if (macs[macId]?.sync != SyncPhase.SYNCED) throw BackendException.MacOffline()
+            uploadChannels.remove("$macId|$uploadId")?.close(BackendException.Cancelled())
+        }
+        if (!sendTyped(UploadCancel.serializer(), UploadCancel(uploadId), macId)) throw BackendException.MacOffline()
+    }
 
     override suspend fun download(macId: String, asset: AssetRef, progress: (Double) -> Unit): File =
         downloadImpl(macId, asset, wantPreview = false, progress = progress).file
@@ -1569,6 +1816,9 @@ class PhoneEngine(
 
     override suspend fun clearInterject(macId: String, agentKey: String): Int = clearInterjectImpl(macId, agentKey)
     override suspend fun queryInterject(macId: String, agentKey: String): InterjectInfo = queryInterjectImpl(macId, agentKey)
+    override suspend fun recallInterject(macId: String, agentKey: String): InterjectInfo =
+        queryInterjectImpl(macId, agentKey, take = true)
+
     override suspend fun loadTaskOptions(macId: String, forceReload: Boolean, agentKind: String?) =
         loadTaskOptionsImpl(macId, forceReload, agentKind)
 
@@ -1581,6 +1831,7 @@ class PhoneEngine(
 
     override suspend fun retryTask(id: String) = retryTaskImpl(id)
     override suspend fun dismissTask(id: String) = mutex.withLock {
+        cancelTimerLocked("task.$id")
         tasks.removeAll { it.id == id }
         taskBodies.remove(id)
         publishLocked()
@@ -1591,7 +1842,10 @@ class PhoneEngine(
     override suspend fun setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) =
         setSessionAwayImpl(macId, sessionId, setting, note)
 
-    override suspend fun endAllAway() = endAllAwayImpl()
+    override suspend fun endAllAway() {
+        endAllAwayImpl()
+    }
+    override suspend fun endAllAwayResults() = endAllAwayImpl()
     override suspend fun editSessionMark(macId: String, agentKey: String, mark: MarkView?): MarkView? =
         editSessionMarkImpl(macId, agentKey, mark)
 

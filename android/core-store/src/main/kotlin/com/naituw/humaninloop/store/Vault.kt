@@ -3,8 +3,17 @@ package com.naituw.humaninloop.store
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.protocol.AhJson
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+
+@Serializable
+data class PairingCandidate(
+    val broker: BrokerSettings,
+    val record: PairingRecord,
+    val expiresAtMs: Long,
+    val confirmed: Boolean = false,
+)
 
 /**
  * Everything secret about this phone: its stable 26-char [phoneId], device metadata, broker
@@ -25,6 +34,7 @@ class Vault(
         const val DEVICE_NAME = "phone.device_name"
         const val BROKER = "broker"
         const val PUSH = "push"
+        const val CANDIDATE = "pendingPairing"
         const val PAIRING_PREFIX = "pairing."
     }
 
@@ -64,9 +74,35 @@ class Vault(
             }
         }
 
+    // The confirmed journal entry commits both records. Finish any interrupted writes on restart.
+    init {
+        candidate?.takeIf { it.confirmed }?.let { commitPairing(it) }
+    }
+
+    var candidate: PairingCandidate?
+        get() = lock.withLock { readJson(PairingCandidate.serializer(), Key.CANDIDATE) }
+        set(value) = lock.withLock {
+            if (value == null) secrets.delete(Key.CANDIDATE)
+            else secrets.set(Key.CANDIDATE, AhJson.encodeToString(PairingCandidate.serializer(), value).encodeToByteArray())
+        }
+
+    fun commitPairing(value: PairingCandidate) = lock.withLock {
+        val previous = secrets.get(Key.BROKER)
+        if (!value.confirmed) candidate = value.copy(confirmed = true)
+        secrets.set(Key.BROKER, AhJson.encodeToString(BrokerSettings.serializer(), value.broker).encodeToByteArray())
+        try {
+            savePairing(value.record)
+        } catch (error: Exception) {
+            if (previous == null) secrets.delete(Key.BROKER) else secrets.set(Key.BROKER, previous)
+            if (!value.confirmed) candidate = value
+            throw error
+        }
+        candidate = null
+    }
+
     /** Shared broker account credentials across all paired Macs. */
     var broker: BrokerSettings?
-        get() = readJson(BrokerSettings.serializer(), Key.BROKER)
+        get() = lock.withLock { readJson(BrokerSettings.serializer(), Key.BROKER) }
         set(value) = writeJson(BrokerSettings.serializer(), value, Key.BROKER)
 
     /** Push relay registration handle (unused while Foreground Service mode is active). */
@@ -75,14 +111,30 @@ class Vault(
         set(value) = writeJson(PushRegistration.serializer(), value, Key.PUSH)
 
     /** All paired Macs ordered oldest-paired first. */
-    fun pairings(): List<PairingRecord> =
-        secrets.keys(Key.PAIRING_PREFIX)
-            .mapNotNull { readJson(PairingRecord.serializer(), it) }
-            .sortedBy { it.pairedAtMs }
+    fun pairings(): List<PairingRecord> = readPairings().getOrDefault(emptyList())
+
+    /** Only a complete read can authorize deletion of data for absent Macs. */
+    fun readPairings(): Result<List<PairingRecord>> = lock.withLock {
+        try {
+            val records = secrets.keys(Key.PAIRING_PREFIX).map { key ->
+                val bytes = when (val read = secrets.getResult(key)) {
+                    is SecretReadResult.Found -> read.bytes
+                    is SecretReadResult.Failed -> return Result.failure(java.io.IOException(read.message, read.cause))
+                    SecretReadResult.NotFound -> return Result.failure(java.io.IOException("Pairing disappeared during read"))
+                }
+                val record = AhJson.decodeFromString(PairingRecord.serializer(), bytes.decodeToString())
+                check(key == Key.PAIRING_PREFIX + record.macId) { "Pairing key mismatch" }
+                record
+            }
+            Result.success(records.sortedBy { it.pairedAtMs })
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
 
     /** Looks up one paired Mac by its 26-char [macId]. */
     fun pairing(macId: String): PairingRecord? =
-        readJson(PairingRecord.serializer(), Key.PAIRING_PREFIX + macId)
+        lock.withLock { readJson(PairingRecord.serializer(), Key.PAIRING_PREFIX + macId) }
 
     /** Persists or replaces a [PairingRecord]. Throws if [SecretStore] fails to write. */
     fun savePairing(record: PairingRecord) {
@@ -107,6 +159,7 @@ class Vault(
      * When [keepPhoneId] is `false`, also rotates/clears the cached phone id.
      */
     fun forgetAll(keepPhoneId: Boolean = true) {
+        candidate = null
         for (key in secrets.keys(Key.PAIRING_PREFIX)) {
             secrets.delete(key)
         }

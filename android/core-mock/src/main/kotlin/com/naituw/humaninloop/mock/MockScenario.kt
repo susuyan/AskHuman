@@ -77,6 +77,7 @@ data class MockSubmission(
     val annotations: List<AnnotationItem> = emptyList(),
     val attachmentAnnotations: List<AttachmentAnnotationGroup> = emptyList(),
     val wake: Boolean = false,
+    val clientMsgId: String = "",
 )
 
 /** Recorded interjection captured by [MockBackend] for assertions. */

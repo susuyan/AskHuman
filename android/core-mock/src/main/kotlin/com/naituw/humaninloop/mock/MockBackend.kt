@@ -7,6 +7,7 @@ import com.naituw.humaninloop.engine.AwayNote
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.ConnectionPhase
 import com.naituw.humaninloop.engine.EngineClock
+import com.naituw.humaninloop.engine.EndAwayResult
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.HistoryEntry
@@ -23,6 +24,8 @@ import com.naituw.humaninloop.engine.PushStatus
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.RequestState
 import com.naituw.humaninloop.engine.SystemEngineClock
+import com.naituw.humaninloop.engine.SubmissionKey
+import com.naituw.humaninloop.engine.SubmissionVerdict
 import com.naituw.humaninloop.engine.TaskDraft
 import com.naituw.humaninloop.engine.TaskLaunchLocation
 import com.naituw.humaninloop.engine.TaskOptionsState
@@ -67,6 +70,7 @@ import com.naituw.humaninloop.protocol.TodoDetailProject
 import com.naituw.humaninloop.protocol.TodoDoneItem
 import com.naituw.humaninloop.protocol.TodoItem
 import com.naituw.humaninloop.protocol.TodoOperation
+import com.naituw.humaninloop.protocol.TodoOption
 import com.naituw.humaninloop.protocol.TodoProjectId
 import com.naituw.humaninloop.protocol.TodoProjectRow
 import com.naituw.humaninloop.protocol.TodoProjects
@@ -143,7 +147,7 @@ class MockBackend(
     private val historyEntries = ArrayList<HistoryEntry>()
     private val titleTimelinesByKey = LinkedHashMap<String, MutableList<SessionTitleChange>>()
     private val sessionHistoriesByAgent = LinkedHashMap<String, List<SessionExchange>>()
-    private val failedSubmissions = LinkedHashMap<String, FailedSubmissionRecord>()
+    private val failedSubmissions = LinkedHashMap<String, MockSubmission>()
     private val removedForNow = LinkedHashSet<String>()
 
     private val todoRowsByMac = LinkedHashMap<String, MutableList<TodoProjectRow>>()
@@ -154,7 +158,8 @@ class MockBackend(
     private val todoWatchers = LinkedHashSet<String>()
     private var todoRev = 1L
 
-    private val interjectQueues = LinkedHashMap<String, MutableList<String>>()
+    private val interjectQueues = LinkedHashMap<String, MutableList<MockInterjectRecord>>()
+    private val stagedUploads = mutableSetOf<Pair<String, String>>()
     private val taskDraftsById = LinkedHashMap<String, TaskDraft>()
     private val watchJobs = LinkedHashMap<String, Job>()
     private val taskJobs = LinkedHashMap<String, Job>()
@@ -163,22 +168,6 @@ class MockBackend(
     private var pendingPairCode: PairCode? = null
     private var settleJob: Job? = null
     private var seq = 0L
-
-    private data class FailedSubmissionRecord(
-        val macId: String,
-        val requestId: String,
-        val isConfirm: Boolean,
-        val action: String,
-        val answers: List<AnswerItem>,
-        val todoIds: List<String>,
-        val directive: AnswerDirective?,
-        val annotations: List<AnnotationItem>,
-        val attachmentAnnotations: List<AttachmentAnnotationGroup>,
-        val wake: Boolean,
-        val wireIndex: Int?,
-        val dismiss: Boolean,
-        val input: String?,
-    )
 
     init {
         loadScenarioLocked(initialScenario)
@@ -442,12 +431,33 @@ class MockBackend(
             val nextInbox = cur.inbox.filterNot { it.macId == macId }
             val nextAgents = cur.agents.filterNot { it.macId == macId }
             val nextMarks = cur.marks.withoutMac(macId)
+            historyEntries.removeAll { it.macId == macId }
+            titleTimelinesByKey.keys.removeAll { it.startsWith("$macId|") }
+            failedSubmissions.values.removeAll { it.macId == macId }
+            interjectQueues.keys.removeAll { it.startsWith("$macId|") }
+            stagedUploads.removeAll { it.first == macId }
+            removedForNow.removeAll { it.startsWith("$macId|") }
+            watchJobs.keys.filter { it.startsWith("$macId|") }.forEach { watchJobs.remove(it)?.cancel() }
+            cur.tasks.filter { it.macId == macId }.forEach {
+                taskJobs.remove(it.id)?.cancel()
+                taskDraftsById.remove(it.id)
+            }
             _state.value = cur.copy(
                 phase = if (nextMacs.isEmpty()) ConnectionPhase.Idle else cur.phase,
                 macs = nextMacs,
                 inbox = nextInbox,
                 agents = nextAgents,
                 marks = nextMarks,
+                tasks = cur.tasks.filterNot { it.macId == macId },
+                taskOptions = cur.taskOptions - macId,
+                refreshingTaskOptions = cur.refreshingTaskOptions - macId,
+                taskSkills = cur.taskSkills.filterKeys { it.macId != macId },
+                taskTodos = cur.taskTodos.filterKeys { !it.startsWith("$macId|") },
+                removedForNowIds = removedForNow.toSet(),
+                watches = cur.watches.filterValues { it.macId != macId },
+                endAwayResults = cur.endAwayResults - macId,
+                submissions = cur.submissions.filterKeys { it.macId != macId },
+                historyRevision = cur.historyRevision + 1,
             )
             refreshCountsLocked()
             target.name
@@ -487,14 +497,23 @@ class MockBackend(
             cancelBackgroundJobsLocked()
             historyEntries.clear()
             titleTimelinesByKey.clear()
+            sessionHistoriesByAgent.clear()
             removedForNow.clear()
             failedSubmissions.clear()
+            stagedUploads.clear()
+            taskDraftsById.clear()
+            interjectQueues.clear()
+            val old = _state.value
             _state.value = EngineState(
+                pairingsLoaded = true,
+                traffic = old.traffic,
+                brokerTraffic = old.brokerTraffic,
                 phase = ConnectionPhase.Idle,
                 uiForeground = _state.value.uiForeground,
                 serviceActive = _state.value.serviceActive,
                 historyRevision = _state.value.historyRevision + 1,
             )
+            old.macs.forEach { _events.tryEmit(EngineEvent.MacUnpaired(it.id, it.name)) }
         }
     }
 
@@ -544,51 +563,13 @@ class MockBackend(
                 throw BackendException.Invalid("unknown directive scope")
             }
         }
-        val clientMsgId = Bytes.newMsgId()
-        val item = mutex.withLock {
-            requireOnlineMacLocked(macId)
-            val found = _state.value.inbox.firstOrNull { it.macId == macId && it.requestId == requestId }
-                ?: throw BackendException.UnknownRequest()
-            updateRequestStateLocked(macId, requestId, RequestState.Sending(clientMsgId, clock.nowMs()), action)
-            found
-        }
-        submissions.add(
+        return submit(
             MockSubmission(
-                macId = macId,
-                requestId = requestId,
-                action = action,
-                answers = answers,
-                todoIds = todoIds,
-                directive = directive,
-                annotations = annotations,
-                attachmentAnnotations = attachmentAnnotations,
-                wake = wake,
+                macId, requestId, action, answers, todoIds = todoIds, directive = directive,
+                annotations = annotations, attachmentAnnotations = attachmentAnnotations,
+                wake = wake, clientMsgId = Bytes.newMsgId(),
             ),
         )
-        pause(180L)
-
-        val failReason = failNextSubmissionReason
-        if (failReason != null) {
-            failNextSubmissionReason = null
-            mutex.withLock {
-                failedSubmissions[clientMsgId] = FailedSubmissionRecord(
-                    macId, requestId, false, action, answers, todoIds, directive, annotations, attachmentAnnotations, wake, null, false, null,
-                )
-                updateRequestStateLocked(macId, requestId, RequestState.Failed(clientMsgId, failReason), action)
-            }
-            _events.tryEmit(EngineEvent.SubmissionFailed(macId, requestId, failReason))
-            return clientMsgId
-        }
-
-        val summary = answers.mapNotNull { it.text?.trim()?.takeIf(String::isNotEmpty) }.joinToString(" · ")
-            .ifEmpty { if (action == "cancel") "Cancelled" else "Answered" }
-        val outcome = if (action == "cancel") HistoryOutcome.CANCELLED else HistoryOutcome.ANSWERED
-
-        mutex.withLock {
-            directive?.let { applyDirectiveLocked(it, macId, item) }
-            completeRequestLocked(macId, requestId, outcome, answeredBy = "Phone", summary = summary)
-        }
-        return clientMsgId
     }
 
     override suspend fun submitConfirm(
@@ -597,73 +578,71 @@ class MockBackend(
         wireIndex: Int?,
         dismiss: Boolean,
         input: String?,
-    ): String {
-        val clientMsgId = Bytes.newMsgId()
-        mutex.withLock {
+    ): String = submit(
+        MockSubmission(
+            macId, requestId, if (dismiss) "dismiss" else "confirm", wireIndex = wireIndex,
+            dismiss = dismiss, input = input, clientMsgId = Bytes.newMsgId(),
+        ),
+    )
+
+    private suspend fun submit(record: MockSubmission): String {
+        val key = SubmissionKey(record.macId, record.requestId, record.clientMsgId)
+        val (macId, requestId, id) = key
+        val action = record.action.takeIf { it in AnswerSubmit.VALID_ACTIONS }
+        val item = mutex.withLock {
             requireOnlineMacLocked(macId)
-            if (_state.value.inbox.none { it.macId == macId && it.requestId == requestId }) {
-                throw BackendException.UnknownRequest()
+            val item = _state.value.inbox.firstOrNull { it.id == key.memberId } ?: throw BackendException.UnknownRequest()
+            if (item.state != RequestState.Pending && (item.state as? RequestState.Failed)?.clientMsgId != id) {
+                throw BackendException.Invalid("Submission already pending")
             }
-            updateRequestStateLocked(macId, requestId, RequestState.Sending(clientMsgId, clock.nowMs()), null)
+            failedSubmissions.remove(id)
+            updateRequestStateLocked(macId, requestId, RequestState.Sending(id, clock.nowMs()), action)
+            _state.value = _state.value.copy(submissions = _state.value.submissions + (key to SubmissionVerdict.Pending))
+            submissions.add(record)
+            item
         }
-        submissions.add(
-            MockSubmission(
-                macId = macId,
-                requestId = requestId,
-                action = if (dismiss) "dismiss" else "confirm",
-                wireIndex = wireIndex,
-                dismiss = dismiss,
-                input = input,
-            ),
-        )
         pause(180L)
-
-        val failReason = failNextSubmissionReason
-        if (failReason != null) {
-            failNextSubmissionReason = null
-            mutex.withLock {
-                failedSubmissions[clientMsgId] = FailedSubmissionRecord(
-                    macId, requestId, true, if (dismiss) "dismiss" else "confirm",
-                    emptyList(), emptyList(), null, emptyList(), emptyList(), false, wireIndex, dismiss, input,
-                )
-                updateRequestStateLocked(macId, requestId, RequestState.Failed(clientMsgId, failReason), null)
-            }
-            _events.tryEmit(EngineEvent.SubmissionFailed(macId, requestId, failReason))
-            return clientMsgId
-        }
-
         mutex.withLock {
-            val outcome = if (dismiss) HistoryOutcome.CANCELLED else HistoryOutcome.ANSWERED
-            completeRequestLocked(macId, requestId, outcome, answeredBy = "Phone", summary = input ?: if (dismiss) "Denied" else "Allowed")
+            if (_state.value.submissions[key] != SubmissionVerdict.Pending) return id
+            val online = _state.value.macs.any { it.id == macId && it.link == MacLink.ONLINE }
+            val failure = if (online) failNextSubmissionReason else "connection"
+            failNextSubmissionReason = null
+            if (failure == "lost" || failure == "expired") {
+                val outcome = if (failure == "lost") HistoryOutcome.ANSWERED_ELSEWHERE else HistoryOutcome.EXPIRED
+                completeRequestLocked(macId, requestId, outcome, null, null)
+            } else if (failure != null) {
+                val rejected = failure in setOf("invalid", "needsWake", "unavailable")
+                val rejection = if (rejected) SubmissionVerdict.Rejected(failure, failure) else null
+                val verdict = rejection ?: SubmissionVerdict.Retryable(failure)
+                if (!rejected) failedSubmissions[id] = record
+                val state = if (rejected) RequestState.Pending else RequestState.Failed(id, failure)
+                updateRequestStateLocked(macId, requestId, state, if (rejected) null else action, rejection)
+                _state.value = _state.value.copy(submissions = _state.value.submissions + (key to verdict))
+                _events.tryEmit(EngineEvent.SubmissionFailed(macId, requestId, failure, rejection?.code, id))
+                if (failure == "connection") throw BackendException.MacOffline()
+            } else {
+                record.directive?.let { applyDirectiveLocked(it, macId, item) }
+                val cancelled = action == "cancel" || record.dismiss
+                val outcome = if (cancelled) HistoryOutcome.CANCELLED else HistoryOutcome.ANSWERED
+                val choice = item.view?.confirm?.choices?.firstOrNull { it.wireIndex == record.wireIndex }?.label
+                val summary = (listOfNotNull(choice, record.input) + record.answers.mapNotNull { it.text })
+                    .joinToString(" · ").ifEmpty { null }
+                completeRequestLocked(macId, requestId, outcome, "Phone", summary, record, choice)
+            }
         }
-        return clientMsgId
+        return id
     }
 
     override suspend fun retrySubmission(clientMsgId: String) {
-        val record = mutex.withLock {
-            failedSubmissions.remove(clientMsgId) ?: throw BackendException.UnknownRequest()
-        }
-        if (record.isConfirm) {
-            submitConfirm(record.macId, record.requestId, record.wireIndex, record.dismiss, record.input)
-        } else {
-            submitAnswer(
-                record.macId,
-                record.requestId,
-                record.action,
-                record.answers,
-                record.todoIds,
-                record.directive,
-                record.annotations,
-                record.attachmentAnnotations,
-                record.wake,
-            )
-        }
+        val record = mutex.withLock { failedSubmissions[clientMsgId] ?: throw BackendException.UnknownRequest() }
+        submit(record)
     }
 
     override suspend fun discardSubmission(clientMsgId: String) {
         mutex.withLock {
             val rec = failedSubmissions.remove(clientMsgId) ?: return
             updateRequestStateLocked(rec.macId, rec.requestId, RequestState.Pending, null)
+            _state.value = _state.value.copy(submissions = _state.value.submissions - SubmissionKey(rec.macId, rec.requestId, clientMsgId))
         }
     }
 
@@ -694,7 +673,15 @@ class MockBackend(
         progress(0.5)
         pause(120L)
         progress(1.0)
-        return Bytes.newId()
+        mutex.withLock { stagedUploads.add(macId to source.uploadId) }
+        return source.uploadId
+    }
+
+    override suspend fun cancelUpload(macId: String, uploadId: String) {
+        mutex.withLock {
+            requireOnlineMacLocked(macId)
+            stagedUploads.remove(macId to uploadId)
+        }
     }
 
     override suspend fun download(macId: String, asset: AssetRef, progress: (Double) -> Unit): File =
@@ -836,10 +823,11 @@ class MockBackend(
             throw BackendException.Rejected(fail)
         }
         val id = AgentItem.key(macId, agentKey)
-        interjects.add(MockInterjectRecord(macId, agentKey, text, files.size))
+        val record = MockInterjectRecord(macId, agentKey, text, files.size)
+        interjects.add(record)
         val pendingCount = mutex.withLock {
             val q = interjectQueues.getOrPut(id) { mutableListOf() }
-            q.add(text)
+            q.add(record)
             updatePendingInterjectLocked(macId, agentKey, q.size.toLong())
             q.size
         }
@@ -857,7 +845,17 @@ class MockBackend(
     override suspend fun queryInterject(macId: String, agentKey: String): InterjectInfo = mutex.withLock {
         requireOnlineMacLocked(macId)
         val q = interjectQueues[AgentItem.key(macId, agentKey)].orEmpty()
-        InterjectInfo(pending = q.size, text = q.joinToString("\n").ifEmpty { null })
+        InterjectInfo(pending = q.size, text = q.joinToString("\n") { it.text }.ifEmpty { null })
+    }
+
+    override suspend fun recallInterject(macId: String, agentKey: String): InterjectInfo = mutex.withLock {
+        requireOnlineMacLocked(macId)
+        val queue = interjectQueues[AgentItem.key(macId, agentKey)]
+        val editable = queue.orEmpty().filter { it.filesCount == 0 }
+        queue?.removeAll { it.filesCount == 0 }
+        val remaining = queue.orEmpty().size
+        updatePendingInterjectLocked(macId, agentKey, remaining.toLong())
+        InterjectInfo(remaining, editable.joinToString("\n") { it.text }, editable = 0L, recalled = editable.size.toLong())
     }
 
     /** Simulates the working agent picking up all queued interjections. */
@@ -908,7 +906,9 @@ class MockBackend(
 
     override suspend fun loadTaskTodos(macId: String, workspaceId: String) {
         mutex.withLock {
-            val todos = MockData.taskTodos(workspaceId)
+            val todos = todoListsByKey["$macId|$workspaceId"]?.pending?.map {
+                TodoOption(it.id, it.text, it.auto, it.att)
+            } ?: MockData.taskTodos(workspaceId)
             _state.value = _state.value.copy(
                 taskTodos = _state.value.taskTodos + (EngineState.todosKey(macId, workspaceId) to todos),
             )
@@ -957,6 +957,7 @@ class MockBackend(
             val existing = _state.value.tasks.firstOrNull { it.id == id } ?: throw BackendException.UnknownRequest()
             val draft = taskDraftsById[id] ?: throw BackendException.UnknownRequest()
             requireOnlineMacLocked(existing.macId)
+            if (!existing.canRetry) return
             updateTaskLocked(id) { it.copy(stage = "sending", reason = null) }
             scheduleTaskProgressionLocked(id, existing.macId, draft)
         }
@@ -1014,14 +1015,23 @@ class MockBackend(
     }
 
     override suspend fun endAllAway() {
-        mutex.withLock {
-            for (mac in _state.value.macs) {
-                if (mac.link == MacLink.ONLINE && mac.caps.away && mac.away?.global != null) {
+        endAllAwayResults()
+    }
+
+    override suspend fun endAllAwayResults(): Map<String, EndAwayResult> = mutex.withLock {
+        val results = _state.value.macs.filter { it.away?.global != null }.associate { mac ->
+            mac.id to when {
+                mac.link != MacLink.ONLINE -> EndAwayResult.OFFLINE
+                !mac.caps.away -> EndAwayResult.UNSUPPORTED
+                else -> {
                     awayCalls.add(MockAwayCall(mac.id, null, "off", null))
                     mutateAwayLocked(mac.id) { it.copy(global = null) }
+                    EndAwayResult.PUBLISHED
                 }
             }
         }
+        _state.value = _state.value.copy(endAwayResults = results)
+        results
     }
 
     // MARK: Session Marks & Titles
@@ -1407,7 +1417,6 @@ class MockBackend(
         mutex.withLock {
             completeRequestLocked(macId, requestId, outcome, answeredBy = answeredBy, summary = null)
         }
-        _events.tryEmit(EngineEvent.RequestFinished(macId, requestId, outcome, answeredBy))
     }
 
     /** Transitions [macId] between [MacLink.MAC_OFFLINE] and [MacLink.ONLINE]. */
@@ -1417,6 +1426,11 @@ class MockBackend(
             _state.value = _state.value.copy(
                 macs = _state.value.macs.map { m ->
                     if (m.id == macId) m.copy(link = nextLink) else m
+                },
+                tasks = _state.value.tasks.map { task ->
+                    if (!offline || task.macId != macId || !task.isActive) return@map task
+                    taskJobs.remove(task.id)?.cancel()
+                    task.copy(stage = if (task.stage == "sending") "failed" else "lost", reason = "connection")
                 },
             )
         }
@@ -1459,6 +1473,7 @@ class MockBackend(
         val nowMs = clock.nowMs()
         removedForNow.clear()
         failedSubmissions.clear()
+        stagedUploads.clear()
         interjectQueues.clear()
         taskDraftsById.clear()
         todoAcksByMsgId.clear()
@@ -1481,6 +1496,7 @@ class MockBackend(
 
         if (target == MockScenario.EMPTY) {
             _state.value = EngineState(
+                pairingsLoaded = true,
                 phase = ConnectionPhase.Idle,
                 uiForeground = _state.value.uiForeground,
                 serviceActive = _state.value.serviceActive,
@@ -1532,6 +1548,7 @@ class MockBackend(
         }
 
         _state.value = EngineState(
+            pairingsLoaded = true,
             phase = phase,
             uiForeground = _state.value.uiForeground,
             serviceActive = _state.value.serviceActive,
@@ -1555,11 +1572,17 @@ class MockBackend(
         return mac
     }
 
-    private fun updateRequestStateLocked(macId: String, requestId: String, state: RequestState, action: String?) {
+    private fun updateRequestStateLocked(
+        macId: String,
+        requestId: String,
+        state: RequestState,
+        action: String?,
+        rejection: SubmissionVerdict.Rejected? = null,
+    ) {
         _state.value = _state.value.copy(
             inbox = _state.value.inbox.map { item ->
                 if (item.macId == macId && item.requestId == requestId) {
-                    item.copy(state = state, submissionAction = action, unread = false)
+                    item.copy(state = state, submissionAction = action, unread = false, rejection = rejection)
                 } else {
                     item
                 }
@@ -1573,6 +1596,8 @@ class MockBackend(
         outcome: HistoryOutcome,
         answeredBy: String?,
         summary: String?,
+        record: MockSubmission? = null,
+        choice: String? = null,
     ) {
         val cur = _state.value
         val existing = cur.inbox.firstOrNull { it.macId == macId && it.requestId == requestId }
@@ -1589,14 +1614,29 @@ class MockBackend(
                     answeredBy = answeredBy,
                     answeredAtMs = clock.nowMs(),
                     answerSummary = summary,
+                    answers = record?.answers.orEmpty(),
+                    annotations = record?.annotations.orEmpty(),
+                    attachmentAnnotations = record?.attachmentAnnotations.orEmpty(),
+                    confirmChoice = choice,
+                    confirmWireIndex = record?.wireIndex,
+                    confirmInput = record?.input,
                 ),
             )
         }
+        val id = existing?.state?.submissionId
+        val verdicts = if (id == null) cur.submissions else {
+            failedSubmissions.remove(id)
+            val verdict = if (id == record?.clientMsgId) SubmissionVerdict.Accepted
+                else SubmissionVerdict.EndedElsewhere(outcome, answeredBy)
+            cur.submissions + (SubmissionKey(macId, requestId, id) to verdict)
+        }
         _state.value = cur.copy(
+            submissions = verdicts,
             inbox = cur.inbox.filterNot { it.macId == macId && it.requestId == requestId },
             historyRevision = cur.historyRevision + 1,
         )
         refreshCountsLocked()
+        _events.tryEmit(EngineEvent.RequestFinished(macId, requestId, outcome, answeredBy, record?.clientMsgId))
     }
 
     private fun refreshCountsLocked() {
@@ -1629,13 +1669,15 @@ class MockBackend(
             if (fail != null) {
                 failNextTaskReason = null
                 mutex.withLock {
-                    updateTaskLocked(taskId) { it.copy(stage = "failed", reason = fail) }
+                    updateTaskLocked(taskId) {
+                        if (fail == "unmatched") it.copy(stage = "unmatched") else it.copy(stage = "failed", reason = fail)
+                    }
                 }
                 return@launch
             }
             mutex.withLock {
                 updateTaskLocked(taskId) {
-                    it.copy(stage = "starting", launchLocation = TaskLaunchLocation.from("terminal", draft.agentKind))
+                    it.copy(stage = "launching", launchLocation = TaskLaunchLocation.from("terminal", draft.agentKind))
                 }
             }
             pause(250L)

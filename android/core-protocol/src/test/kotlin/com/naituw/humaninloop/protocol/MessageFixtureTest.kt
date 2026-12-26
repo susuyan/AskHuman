@@ -18,6 +18,16 @@ import org.junit.Test
 import java.io.File
 
 class MessageFixtureTest {
+    @Test
+    fun editableRecallRoundTripsWithoutChangingLegacyQueries() {
+        val query = InterjectQuery("agent", clientMsgId = "id", editable = true, take = true)
+        val state = InterjectState("agent", 1, "text", "id", editable = 0, revision = 4, recalled = 2)
+        assertEquals("""{"agentKey":"agent"}""", AhJson.encodeToString(InterjectQuery.serializer(), InterjectQuery("agent")))
+        val body = AhJsonTree(InterjectQuery.serializer(), query)
+        assertEquals(AhJson.parseToJsonElement("""{"clientMsgId":"id","agentKey":"agent","editable":true,"take":true}"""), body)
+        assertEquals(state, AhJsonDecode(InterjectState.serializer(), AhJsonTree(InterjectState.serializer(), state)))
+    }
+
     private fun loadMessagesFixture(): JsonObject {
         val fixturesDir = System.getProperty("askhuman.fixtures.dir")
             ?: File("../ios/Fixtures").canonicalPath

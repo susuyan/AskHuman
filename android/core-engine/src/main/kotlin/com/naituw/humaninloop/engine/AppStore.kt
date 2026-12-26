@@ -75,7 +75,16 @@ data class AppUiSnapshot(
     val sentReceipt: SentReceipt? = null,
     val history: List<HistoryEntry> = emptyList(),
     val titleTimelines: Map<String, SessionTitleTimeline> = emptyMap(),
+    val unfilteredRows: List<RequestPageRow> = orderedRows,
+    val activeRow: RequestPageRow? = null,
+    val activeSubmissions: Map<SubmissionKey, SubmissionVerdict> = emptyMap(),
 ) {
+    val totalPendingPageCount: Int get() = unfilteredRows.size
+
+    fun rowForMember(memberId: String): RequestPageRow? =
+        activeRow?.takeIf { row -> row.members.any { it.id == memberId } }
+            ?: unfilteredRows.firstOrNull { row -> row.members.any { it.id == memberId } }
+
     /**
      * Returns the previous and next [RequestPageRow] IDs around [currentRowId] for Prev/Next arrows.
      */
@@ -132,6 +141,8 @@ class AppStore(
     val snapshot: StateFlow<AppUiSnapshot> = _snapshot.asStateFlow()
 
     private var viewingRequestId: String? = null
+    private var lastReadableRow: RequestPageRow? = null
+    private var requestedReceipt: SentReceipt? = null
     private var endedCountdownJob: Job? = null
     private var lastHistoryRevision = -1
 
@@ -152,25 +163,31 @@ class AppStore(
         }
     }
 
+    @Synchronized
     fun setFilter(filter: InboxFilter) {
         val cur = _snapshot.value
         _snapshot.value = buildSnapshot(cur.engine, filter, cur.activeVisit, cur.endedBanner, cur.sentReceipt, cur.history, cur.titleTimelines)
     }
 
+    @Synchronized
     fun setOpenVisit(visit: NoteVisit?) {
         val cur = _snapshot.value
         _snapshot.value = buildSnapshot(cur.engine, cur.filter, visit, cur.endedBanner, cur.sentReceipt, cur.history, cur.titleTimelines)
     }
 
+    @Synchronized
     fun setViewingRequest(compositeId: String?) {
+        if (viewingRequestId == compositeId) return
         viewingRequestId = compositeId
-        if (compositeId == null) {
-            endedCountdownJob?.cancel()
-            endedCountdownJob = null
-            _snapshot.value = _snapshot.value.copy(endedBanner = null)
-        }
+        lastReadableRow = null
+        requestedReceipt = null
+        endedCountdownJob?.cancel()
+        endedCountdownJob = null
+        val cur = _snapshot.value
+        _snapshot.value = buildSnapshot(cur.engine, cur.filter, cur.activeVisit, null, cur.sentReceipt, cur.history, cur.titleTimelines)
     }
 
+    @Synchronized
     fun pauseEndedCountdownToStay() {
         endedCountdownJob?.cancel()
         endedCountdownJob = null
@@ -178,23 +195,30 @@ class AppStore(
         _snapshot.value = _snapshot.value.copy(endedBanner = banner.copy(staying = true))
     }
 
+    /** A submit callback records intent only. Settle after all submitted members have receipts. */
+    @Synchronized
     fun recordSentReceipt(macId: String, requestId: String, displayTitle: String) {
-        _snapshot.value = _snapshot.value.copy(
-            sentReceipt = SentReceipt(macId, requestId, displayTitle, clock.nowMs()),
-        )
+        if (viewingRequestId != InboxItem.key(macId, requestId)) return
+        requestedReceipt = SentReceipt(macId, requestId, displayTitle, clock.nowMs())
+        rebuildSnapshot(backend.state.value)
     }
 
+    @Synchronized
     fun clearSentReceipt() {
+        requestedReceipt = null
         _snapshot.value = _snapshot.value.copy(sentReceipt = null)
     }
 
     suspend fun reloadHistoryAndTimelines() {
         val history = backend.history()
         val timelines = backend.titleTimelines().mapValues { (_, list) -> SessionTitleTimeline.cleaned(list) }
-        val cur = _snapshot.value
-        _snapshot.value = cur.copy(history = history, titleTimelines = timelines)
+        synchronized(this) {
+            val cur = _snapshot.value
+            _snapshot.value = cur.copy(history = history, titleTimelines = timelines)
+        }
     }
 
+    @Synchronized
     private fun rebuildSnapshot(engineState: EngineState) {
         val cur = _snapshot.value
         _snapshot.value = buildSnapshot(
@@ -227,30 +251,38 @@ class AppStore(
             }
         }
 
-        // Group by (macId, projectKey) preserving newest-first group order.
-        val groupedItems = LinkedHashMap<Pair<String, String>, MutableList<InboxItem>>()
-        for (item in filtered) {
-            groupedItems.getOrPut(item.macId to item.summary.project.key) { mutableListOf() }.add(item)
-        }
+        fun groupsFor(items: List<InboxItem>): List<InboxGroup> =
+            items.groupBy { it.macId to it.summary.project.key }.mapNotNull { (key, group) ->
+                val rows = projectRequestPages(group, openVisit = visit, hasDraft = hasDraft).rows
+                if (rows.isEmpty()) return@mapNotNull null
+                InboxGroup(key.second, group.first().summary.project.name, key.first, group.first().macName, rows)
+            }
 
-        val groups = ArrayList<InboxGroup>(groupedItems.size)
-        val orderedRows = ArrayList<RequestPageRow>()
-        for ((key, items) in groupedItems) {
-            val projected = projectRequestPages(items, openVisit = visit, hasDraft = hasDraft)
-            if (projected.rows.isEmpty()) continue
-            val first = items.first()
-            groups.add(
-                InboxGroup(
-                    projectKey = key.second,
-                    projectName = first.summary.project.name,
-                    macId = key.first,
-                    macName = first.macName,
-                    rows = projected.rows,
-                ),
-            )
-            orderedRows.addAll(projected.rows)
+        val groups = groupsFor(filtered)
+        val orderedRows = groups.flatMap { it.rows }
+        val allRows = if (filtered.size == engine.inbox.size) orderedRows else groupsFor(engine.inbox).flatMap { it.rows }
+        val live = allRows.firstOrNull { row -> row.members.any { it.id == viewingRequestId } }
+        if (live != null) {
+            val previous = lastReadableRow?.members.orEmpty().associateBy { it.id }
+            val readable = live.members.map { item ->
+                if (item.view != null) item else previous[item.id] ?: item
+            }
+            val ended = previous.values.filter { member -> engine.inbox.none { it.id == member.id } }
+            lastReadableRow = RequestPageRow.build(readable + ended, hasDraft)
         }
-
+        val active = lastReadableRow?.takeIf { row -> engine.macs.any { it.id == row.anchor.macId } }
+        if (active == null) lastReadableRow = null
+        val ids = active?.members.orEmpty().mapTo(mutableSetOf()) { it.id }
+        if (active != null) ids.addAll(visit?.admittedIds.orEmpty())
+        val submissions = engine.submissions.filterKeys { it.memberId in ids }
+        val latest = submissions.entries.associateBy { it.key.memberId }.toMutableMap()
+        for (entry in submissions.entries) {
+            if (entry.value == SubmissionVerdict.Accepted) latest[entry.key.memberId] = entry
+        }
+        val receipt = requestedReceipt?.takeIf {
+            viewingRequestId in latest && latest.values.all { entry -> entry.value == SubmissionVerdict.Accepted }
+        }
+        if (receipt != null) requestedReceipt = null
         val unreadCount = engine.inbox.count { it.unread }
         return AppUiSnapshot(
             engine = engine,
@@ -260,18 +292,37 @@ class AppStore(
             unreadCount = unreadCount,
             activeVisit = visit,
             endedBanner = endedBanner,
-            sentReceipt = sentReceipt,
+            sentReceipt = receipt ?: sentReceipt,
+            activeRow = active,
+            activeSubmissions = submissions,
+            unfilteredRows = allRows,
             history = history,
             titleTimelines = timelines,
         )
     }
 
+    @Synchronized
     private fun handleEvent(event: EngineEvent) {
-        if (event is EngineEvent.RequestFinished) {
-            val compositeId = InboxItem.key(event.macId, event.requestId)
-            if (viewingRequestId == compositeId) {
-                startEndedCountdown(event)
+        if (event is EngineEvent.MacUnpaired) {
+            if (_snapshot.value.activeVisit?.key?.macId == event.macId) setOpenVisit(null)
+            if (viewingRequestId?.startsWith("${event.macId}|") == true) setViewingRequest(null)
+            if (_snapshot.value.sentReceipt?.macId == event.macId) clearSentReceipt()
+            return
+        }
+        if (event !is EngineEvent.RequestFinished) return
+        val id = InboxItem.key(event.macId, event.requestId)
+        if (viewingRequestId != id && lastReadableRow?.members?.none { it.id == id } != false) return
+        if (event.acceptedClientMsgId != null) {
+            val key = SubmissionKey(event.macId, event.requestId, event.acceptedClientMsgId)
+            if (backend.state.value.submissions[key] != SubmissionVerdict.Accepted) return
+            val shown = _snapshot.value.sentReceipt
+            if (viewingRequestId == id && (shown?.macId != event.macId || shown.requestId != event.requestId)) {
+                val title = lastReadableRow?.members?.firstOrNull { it.id == id }?.displayTitle ?: return
+                recordSentReceipt(event.macId, event.requestId, title)
             }
+        } else {
+            requestedReceipt = null
+            startEndedCountdown(event)
         }
     }
 
@@ -289,9 +340,11 @@ class AppStore(
         endedCountdownJob = scope.launch {
             for (sec in 2 downTo 0) {
                 delay(1_000L)
-                val cur = _snapshot.value.endedBanner ?: return@launch
-                if (cur.staying) return@launch
-                _snapshot.value = _snapshot.value.copy(endedBanner = cur.copy(remainingSecs = sec))
+                synchronized(this@AppStore) {
+                    val cur = _snapshot.value.endedBanner ?: return@launch
+                    if (cur.staying || cur.requestId != event.requestId || cur.macId != event.macId) return@launch
+                    _snapshot.value = _snapshot.value.copy(endedBanner = cur.copy(remainingSecs = sec))
+                }
             }
         }
     }

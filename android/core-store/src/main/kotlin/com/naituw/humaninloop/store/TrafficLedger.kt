@@ -219,6 +219,18 @@ data class TrafficLedger(
         )
     }
 
+    /** Classify an already-counted MQTT payload once the encrypted message type is known. */
+    fun classifyAsset(broker: String, outbound: Boolean, bytes: Long, nowMs: Long): TrafficLedger {
+        val day = utcDay(nowMs)
+        return copy(daily = daily.map {
+            when {
+                it.broker != broker || it.day != day -> it
+                outbound -> it.copy(assetBytesOut = BrokerTraffic.saturatingAdd(it.assetBytesOut, bytes))
+                else -> it.copy(assetBytesIn = BrokerTraffic.saturatingAdd(it.assetBytesIn, bytes))
+            }
+        })
+    }
+
     /** Summarizes local traffic over the trailing [days] UTC days (inclusive of today). */
     fun rollingSummary(
         broker: String,

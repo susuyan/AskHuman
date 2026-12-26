@@ -32,6 +32,8 @@ import com.naituw.humaninloop.protocol.ConfirmChoiceView
 import com.naituw.humaninloop.protocol.ConfirmDecide
 import com.naituw.humaninloop.protocol.ConfirmDetailView
 import com.naituw.humaninloop.protocol.ConfirmView
+import com.naituw.humaninloop.protocol.ErrorBody
+import com.naituw.humaninloop.protocol.FollowEvent
 import com.naituw.humaninloop.protocol.FollowSet
 import com.naituw.humaninloop.protocol.Hello
 import com.naituw.humaninloop.protocol.HelloAck
@@ -43,6 +45,7 @@ import com.naituw.humaninloop.protocol.InterjectAck
 import com.naituw.humaninloop.protocol.InterjectClear
 import com.naituw.humaninloop.protocol.InterjectQuery
 import com.naituw.humaninloop.protocol.InterjectSend
+import com.naituw.humaninloop.protocol.InterjectState
 import com.naituw.humaninloop.protocol.MarkEntry
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.MarksState
@@ -62,6 +65,7 @@ import com.naituw.humaninloop.protocol.ProjectRef
 import com.naituw.humaninloop.protocol.ProjectTodos
 import com.naituw.humaninloop.protocol.QuestionView
 import com.naituw.humaninloop.protocol.RequestAck
+import com.naituw.humaninloop.protocol.RequestFull
 import com.naituw.humaninloop.protocol.RequestGet
 import com.naituw.humaninloop.protocol.RequestNew
 import com.naituw.humaninloop.protocol.RequestResolved
@@ -80,6 +84,7 @@ import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.SessionTitleLayer
 import com.naituw.humaninloop.protocol.SessionTitleView
 import com.naituw.humaninloop.protocol.SlotInfo
+import com.naituw.humaninloop.protocol.SlotState
 import com.naituw.humaninloop.protocol.SlotTake
 import com.naituw.humaninloop.protocol.TaskCreate
 import com.naituw.humaninloop.protocol.TaskOptionsGet
@@ -88,6 +93,7 @@ import com.naituw.humaninloop.protocol.TaskSpeed
 import com.naituw.humaninloop.protocol.TaskStatus
 import com.naituw.humaninloop.protocol.TaskTodosGet
 import com.naituw.humaninloop.protocol.TodoAck
+import com.naituw.humaninloop.protocol.TodoChanged
 import com.naituw.humaninloop.protocol.TodoDetail
 import com.naituw.humaninloop.protocol.TodoDetailProject
 import com.naituw.humaninloop.protocol.TodoGet
@@ -101,6 +107,7 @@ import com.naituw.humaninloop.protocol.TodoWatch
 import com.naituw.humaninloop.protocol.TrafficRecord
 import com.naituw.humaninloop.protocol.TrafficSync
 import com.naituw.humaninloop.protocol.Unpair
+import com.naituw.humaninloop.protocol.Unpaired
 import com.naituw.humaninloop.protocol.UploadAck
 import com.naituw.humaninloop.protocol.UploadBegin
 import com.naituw.humaninloop.protocol.UploadCancel
@@ -113,19 +120,26 @@ import com.naituw.humaninloop.protocol.WireFormat
 import com.naituw.humaninloop.protocol.WireMessage
 import com.naituw.humaninloop.store.InMemorySecretStore
 import com.naituw.humaninloop.store.LocalStore
+import com.naituw.humaninloop.store.SecretReadResult
+import com.naituw.humaninloop.store.SecretStore
 import com.naituw.humaninloop.store.Vault
 import com.naituw.humaninloop.transport.BrokerConnectParams
 import com.naituw.humaninloop.transport.BrokerEndpoint
 import com.naituw.humaninloop.transport.BrokerEvent
 import com.naituw.humaninloop.transport.LoopbackBroker
+import com.naituw.humaninloop.transport.TrafficObserver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.buildJsonObject
@@ -146,6 +160,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * ([Vault] + [LocalStore] + [InMemorySecretStore]) + [LoopbackBroker] against a real encrypted
  * Mac gateway harness.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PhoneEngineIntegrationTest {
 
     private class FakeMacHarness(
@@ -194,6 +209,7 @@ class PhoneEngineIntegrationTest {
         var phoneId: String? = null
         var pairKeys: AhCrypto.PairKeys? = null
         var phoneBinary = false
+        var autoHello = true
         val receivedTypes = CopyOnWriteArrayList<String>()
         val receivedPlains = CopyOnWriteArrayList<Plain>()
         val wireViolations = CopyOnWriteArrayList<String>()
@@ -258,11 +274,12 @@ class PhoneEngineIntegrationTest {
             body: M,
             compressed: Boolean = false,
             binary: Boolean = phoneBinary,
+            timestamp: Long = clock.nowMs(),
         ) {
             val pid = phoneId ?: error("Not paired")
             val keys = pairKeys ?: error("No keys")
             val downTopic = Wire.topicDown(user, pid)
-            val plain = Plain.of(serializer, body, nowMs = clock.nowMs())
+            val plain = Plain.of(serializer, body, nowMs = timestamp)
             val plainBytes = AhJson.encodeToString(Plain.serializer(), plain).toByteArray(Charsets.UTF_8)
             val payload = if (compressed) RawDeflate.compress(plainBytes) else plainBytes
             val frame = AhEnvelope.sealFrame(
@@ -327,6 +344,7 @@ class PhoneEngineIntegrationTest {
 
                 when (plain.t) {
                     Hello.TYPE -> {
+                        if (!autoHello) return
                         val hello = plain.body(Hello.serializer(), Hello.TYPE)
                         assertFalse("Hello must always arrive as JSON", frame.binary)
                         phoneBinary = hello.binary && caps.binary
@@ -361,6 +379,10 @@ class PhoneEngineIntegrationTest {
                     }
                     UploadBegin.TYPE -> {
                         val begin = plain.body(UploadBegin.serializer(), UploadBegin.TYPE)
+                        if (begin.uploadId in receivedUploads) {
+                            sendToPhone(UploadAck.serializer(), UploadAck(begin.uploadId, begin.chunks, "complete"))
+                            return
+                        }
                         uploadBuffers[begin.uploadId] = LinkedHashMap()
                         uploadTotals[begin.uploadId] = begin.chunks
                         uploadAckCountByUpload[begin.uploadId] = 1
@@ -601,6 +623,591 @@ class PhoneEngineIntegrationTest {
     }
 
     @Test
+    fun incompletePairingReadNeverPrunesPersistedReplies() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val root = Files.createTempDirectory("outbox-recovery").toFile()
+        val local = LocalStore(root)
+        val backing = InMemorySecretStore()
+        val secrets = object : SecretStore by backing {
+            var failListing = true
+            var failReading = true
+            override fun keys(prefix: String): List<String> {
+                if (failListing) throw java.io.IOException("Vault locked")
+                return backing.keys(prefix)
+            }
+
+            override fun getResult(key: String): SecretReadResult =
+                if (failReading && key.startsWith("pairing.")) SecretReadResult.Failed("Key unavailable")
+                else backing.getResult(key)
+        }
+        val storage = CoreStoreEngineStorage(Vault(secrets), local, clock)
+        val macId = Bytes.newId()
+        val caps = Caps(newTask = false, interject = false, watch = false)
+        storage.savePairing(StoredPairing(macId, "Mac", m2pKey = Bytes.random(32), p2mKey = Bytes.random(32), caps = caps, pairedAtMs = 1L))
+        storage.saveOutboxItem(StoredOutboxItem("queued", macId, "request", StoredOutboxItem.Kind.ANSWER, "{}", createdAtMs = 1L))
+        val engine = PhoneEngine(storage, broker.makeClient(), backgroundScope, clock, EngineConfig("Phone", appVersion = "1"))
+        try {
+            for (listing in listOf(true, false)) {
+                secrets.failListing = listing
+                engine.start()
+                assertEquals("queued", LocalStore(root).outboxItems().single().clientMsgId)
+                assertFalse(engine.state.value.pairingsLoaded)
+                assertTrue(engine.state.value.pairingStorageIssue)
+            }
+            secrets.failReading = false
+            engine.refresh()
+            assertTrue(engine.state.value.pairingsLoaded)
+            assertFalse(engine.state.value.pairingStorageIssue)
+            assertEquals(macId, engine.state.value.macs.single().id)
+            assertEquals(SubmissionVerdict.Pending, engine.submissionVerdict(macId, "request", "queued"))
+        } finally {
+            engine.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun remoteUnpairSurvivesHistoryWriteFailureWithoutStoppingOtherMacs() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val first = FakeMacHarness(broker, "acct1", "pw1", clock)
+        val second = FakeMacHarness(broker, "acct1", "pw1", clock)
+        val root = Files.createTempDirectory("remote-unpair").toFile()
+        val vault = Vault(InMemorySecretStore())
+        val engine = PhoneEngine(vault, LocalStore(root), broker.makeClient(), backgroundScope, clock, EngineConfig("Phone", appVersion = "1"))
+        val events = mutableListOf<EngineEvent>()
+        backgroundScope.launch { engine.events.collect { events.add(it) } }
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            for (mac in listOf(first, second)) {
+                mac.start(backgroundScope)
+                engine.startPairing(mac.pairCode().encode())
+                runCurrent()
+                engine.finishPairing()
+            }
+            assertEquals(2, vault.pairings().size)
+            assertTrue(File(root, "history.json").mkdir())
+            first.sendToPhone(Unpaired.serializer(), Unpaired)
+            second.sendToPhone(SlotState.serializer(), SlotState(2L, false, false))
+            runCurrent()
+            assertEquals(second.macId, vault.pairings().single().macId)
+            assertEquals(false, engine.state.value.macs.single().slot?.active)
+            val removed = events.filterIsInstance<EngineEvent.MacUnpaired>().single()
+            assertEquals(first.macId, removed.macId)
+            assertTrue(removed.cleanupFailed)
+            assertTrue(runCatching { engine.unpair(second.macId) }.exceptionOrNull() is IllegalStateException)
+            assertEquals(second.macId, vault.pairings().single().macId)
+        } finally {
+            engine.close()
+            first.close()
+            second.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentTodoRefreshWaitsForItsOwnPostChangeReply() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.start(backgroundScope)
+        val engine = PhoneEngine(InMemoryEngineStorage(), broker.makeClient(), backgroundScope, clock, EngineConfig("Phone", appVersion = "1"))
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            runCurrent()
+            val project = "project"
+            val initial = async { engine.todoList(mac.macId, project) }
+            runCurrent()
+            mac.sendToPhone(TodoChanged.serializer(), TodoChanged(2L))
+            runCurrent()
+            val refresh = async { engine.todoList(mac.macId, project) }
+            runCurrent()
+            val old = ProjectTodos(id = project, name = "SampleApp", rev = 1)
+            mac.sendToPhone(ProjectTodos.serializer(), old)
+            runCurrent()
+            assertEquals(1L, initial.await().rev)
+            assertFalse(refresh.isCompleted)
+            assertEquals(2, mac.receivedTypes.count { it == TodoListGet.TYPE })
+            mac.sendToPhone(ProjectTodos.serializer(), old.copy(rev = 2))
+            runCurrent()
+            assertEquals(2L, refresh.await().rev)
+
+            val abandoned = async { engine.todoList(mac.macId, project) }
+            runCurrent()
+            abandoned.cancel()
+            val replacement = async { engine.todoList(mac.macId, project) }
+            runCurrent()
+            assertEquals(3, mac.receivedTypes.count { it == TodoListGet.TYPE })
+            mac.sendToPhone(ProjectTodos.serializer(), old.copy(rev = 3))
+            runCurrent()
+            assertFalse(replacement.isCompleted)
+            assertEquals(4, mac.receivedTypes.count { it == TodoListGet.TYPE })
+            mac.sendToPhone(ProjectTodos.serializer(), old.copy(rev = 4))
+            runCurrent()
+            assertEquals(4L, replacement.await().rev)
+        } finally {
+            engine.close()
+            mac.close()
+        }
+    }
+
+    @Test
+    fun candidateSurvivesRestartAndNeedsFreshAuthenticatedHelloAndSnapshot() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.autoHello = false
+        mac.start(backgroundScope)
+        val secrets = InMemorySecretStore()
+        val root = Files.createTempDirectory("candidate").toFile()
+        fun phone() = PhoneEngine(
+            Vault(secrets), LocalStore(root), broker.makeClient(), backgroundScope, clock,
+            EngineConfig("Phone", appVersion = "1", replyTimeoutMs = 1_000L),
+        )
+        fun nonce() = mac.receivedPlains.last { it.t == Hello.TYPE }.body(Hello.serializer(), Hello.TYPE).nonce
+        fun ack(nonce: String) = HelloAck(nonce, mac.epoch, mac.macName, caps = mac.caps, slot = SlotInfo(false, false))
+        suspend fun snapshot() = mac.sendToPhone(InboxSnapshot.serializer(), InboxSnapshot(mac.epoch, 1L, emptyList()))
+        val first = phone()
+        first.start()
+        first.setUiForeground(true)
+        first.startPairing(mac.pairCode().encode())
+        runCurrent()
+        val old = nonce()
+        assertTrue(mac.receivedTypes.indexOf(PairDone.TYPE) in 0 until mac.receivedTypes.indexOf(Hello.TYPE))
+        assertEquals(PairingStage.Finishing, first.state.value.pairing?.stage)
+        assertTrue(first.state.value.macs.isEmpty())
+        val vault = Vault(secrets)
+        assertNotNull(vault.candidate)
+        assertTrue(vault.pairings().isEmpty())
+        assertEquals(null, vault.broker)
+        first.close()
+        mac.receivedTypes.clear()
+        mac.receivedPlains.clear()
+
+        val engine = phone()
+        val events = mutableListOf<EngineEvent>()
+        backgroundScope.launch { engine.events.collect { events.add(it) } }
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            runCurrent()
+            val fresh = nonce()
+            assertTrue(old != fresh)
+            assertTrue(mac.receivedTypes.indexOf(PairDone.TYPE) in 0 until mac.receivedTypes.indexOf(Hello.TYPE))
+            val done = mac.receivedPlains.single { it.t == PairDone.TYPE }
+            assertEquals("Phone", done.body(PairDone.serializer(), PairDone.TYPE).name)
+            mac.sendToPhone(HelloAck.serializer(), ack(old))
+            val stale = clock.nowMs() - Wire.CLOCK_SKEW_MS - 1L
+            mac.sendToPhone(ErrorBody.serializer(), ErrorBody(old, "clock_skew"), timestamp = stale)
+            runCurrent()
+            assertFalse(engine.state.value.clockSkew)
+            mac.sendToPhone(ErrorBody.serializer(), ErrorBody(fresh, "clock_skew"), timestamp = stale)
+            runCurrent()
+            assertTrue(engine.state.value.clockSkew)
+            assertTrue(vault.pairings().isEmpty())
+            mac.sendToPhone(HelloAck.serializer(), ack(fresh))
+            mac.sendToPhone(HelloAck.serializer(), ack(fresh))
+            runCurrent()
+            assertFalse(engine.state.value.clockSkew)
+            assertEquals(PairingStage.Done(mac.macId), engine.state.value.pairing?.stage)
+            assertEquals(1, events.filterIsInstance<EngineEvent.PairingFinished>().size)
+            assertEquals(null, vault.candidate)
+            assertEquals(mac.macId, vault.pairings().single().macId)
+            assertEquals(mac.user, vault.broker?.username)
+            assertEquals(MacLink.CONNECTING, engine.state.value.macs.single().link)
+            advanceTimeBy(1_001L)
+            assertTrue(Resync.TYPE in mac.receivedTypes)
+            snapshot()
+            runCurrent()
+            assertEquals(MacLink.ONLINE, engine.state.value.macs.single().link)
+
+            engine.connection.reconnectNow()
+            runCurrent()
+            val next = nonce()
+            assertTrue(next != fresh)
+            snapshot()
+            mac.sendToPhone(HelloAck.serializer(), ack(next), timestamp = stale)
+            runCurrent()
+            assertTrue(engine.state.value.clockSkew)
+            assertEquals(MacLink.CONNECTING, engine.state.value.macs.single().link)
+            mac.sendToPhone(HelloAck.serializer(), ack(next))
+            runCurrent()
+            assertEquals(MacLink.CONNECTING, engine.state.value.macs.single().link)
+            snapshot()
+            runCurrent()
+            assertEquals(MacLink.ONLINE, engine.state.value.macs.single().link)
+            assertEquals(1, events.filterIsInstance<EngineEvent.PairingFinished>().size)
+        } finally {
+            engine.close()
+            mac.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unconfirmedCandidateExpiresWithoutCreatingPairing() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.autoHello = false
+        mac.start(backgroundScope)
+        val storage = InMemoryEngineStorage()
+        val engine = PhoneEngine(storage, broker.makeClient(), backgroundScope, clock, EngineConfig("Phone", appVersion = "1"))
+        engine.start()
+        engine.startPairing(mac.pairCode().encode())
+        runCurrent()
+        assertNotNull(storage.loadCandidate())
+        advanceTimeBy(Wire.PAIR_DONE_TIMEOUT_SECS * 1_000L + 1L)
+        assertEquals(PairingStage.Failed(PairingFailure.Timeout), engine.state.value.pairing?.stage)
+        assertEquals(null, storage.loadCandidate())
+        assertTrue(storage.loadPairings().isEmpty())
+        engine.close()
+        mac.close()
+    }
+
+    @Test
+    fun encryptedRecallRejectsUnrelatedRepliesAndWatchRestartsAtOne() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.start(backgroundScope)
+        val engine = PhoneEngine(InMemoryEngineStorage(), broker.makeClient(), backgroundScope, clock, EngineConfig("Phone", appVersion = "1"))
+        engine.start()
+        engine.setUiForeground(true)
+        engine.setServiceActive(true)
+        engine.startPairing(mac.pairCode().encode())
+        runCurrent()
+        val agent = "claude:s1"
+        fun latestQuery() = mac.receivedPlains.last { it.t == InterjectQuery.TYPE }
+            .body(InterjectQuery.serializer(), InterjectQuery.TYPE)
+        val dropped = async { runCatching { engine.recallInterject(mac.macId, agent) } }
+        runCurrent()
+        val original = latestQuery()
+        advanceTimeBy(engine.config.replyTimeoutMs + 1L)
+        assertTrue(dropped.await().exceptionOrNull() is BackendException.TimedOut)
+        val recalled = async { engine.recallInterject(mac.macId, agent) }
+        runCurrent()
+        val query = latestQuery()
+        assertEquals(original.clientMsgId, query.clientMsgId)
+        assertTrue(query.editable && query.take && query.clientMsgId != null)
+        val reply = InterjectState(agent, 1, "editable", query.clientMsgId, editable = 0, revision = 3, recalled = 1)
+        mac.sendToPhone(InterjectState.serializer(), reply.copy(clientMsgId = "different"))
+        mac.sendToPhone(InterjectState.serializer(), reply.copy(agentKey = "other"))
+        runCurrent()
+        assertFalse(recalled.isCompleted)
+        mac.sendToPhone(InterjectState.serializer(), reply)
+        runCurrent()
+        assertEquals(InterjectInfo(1, "editable", 0, 3, 1), recalled.await())
+        assertFalse(InterjectClear.TYPE in mac.receivedTypes)
+        val next = async { engine.recallInterject(mac.macId, agent) }
+        runCurrent()
+        val nextId = latestQuery().clientMsgId
+        assertTrue(nextId != query.clientMsgId)
+        mac.sendToPhone(InterjectState.serializer(), reply.copy(clientMsgId = nextId, text = null, recalled = 0))
+        runCurrent()
+        assertEquals(0L, next.await().recalled)
+
+        engine.watch(mac.macId, agent, true)
+        val frame = WatchFrame(agent, 8L, buildJsonObject {
+            put("phase", "working")
+            putJsonObject("latestText") {
+                put("kind", "thinking")
+                put("revision", "v")
+                put("text", "Old")
+            }
+        })
+        mac.sendToPhone(WatchFrame.serializer(), frame)
+        runCurrent()
+        assertNotNull(engine.state.value.watches.values.single().latestHeld)
+        engine.setUiForeground(false)
+        engine.setUiForeground(true)
+        mac.sendToPhone(WatchFrame.serializer(), WatchFrame(agent, 1L, buildJsonObject {
+            put("phase", "working")
+            putJsonObject("latestText") {
+                put("same", true)
+                put("kind", "thinking")
+                put("revision", "v")
+            }
+        }))
+        runCurrent()
+        val watch = engine.state.value.watches.values.single()
+        assertEquals(1L, watch.seq)
+        assertEquals(null, watch.latestHeld)
+        assertEquals(null, watch.frame?.latestText)
+        engine.close()
+        mac.close()
+    }
+
+    @Test
+    fun failedPublishAndOmittedSnapshotKeepTheSubmissionUntilItsOwnReceipt() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.start(backgroundScope)
+        val root = Files.createTempDirectory("verdict").toFile()
+        val vault = Vault(InMemorySecretStore())
+        val local = LocalStore(root)
+        val storage = CoreStoreEngineStorage(vault, local, clock)
+        val client = broker.makeClient()
+        val engine = PhoneEngine(storage, client, backgroundScope, clock, EngineConfig("Phone", appVersion = "1"))
+        val app = AppStore(engine, backgroundScope, clock)
+        val events = mutableListOf<EngineEvent>()
+        backgroundScope.launch { engine.events.collect { events.add(it) } }
+        try {
+            storage.saveOutboxItem(StoredOutboxItem("orphan", "unpaired", "old", StoredOutboxItem.Kind.ANSWER, "{}", createdAtMs = 1L))
+            val orphan = local.outboxItems().single()
+            local.saveOutbox(orphan.copy(clientMsgId = "other", kind = com.naituw.humaninloop.store.OutboxKind.TASK))
+            engine.start()
+            assertTrue(local.outboxItems().isEmpty())
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            runCurrent()
+            val request = RequestView(
+                id = "request", kind = "ask", agent = AgentRef("agent", "Agent"), project = ProjectRef("p", "SampleApp"),
+                source = "mcp", createdAt = clock.nowMs(), contentHash = "hash",
+                ask = AskView(true, MessageView("Question", emptyList()), emptyList(), false, true),
+            )
+            mac.sendToPhone(RequestNew.serializer(), RequestNew(2L, request, true))
+            runCurrent()
+            val member = InboxItem.key(mac.macId, request.id)
+            app.setFilter(InboxFilter(type = InboxTypeFilter.CONFIRMATIONS))
+            assertEquals(0, app.snapshot.value.orderedRows.size)
+            assertEquals(1, app.snapshot.value.totalPendingPageCount)
+            assertEquals(request, app.snapshot.value.rowForMember(member)?.displayed?.view)
+            app.setViewingRequest(member)
+            val answer = AnswerItem(0, listOf(1), "chosen", images = listOf("image"), files = listOf("file"))
+            client.failsPublishes = true
+            val failed = runCatching { engine.submitAnswer(mac.macId, request.id, "send", listOf(answer)) }
+            assertTrue(failed.exceptionOrNull() is BackendException.MacOffline)
+            val id = local.outboxItems().single().clientMsgId
+            val key = SubmissionKey(mac.macId, request.id, id)
+            assertEquals(SubmissionVerdict.Retryable("connection"), engine.state.value.submissions[key])
+            assertTrue(runCatching { engine.retrySubmission(id) }.isFailure)
+            client.failsPublishes = false
+            engine.retrySubmission(id)
+            app.recordSentReceipt(mac.macId, request.id, "Question")
+            mac.sendToPhone(AnswerAck.serializer(), AnswerAck(id, "wrong", "accepted"))
+            mac.sendToPhone(ConfirmAck.serializer(), ConfirmAck(id, request.id, "accepted"))
+            mac.sendToPhone(InboxSnapshot.serializer(), InboxSnapshot(mac.epoch, 3L, emptyList()))
+            runCurrent()
+            assertEquals(SubmissionVerdict.Pending, app.snapshot.value.activeSubmissions[key])
+            assertEquals(null, app.snapshot.value.sentReceipt)
+            assertEquals(id, local.outboxItems().single().clientMsgId)
+            assertEquals(1, engine.state.value.inbox.size)
+            mac.sendToPhone(AnswerAck.serializer(), AnswerAck(id, request.id, "invalid", "needsWake"))
+            runCurrent()
+            val rejected = SubmissionVerdict.Rejected("needsWake", "needsWake")
+            assertEquals(rejected, engine.state.value.submissions[key])
+            assertTrue(local.outboxItems().isEmpty())
+            assertEquals(RequestState.Pending, engine.requestState(member))
+            assertEquals(rejected, engine.state.value.inbox.single().rejection)
+            assertEquals(null, app.snapshot.value.sentReceipt)
+            val next = engine.submitAnswer(mac.macId, request.id, "send", listOf(answer), wake = true)
+            mac.sendToPhone(RequestResolved.serializer(), RequestResolved(4L, request.id, "answered"))
+            runCurrent()
+            assertEquals(next, local.outboxItems().single().clientMsgId)
+            mac.sendToPhone(AnswerAck.serializer(), AnswerAck(next, request.id, "accepted"))
+            runCurrent()
+            assertEquals(SubmissionVerdict.Accepted, engine.submissionVerdict(mac.macId, request.id, next))
+            assertEquals(next, events.filterIsInstance<EngineEvent.RequestFinished>().single().acceptedClientMsgId)
+            assertEquals(request.id, app.snapshot.value.sentReceipt?.requestId)
+            assertEquals(null, app.snapshot.value.endedBanner)
+            assertEquals(listOf(answer), LocalStore(root).history().single().answers)
+            assertTrue(local.outboxItems().isEmpty())
+            val revision = engine.state.value.historyRevision
+            engine.unpair(mac.macId)
+            runCurrent()
+            assertTrue(engine.state.value.historyRevision > revision)
+            assertEquals(1, events.filterIsInstance<EngineEvent.MacUnpaired>().size)
+            assertTrue(LocalStore(root).history().isEmpty())
+            assertTrue(app.snapshot.value.history.isEmpty())
+        } finally {
+            engine.close()
+            mac.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun requestGetReleasesItsReservationOnReferencedErrorAndTimeout() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.start(backgroundScope)
+        val engine = PhoneEngine(
+            InMemoryEngineStorage(), broker.makeClient(), backgroundScope, clock,
+            EngineConfig("Phone", appVersion = "1", replyTimeoutMs = 500L),
+        )
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            runCurrent()
+            val summary = RequestSummary(
+                id = "missing", kind = "ask", project = ProjectRef("p", "SampleApp"), agent = AgentRef("agent", "Agent"),
+                createdAt = clock.nowMs(), preview = "Question", contentHash = "hash", size = 42L,
+            )
+            mac.sendToPhone(InboxSnapshot.serializer(), InboxSnapshot(mac.epoch, 2L, listOf(summary)))
+            runCurrent()
+            val first = mac.receivedPlains.single { it.t == RequestGet.TYPE }
+            mac.sendToPhone(ErrorBody.serializer(), ErrorBody(first.i, "not_found"))
+            runCurrent()
+            assertTrue(Resync.TYPE in mac.receivedTypes)
+            engine.prioritizeRequest(mac.macId, summary.id)
+            runCurrent()
+            assertEquals(2, mac.receivedTypes.count { it == RequestGet.TYPE })
+            advanceTimeBy(501L)
+            engine.prioritizeRequest(mac.macId, summary.id)
+            runCurrent()
+            assertEquals(3, mac.receivedTypes.count { it == RequestGet.TYPE })
+        } finally {
+            engine.close()
+            mac.close()
+        }
+    }
+
+    @Test
+    fun taskTimeoutDisconnectAndRetryKeepIdentityAndDistinguishLaunchFromMatch() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.start(backgroundScope)
+        val client = broker.makeClient()
+        val engine = PhoneEngine(
+            InMemoryEngineStorage(), client, backgroundScope, clock,
+            EngineConfig("Phone", appVersion = "1", replyTimeoutMs = 500L),
+        )
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            runCurrent()
+            val id = mac.macId
+            engine.loadTaskOptions(id, forceReload = true)
+            engine.loadTaskSkills(id, "workspace", "codex")
+            advanceTimeBy(501L)
+            assertEquals(TaskOptionsState.Failed("timeout"), engine.state.value.taskOptions[id])
+            assertEquals(TaskSkillsState.Failed("timeout"), engine.state.value.taskSkills.values.single())
+            client.failsPublishes = true
+            val draft = TaskDraft("workspace", "SampleApp", "codex", "Codex", permission = TaskCreate.PERMISSION_DEFAULT, text = "Run")
+            val taskId = engine.createTask(id, draft)
+            assertTrue(engine.state.value.tasks.single().canRetry)
+            client.failsPublishes = false
+            engine.retryTask(taskId)
+            runCurrent()
+            val create = mac.receivedPlains.single { it.t == TaskCreate.TYPE }
+            assertEquals(taskId, create.body(TaskCreate.serializer(), TaskCreate.TYPE).clientMsgId)
+            mac.sendToPhone(TaskStatus.serializer(), TaskStatus(taskId, "launched"))
+            runCurrent()
+            val launched = engine.state.value.tasks.single()
+            assertTrue(launched.launched && !launched.unmatched)
+            advanceTimeBy(60_001L)
+            assertEquals(launched, engine.state.value.tasks.single())
+            advanceTimeBy(5_000L)
+            assertTrue(engine.state.value.tasks.single().canRetry)
+            engine.retryTask(taskId)
+            runCurrent()
+            mac.sendToPhone(TaskStatus.serializer(), TaskStatus(taskId, "launched"))
+            runCurrent()
+            val history = async { runCatching { engine.sessionHistory(id, "codex:session", 0L, null, 10) } }
+            runCurrent()
+            assertFalse(history.isCompleted)
+            mac.publishOnline(false)
+            runCurrent()
+            assertTrue(history.isCompleted)
+            assertTrue(history.await().exceptionOrNull() is BackendException.MacOffline)
+            val lost = engine.state.value.tasks.single()
+            assertTrue(lost.canRetry && !lost.unmatched)
+        } finally {
+            engine.close()
+            mac.close()
+        }
+    }
+
+    @Test
+    fun cacheFailureIsLocalAndTrafficPersistenceReportsRecovery() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.start(backgroundScope)
+        val root = Files.createTempDirectory("traffic").toFile()
+        val local = LocalStore(root)
+        lateinit var engine: PhoneEngine
+        val observer = object : TrafficObserver {
+            override fun onBytesSent(topic: String, payloadBytes: Int, wireBytes: Int, confirmed: Boolean) =
+                engine.trafficObserver.onBytesSent(topic, payloadBytes, wireBytes, confirmed)
+            override fun onBytesReceived(topic: String, payloadBytes: Int, wireBytes: Int, retained: Boolean) =
+                engine.trafficObserver.onBytesReceived(topic, payloadBytes, wireBytes, retained)
+        }
+        engine = PhoneEngine(
+            Vault(InMemorySecretStore()), local, broker.makeClient(observer), backgroundScope, clock,
+            EngineConfig("Phone", appVersion = "1"),
+        )
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            runCurrent()
+            val asset = AssetRef(Bytes.newId(), "file", 3, "text/plain", false)
+            local.assets.directory.writeText("not a directory")
+            val download = async { runCatching { engine.download(mac.macId, asset) } }
+            runCurrent()
+            val bytes = "abc".encodeToByteArray()
+            val before = local.trafficLedger().daily.single()
+            mac.sendBlobToPhone(AssetChunk.serializer(), AssetChunk(asset.assetId, 0L, 1L, 3L), bytes)
+            runCurrent()
+            assertTrue(download.await().exceptionOrNull() is BackendException.Unavailable)
+            val after = local.trafficLedger().daily.single()
+            val payload = after.payloadBytesIn - before.payloadBytesIn
+            assertTrue(payload > 0 && after.wireBytesIn - before.wireBytesIn > payload)
+            assertEquals(payload, after.assetBytesIn - before.assetBytesIn)
+            mac.sendToPhone(SlotState.serializer(), SlotState(2L, false, false))
+            runCurrent()
+            assertEquals(false, engine.state.value.macs.single().slot?.active)
+            val slot = async { engine.takeSlot(mac.macId) }
+            runCurrent()
+            assertFalse(slot.isCompleted)
+            mac.sendToPhone(SlotState.serializer(), SlotState(3L, true, false))
+            runCurrent()
+            slot.await()
+
+            val traffic = engine.trafficObserver
+            val baseline = local.trafficLedger().daily.single()
+            traffic.onBytesSent("topic", 100, 122, false)
+            traffic.onBytesSent("topic", 70, 92, true)
+            traffic.onBytesReceived("topic", 50, 72, false)
+            val bucket = local.trafficLedger().daily.single()
+            assertEquals(164L, bucket.totalWireBytes - baseline.totalWireBytes)
+            assertEquals(120L, bucket.totalPayloadBytes - baseline.totalPayloadBytes)
+            assertEquals(baseline.totalAssetBytes, bucket.totalAssetBytes)
+            assertEquals(1L, bucket.msgsOut - baseline.msgsOut)
+            val file = File(root, "traffic-ledger.json")
+            assertFalse(file.exists())
+            assertTrue(file.mkdir())
+            engine.persistTraffic()
+            assertTrue(engine.state.value.trafficStorageIssue)
+            assertTrue(file.delete())
+            engine.persistTraffic()
+            assertFalse(engine.state.value.trafficStorageIssue)
+            assertEquals(bucket, LocalStore(root).trafficLedger().daily.single())
+            val revision = engine.state.value.historyRevision
+            engine.forgetAll()
+            runCurrent()
+            assertTrue(engine.state.value.macs.isEmpty())
+            assertTrue(engine.state.value.historyRevision > revision)
+            assertEquals(bucket, LocalStore(root).trafficLedger().daily.single())
+        } finally {
+            engine.close()
+            mac.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun endToEndPairingHandshakeSyncRequestsAgentsMarksAwayTodosHistoryTransfersAndBackgroundService() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val tempRoot = Files.createTempDirectory("askhuman-engine-it").toFile()
@@ -676,7 +1283,7 @@ class PhoneEngineIntegrationTest {
             )
             mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 2L, request = reqView, full = true))
             awaitUntil { engine.state.value.inbox.any { it.requestId == "req-1" } }
-            assertTrue(events.any { it is EngineEvent.RequestArrived && it.requestId == "req-1" && !it.inBackgroundService })
+            awaitUntil { events.any { it is EngineEvent.RequestArrived && it.requestId == "req-1" && !it.inBackgroundService } }
 
             // Send out-of-order rev 4 -> must trigger resync("inbox").
             mac.sendToPhone(RequestResolved.serializer(), RequestResolved(rev = 4L, requestId = "missing", how = "expired"))
@@ -930,6 +1537,7 @@ class PhoneEngineIntegrationTest {
             assertFalse("Mac returned original fallback", viewable.isPreview)
             assertEquals("hello-attachment-bytes", viewable.file.readText())
 
+            engine.todoWatch(mac.macId, true)
             // 8. Android Foreground Service behavior: backgrounding UI keeps MQTT alive (fg=1)
             //    while closing WatchOpen and TodoWatch, and live RequestNew still arrives marked inBackgroundService=true!
             mac.receivedTypes.clear()
@@ -942,6 +1550,50 @@ class PhoneEngineIntegrationTest {
             awaitUntil { engine.state.value.inbox.isEmpty() }
             mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 11L, request = bgReq, full = true))
             awaitUntil { events.any { it is EngineEvent.RequestArrived && it.requestId == "req-bg" && it.inBackgroundService } }
+
+            // A reconnect can deliver both inline requests and summaries that require a full view.
+            val quiet = reqView.copy(id = "quiet", ask = reqView.ask!!.copy(isNote = true))
+            val loud = quiet.copy(id = "loud", noteAlert = true)
+            val stub = quiet.copy(id = "stub")
+            fun summary(view: RequestView) = RequestSummary(
+                id = view.id,
+                kind = view.kind,
+                project = view.project,
+                agent = view.agent,
+                createdAt = view.createdAt,
+                preview = view.previewLine(),
+                contentHash = view.contentHash,
+                size = 64,
+                noteAlert = view.noteAlert,
+            )
+            val snapshot = InboxSnapshot(
+                epoch = mac.epoch,
+                rev = 13L,
+                items = listOf(bgReq, quiet, loud).map(::summary),
+                inlineViews = listOf(bgReq, loud),
+            )
+            mac.sendToPhone(InboxSnapshot.serializer(), snapshot)
+            awaitUntil { engine.state.value.inbox.size == 3 }
+            mac.sendToPhone(InboxSnapshot.serializer(), snapshot)
+            mac.sendToPhone(RequestFull.serializer(), RequestFull(quiet))
+            mac.sendToPhone(RequestFull.serializer(), RequestFull(quiet))
+            mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 14L, request = stub, full = false))
+            awaitUntil { events.any { it is EngineEvent.RequestArrived && it.requestId == stub.id } }
+            val background = events.filterIsInstance<EngineEvent.RequestArrived>().filter { it.inBackgroundService }
+            assertEquals(listOf("req-bg", "loud", "quiet", "stub"), background.map { it.requestId })
+            assertEquals(listOf(false, false, true, true), background.map { it.glowOnly })
+
+            mac.receivedTypes.clear()
+            engine.setUiForeground(true)
+            awaitUntil { WatchOpen.TYPE in mac.receivedTypes && TodoWatch.TYPE in mac.receivedTypes }
+            val resumed = reqView.copy(id = "resumed", contentHash = "hash-resumed")
+            mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 15L, request = resumed, full = true))
+            val follow = FollowEvent("claude:s1", "waiting", "Review", "SampleApp", "Check results")
+            mac.sendToPhone(FollowEvent.serializer(), follow)
+            awaitUntil {
+                events.any { it is EngineEvent.RequestArrived && it.requestId == resumed.id && !it.inBackgroundService } &&
+                    events.any { it is EngineEvent.FollowEventReceived && it.event == follow && !it.inBackgroundService }
+            }
 
             assertTrue("Wire contract violations: ${mac.wireViolations}", mac.wireViolations.isEmpty())
             evJob.cancel()
@@ -1082,10 +1734,13 @@ class PhoneEngineIntegrationTest {
             mac.sendToPhone(RequestResolved.serializer(), RequestResolved(rev = 4L, requestId = "req-confirm", how = "answered", by = "Mac"))
             awaitUntil { appStore.snapshot.value.endedBanner != null }
             assertEquals(HistoryOutcome.ANSWERED, appStore.snapshot.value.endedBanner?.outcome)
+            awaitUntil { appStore.snapshot.value.engine.inbox.isEmpty() }
+            assertEquals(confirmReq, appStore.snapshot.value.rowForMember(InboxItem.key(mac.macId, confirmReq.id))?.displayed?.view)
             appStore.pauseEndedCountdownToStay()
             assertTrue(appStore.snapshot.value.endedBanner?.staying == true)
             appStore.setViewingRequest(null)
             assertEquals(null, appStore.snapshot.value.endedBanner)
+            assertEquals(null, appStore.snapshot.value.rowForMember(InboxItem.key(mac.macId, confirmReq.id)))
 
             // Send another confirm request, verify ConfirmDecide -> ConfirmAck("accepted") moves it to history.
             val confirmReq2 = confirmReq.copy(id = "req-confirm-2", sequence = 3L, contentHash = "h-cf-2")
@@ -1094,9 +1749,19 @@ class PhoneEngineIntegrationTest {
             engine.submitConfirm(mac.macId, "req-confirm-2", wireIndex = 0, dismiss = false, input = null)
             awaitUntil { engine.state.value.inbox.none { it.requestId == "req-confirm-2" } }
 
+            val storedConfirm = LocalStore(tempRoot).history().single { it.request.id == confirmReq2.id }
+            assertEquals("Allow", storedConfirm.confirmChoice)
+            assertEquals(0, storedConfirm.confirmWireIndex)
+            val dismiss = confirmReq.copy(id = "dismiss", contentHash = "dismiss")
+            mac.sendToPhone(RequestNew.serializer(), RequestNew(6L, dismiss, true))
+            awaitUntil { engine.state.value.inbox.any { it.requestId == dismiss.id } }
+            engine.submitConfirm(mac.macId, dismiss.id, wireIndex = null, dismiss = true, input = null)
+            awaitUntil { engine.state.value.inbox.none { it.requestId == dismiss.id } }
+            assertEquals(HistoryOutcome.CANCELLED, engine.history().single { it.request.id == dismiss.id }.outcome)
+
             // Add an offline request, verify removeRequestForNow hides it while offline and restores on InboxSnapshot!
             val reqOffline = askReq.copy(id = "req-offline", sequence = 4L, contentHash = "h-off")
-            mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 6L, request = reqOffline, full = true))
+            mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 7L, request = reqOffline, full = true))
             awaitUntil { engine.state.value.inbox.any { it.requestId == "req-offline" } }
             mac.publishOnline(false)
             awaitUntil { engine.state.value.macs.first().link == MacLink.MAC_OFFLINE }
@@ -1364,10 +2029,20 @@ class PhoneEngineIntegrationTest {
             awaitUntil { engine.state.value.inbox.any { it.requestId == "req-upload" } }
 
             val bigPhoto = ByteArray(1_048_576) { ((it * 13 + 5) and 0xFF).toByte() } // 6 chunks of 192 KiB
-            val uploadId = engine.upload(mac.macId, "req-upload", UploadSource("large.jpg", "image/jpeg", bigPhoto, isImage = true))
+            val stableId = Bytes.newId()
+            val source = UploadSource("large.jpg", "image/jpeg", bigPhoto, isImage = true, draftAttachmentId = stableId)
+            val uploadId = engine.upload(mac.macId, "req-upload", source)
+            assertEquals(stableId, uploadId)
             assertArrayEquals(bigPhoto, mac.receivedUploads[uploadId])
             // Expect exactly 3 ACKs: begin (0) + chunk 4 (next=4) + final chunk 6 (complete).
             assertEquals(3, mac.uploadAckCountByUpload[uploadId])
+            val chunks = mac.receivedPlains.count { it.t == UploadChunk.TYPE }
+            assertEquals(stableId, engine.upload(mac.macId, "req-upload", source.copy()))
+            assertEquals(chunks, mac.receivedPlains.count { it.t == UploadChunk.TYPE })
+            engine.cancelUpload(mac.macId, uploadId)
+            awaitUntil { mac.receivedPlains.any { it.t == UploadCancel.TYPE } }
+            val cancel = mac.receivedPlains.single { it.t == UploadCancel.TYPE }
+            assertEquals(stableId, cancel.body(UploadCancel.serializer(), UploadCancel.TYPE).uploadId)
 
             // 2. HTML download receiving AssetError("changed") automatically falls back to ordinary AssetGet!
             val changedHtmlId = Bytes.newId()

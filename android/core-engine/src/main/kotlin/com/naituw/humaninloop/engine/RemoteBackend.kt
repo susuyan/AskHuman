@@ -78,6 +78,10 @@ interface RemoteBackend {
     suspend fun requestState(id: String): RequestState?
     suspend fun markSeen(macId: String, requestId: String)
     suspend fun prioritizeRequest(macId: String, requestId: String)
+    /** Submit returns a correlation ID. Only a matching application ACK proves acceptance. */
+    fun submissionVerdict(macId: String, requestId: String, clientMsgId: String): SubmissionVerdict? =
+        state.value.submissions[SubmissionKey(macId, requestId, clientMsgId)]
+
     suspend fun submitAnswer(
         macId: String,
         requestId: String,
@@ -109,6 +113,9 @@ interface RemoteBackend {
         source: UploadSource,
         progress: (Double) -> Unit = {},
     ): String
+
+    suspend fun cancelUpload(macId: String, uploadId: String): Unit =
+        throw BackendException.Rejected("unsupported")
 
     suspend fun download(
         macId: String,
@@ -150,6 +157,9 @@ interface RemoteBackend {
     suspend fun clearInterject(macId: String, agentKey: String): Int
     suspend fun queryInterject(macId: String, agentKey: String): InterjectInfo
 
+    suspend fun recallInterject(macId: String, agentKey: String): InterjectInfo =
+        throw BackendException.Rejected("unsupported")
+
     // Tasks & Slot
     suspend fun loadTaskOptions(macId: String, forceReload: Boolean = false, agentKind: String? = null)
     suspend fun loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Boolean = false)
@@ -168,6 +178,10 @@ interface RemoteBackend {
     suspend fun setAway(macId: String, on: Boolean, note: String? = null)
     suspend fun setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String? = null)
     suspend fun endAllAway()
+    suspend fun endAllAwayResults(): Map<String, EndAwayResult> {
+        endAllAway()
+        return state.value.endAwayResults
+    }
 
     // Session Marks & Titles
     suspend fun editSessionMark(macId: String, agentKey: String, mark: MarkView?): MarkView? =

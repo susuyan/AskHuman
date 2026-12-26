@@ -13,8 +13,8 @@ import com.naituw.humaninloop.store.CachedRequest
 import com.naituw.humaninloop.store.LocalStore
 import com.naituw.humaninloop.store.OutboxItem
 import com.naituw.humaninloop.store.OutboxKind
+import com.naituw.humaninloop.store.PairingCandidate
 import com.naituw.humaninloop.store.PairingRecord
-import com.naituw.humaninloop.store.TrafficCategory
 import com.naituw.humaninloop.store.TrafficReminder
 import com.naituw.humaninloop.store.TrafficReminderStep
 import com.naituw.humaninloop.store.Vault
@@ -35,66 +35,45 @@ class CoreStoreEngineStorage(
 
     override fun phoneId(): String = vault.phoneId()
 
-    override fun loadBroker(): StoredBrokerSettings? = vault.broker?.let {
-        StoredBrokerSettings(
-            host = it.host,
-            port = it.port,
-            wsPort = it.wsPort,
-            username = it.username,
-            password = it.password,
-            relayUrl = it.relayUrl,
-            lastTransport = it.lastTransport,
+    private fun BrokerSettings.stored() =
+        StoredBrokerSettings(host, port, wsPort, username, password, relayUrl, lastTransport)
+
+    private fun StoredBrokerSettings.persisted() =
+        BrokerSettings(host, port, wsPort, username, password, relayUrl, lastTransport)
+
+    private fun PairingRecord.stored() =
+        StoredPairing(macId, macName, alias, macIcon, iconOverride, m2p, p2m, caps, pairedAtMs)
+
+    private fun StoredPairing.persisted(): PairingRecord {
+        val existing = vault.pairing(macId)
+        return PairingRecord(
+            macId = macId, macName = macName, alias = alias, macIcon = macIcon, iconOverride = iconOverride,
+            phoneId = vault.phoneId(), m2p = m2pKey, p2m = p2mKey, pairedAtMs = pairedAtMs, caps = caps,
+            lastEpoch = existing?.lastEpoch, lastRev = existing?.lastRev, lastMarksRev = existing?.lastMarksRev,
         )
     }
 
+    private fun PendingPairing.persisted() = PairingCandidate(broker.persisted(), record.persisted(), expiresAtMs)
+
+    override fun loadCandidate(): PendingPairing? = vault.candidate?.let {
+        PendingPairing(it.broker.stored(), it.record.stored(), it.expiresAtMs)
+    }
+
+    override fun saveCandidate(candidate: PendingPairing?) {
+        vault.candidate = candidate?.persisted()
+    }
+
+    override fun commitPairing(candidate: PendingPairing) = vault.commitPairing(candidate.persisted())
+    override fun deleteAllMacData() = localStore.forgetAll()
+    override fun loadBroker(): StoredBrokerSettings? = vault.broker?.stored()
     override fun saveBroker(settings: StoredBrokerSettings?) {
-        vault.broker = settings?.let {
-            BrokerSettings(
-                host = it.host,
-                port = it.port,
-                wsPort = it.wsPort,
-                username = it.username,
-                password = it.password,
-                relayUrl = it.relayUrl,
-                lastTransport = it.lastTransport,
-            )
-        }
+        vault.broker = settings?.persisted()
     }
 
-    override fun loadPairings(): List<StoredPairing> = vault.pairings().map { rec ->
-        StoredPairing(
-            macId = rec.macId,
-            macName = rec.macName,
-            alias = rec.alias,
-            macIcon = rec.macIcon,
-            iconOverride = rec.iconOverride,
-            m2pKey = rec.m2p,
-            p2mKey = rec.p2m,
-            caps = rec.caps,
-            pairedAtMs = rec.pairedAtMs,
-        )
-    }
-
-    override fun savePairing(record: StoredPairing) {
-        val existing = vault.pairing(record.macId)
-        vault.savePairing(
-            PairingRecord(
-                macId = record.macId,
-                macName = record.macName,
-                alias = record.alias,
-                macIcon = record.macIcon,
-                iconOverride = record.iconOverride,
-                phoneId = vault.phoneId(),
-                m2p = record.m2pKey,
-                p2m = record.p2mKey,
-                pairedAtMs = record.pairedAtMs,
-                caps = record.caps,
-                lastEpoch = existing?.lastEpoch,
-                lastRev = existing?.lastRev,
-                lastMarksRev = existing?.lastMarksRev,
-            ),
-        )
-    }
+    override fun loadPairings(): List<StoredPairing> = vault.pairings().map { it.stored() }
+    override fun readPairings(): Result<List<StoredPairing>> =
+        vault.readPairings().map { records -> records.map { it.stored() } }
+    override fun savePairing(record: StoredPairing) = vault.savePairing(record.persisted())
 
     override fun deletePairing(macId: String) {
         vault.removePairing(macId)
@@ -157,7 +136,15 @@ class CoreStoreEngineStorage(
         localStore.removeRequest(macId, requestId)
     }
 
-    override fun loadOutbox(): List<StoredOutboxItem> = localStore.outboxItems().mapNotNull { item ->
+    override fun loadOutbox(): List<StoredOutboxItem> = readOutbox(null)
+
+    override fun loadOutbox(pairedMacIds: Set<String>): List<StoredOutboxItem> = readOutbox(pairedMacIds)
+
+    private fun readOutbox(pairedMacIds: Set<String>?) = localStore.outboxItems().mapNotNull { item ->
+        if (pairedMacIds != null && item.macId !in pairedMacIds) {
+            localStore.removeOutbox(item.clientMsgId)
+            return@mapNotNull null
+        }
         val kind = when (item.kind) {
             OutboxKind.ANSWER -> StoredOutboxItem.Kind.ANSWER
             OutboxKind.CONFIRM -> StoredOutboxItem.Kind.CONFIRM
@@ -186,7 +173,7 @@ class CoreStoreEngineStorage(
             StoredOutboxItem.Kind.ANSWER -> AnswerSubmit.TYPE
             StoredOutboxItem.Kind.CONFIRM -> ConfirmDecide.TYPE
         }
-        localStore.saveOutbox(
+        val saved = localStore.saveOutbox(
             OutboxItem(
                 clientMsgId = item.clientMsgId,
                 macId = item.macId,
@@ -197,6 +184,7 @@ class CoreStoreEngineStorage(
                 createdAtMs = item.createdAtMs,
             ),
         )
+        if (!saved) throw BackendException.Unavailable("Cannot save submission")
     }
 
     override fun deleteOutboxItem(clientMsgId: String) {
@@ -212,7 +200,14 @@ class CoreStoreEngineStorage(
             outcome = mapOutcomeFromStore(e.outcome),
             answeredBy = e.by,
             answeredAtMs = e.finishedAtMs,
-            answerSummary = e.confirmInput ?: e.answers.mapNotNull { it.text }.joinToString(" · ").ifEmpty { null },
+            answerSummary = (listOfNotNull(e.confirmChoice, e.confirmInput) + e.answers.mapNotNull { it.text })
+                .joinToString(" · ").ifEmpty { null },
+            answers = e.answers,
+            annotations = e.annotations,
+            attachmentAnnotations = e.attachmentAnnotations,
+            confirmChoice = e.confirmChoice,
+            confirmWireIndex = e.confirmWireIndex,
+            confirmInput = e.confirmInput,
         )
     }
 
@@ -225,7 +220,12 @@ class CoreStoreEngineStorage(
                 request = entry.request,
                 outcome = mapOutcomeToStore(entry.outcome),
                 by = entry.answeredBy,
-                confirmInput = entry.answerSummary,
+                answers = entry.answers,
+                annotations = entry.annotations,
+                attachmentAnnotations = entry.attachmentAnnotations,
+                confirmChoice = entry.confirmChoice,
+                confirmWireIndex = entry.confirmWireIndex,
+                confirmInput = entry.confirmInput,
                 receivedAtMs = entry.request.createdAt,
                 finishedAtMs = entry.answeredAtMs,
             ),
@@ -284,45 +284,31 @@ class CoreStoreEngineStorage(
     }
 
     override fun recordTraffic(brokerHost: String, nowMs: Long, bytesIn: Long, bytesOut: Long, msgsIn: Long, msgsOut: Long) {
-        val broker = TrafficRecord.brokerId(brokerHost)
-        val phoneId = vault.phoneId()
-        var ledger = localStore.trafficLedger()
-        if (bytesOut > 0 || msgsOut > 0) {
-            ledger = ledger.recordLocalTraffic(
-                broker = broker,
-                phoneId = phoneId,
-                outbound = true,
-                wireBytes = bytesOut,
-                payloadBytes = bytesOut,
-                category = TrafficCategory.BROKER,
-                nowMs = nowMs,
-            )
-        }
-        if (bytesIn > 0 || msgsIn > 0) {
-            ledger = ledger.recordLocalTraffic(
-                broker = broker,
-                phoneId = phoneId,
-                outbound = false,
-                wireBytes = bytesIn,
-                payloadBytes = bytesIn,
-                category = TrafficCategory.BROKER,
-                nowMs = nowMs,
-            )
-        }
-        localStore.saveTrafficLedger(ledger)
+        if (bytesOut > 0 || msgsOut > 0) recordPacket(brokerHost, nowMs, true, bytesOut, bytesOut)
+        if (bytesIn > 0 || msgsIn > 0) recordPacket(brokerHost, nowMs, false, bytesIn, bytesIn)
     }
 
-    override fun mergeRemoteTraffic(records: List<TrafficRecord>) {
-        if (records.isEmpty()) return
-        var ledger = localStore.trafficLedger()
-        var anyChanged = false
-        val byBrokerMonth = records.groupBy { it.broker to it.month }
-        for ((key, group) in byBrokerMonth) {
-            val (next, changed) = ledger.merged(group, broker = key.first, month = key.second)
-            ledger = next
-            if (changed) anyChanged = true
+    override fun recordPacket(host: String, nowMs: Long, outbound: Boolean, wireBytes: Long, payloadBytes: Long) {
+        localStore.updateTrafficLedger { ledger ->
+            ledger.recordLocalTraffic(TrafficRecord.brokerId(host), phoneId(), outbound, wireBytes, payloadBytes, nowMs = nowMs)
         }
-        if (anyChanged) localStore.saveTrafficLedger(ledger)
+    }
+
+    override fun classifyAsset(host: String, nowMs: Long, outbound: Boolean, payloadBytes: Long) {
+        localStore.updateTrafficLedger { ledger ->
+            ledger.classifyAsset(TrafficRecord.brokerId(host), outbound, payloadBytes, nowMs)
+        }
+    }
+
+    override fun persistTraffic(): Boolean = localStore.persistTrafficLedger()
+
+    override fun mergeRemoteTraffic(records: List<TrafficRecord>) {
+        val groups = records.groupBy { it.broker to it.month }
+        localStore.updateTrafficLedger { current ->
+            groups.entries.fold(current) { ledger, (key, group) ->
+                ledger.merged(group, broker = key.first, month = key.second).first
+            }
+        }
     }
 
     override fun trafficRecordsForBroker(brokerHost: String, month: String): List<TrafficRecord> =

@@ -71,6 +71,32 @@ class VaultAndSecretStoreTest {
     }
 
     @Test
+    fun activationJournalRecoversBothRecordsAndRollsBackAnInterruptedPairingWrite() {
+        val secrets = InMemorySecretStore()
+        val vault = Vault(secrets)
+        val broker = BrokerSettings("broker.example.com", 8883, 8084, "user", "test")
+        val pending = PairingCandidate(broker, pairing(Bytes.newId(), "Mac", 1L), 120_000L)
+        vault.candidate = pending
+        assertTrue(vault.pairings().isEmpty())
+        val failing = Vault(object : SecretStore by secrets {
+            override fun set(key: String, value: ByteArray) {
+                if (key.startsWith("pairing.")) throw java.io.IOException("Unavailable")
+                secrets.set(key, value)
+            }
+        })
+        assertTrue(runCatching { failing.commitPairing(pending) }.exceptionOrNull() is java.io.IOException)
+        assertNull(vault.broker)
+        assertTrue(vault.pairings().isEmpty())
+        assertEquals(pending, vault.candidate)
+
+        vault.candidate = pending.copy(confirmed = true)
+        val restored = Vault(secrets)
+        assertEquals(broker, restored.broker)
+        assertEquals(listOf(pending.record), restored.pairings())
+        assertNull(restored.candidate)
+    }
+
+    @Test
     fun vaultCrudPairingsBrokerPushDeviceNameAndReinstallDetection() {
         val secrets = InMemorySecretStore()
         val vault = Vault(secrets)

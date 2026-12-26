@@ -3,7 +3,9 @@ package com.naituw.humaninloop.mock
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.AgentLineage
 import com.naituw.humaninloop.engine.AppStore
+import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.BackendException
+import com.naituw.humaninloop.engine.EndAwayResult
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.HistoryOutcome
 import com.naituw.humaninloop.engine.InboxItem
@@ -12,6 +14,8 @@ import com.naituw.humaninloop.engine.InboxFilter
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.PairingStage
 import com.naituw.humaninloop.engine.RequestState
+import com.naituw.humaninloop.engine.SubmissionVerdict
+import com.naituw.humaninloop.engine.UploadSource
 import com.naituw.humaninloop.engine.TaskDraft
 import com.naituw.humaninloop.engine.TaskOptionsState
 import com.naituw.humaninloop.engine.TaskSkillsKey
@@ -113,6 +117,8 @@ class MockBackendTest {
             val failedId = backend.submitAnswer(MockData.HOME_MAC_ID, MockData.REQ_MIGRATION_ID, "send", listOf(AnswerItem(0, listOf(0))))
             assertTrue(backend.requestState(InboxItem.key(MockData.HOME_MAC_ID, MockData.REQ_MIGRATION_ID)) is RequestState.Failed)
             backend.retrySubmission(failedId)
+            assertEquals(listOf(failedId, failedId), backend.submissions.map { it.clientMsgId })
+            assertEquals(SubmissionVerdict.Accepted, backend.submissionVerdict(migration.macId, migration.requestId, failedId))
             assertTrue(backend.state.value.inbox.none { it.requestId == MockData.REQ_MIGRATION_ID })
             assertEquals(5, backend.history().size)
 
@@ -125,6 +131,33 @@ class MockBackendTest {
         } finally {
             scope.cancel()
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun editableRecallLeavesFileBackedEntriesAndOfflineAwayIntact() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val backend = MockBackend(MockScenario.DEMO, scope)
+        val mac = MockData.HOME_MAC_ID
+        val agent = MockData.WORKING_AGENT_KEY
+        try {
+            backend.start()
+            backend.sendInterject(mac, agent, "one")
+            backend.sendInterject(mac, agent, "file", listOf(UploadSource("a", "text/plain", byteArrayOf(1), false)))
+            backend.sendInterject(mac, agent, "two")
+            val taken = backend.recallInterject(mac, agent)
+            assertEquals("one\ntwo", taken.text)
+            assertEquals(2L, taken.recalled)
+            assertEquals(1, taken.pending)
+            assertEquals("file", backend.queryInterject(mac, agent).text)
+            assertEquals(0L, backend.recallInterject(mac, agent).recalled)
+            backend.setAway(mac, true)
+            backend.simulateOfflineMac(mac, true)
+            assertEquals(EndAwayResult.OFFLINE, backend.endAllAwayResults()[mac])
+            assertTrue(backend.state.value.awayOverview.globalMacs.any { it.id == mac })
+        } finally {
+            backend.close()
+            scope.cancel()
         }
     }
 
@@ -166,15 +199,24 @@ class MockBackendTest {
             assertEquals(true, opts.agents.first { it.kind == "claude" }.markPreset)
             assertEquals(false, opts.agents.first { it.kind == "cursor" }.markPreset)
 
-            backend.loadTaskSkills(MockData.HOME_MAC_ID, "ws-sample-app", "codex")
-            val skills = (backend.state.value.taskSkills[TaskSkillsKey(MockData.HOME_MAC_ID, "ws-sample-app", "codex")] as TaskSkillsState.Ready).skills
+            val workspace = opts.workspaces.single { it.label == "SampleApp" }
+            assertEquals(MockData.TODO_PROJECT_SAMPLE_APP, workspace.id)
+            val studio = MockData.taskOptions(MockData.STUDIO_MAC_ID, clock.nowMs())
+            assertEquals(MockData.TODO_PROJECT_STUDIO_LOCAL, studio.workspaces.single { it.label == "SampleApp" }.id)
+            val todo = backend.todoList(MockData.HOME_MAC_ID, workspace.id).pending.first()
+            backend.loadTaskTodos(MockData.HOME_MAC_ID, workspace.id)
+            val key = EngineState.todosKey(MockData.HOME_MAC_ID, workspace.id)
+            assertTrue(backend.state.value.taskTodos.getValue(key).any { it.id == todo.id })
+            backend.loadTaskSkills(MockData.HOME_MAC_ID, workspace.id, "codex")
+            val skills = (backend.state.value.taskSkills[TaskSkillsKey(MockData.HOME_MAC_ID, workspace.id, "codex")] as TaskSkillsState.Ready).skills
             assertTrue(skills.skills.size >= 9)
 
             val taskId = backend.createTask(
                 MockData.HOME_MAC_ID,
                 TaskDraft(
-                    workspaceId = "ws-sample-app",
-                    workspaceName = "SampleApp",
+                    workspaceId = workspace.id,
+                    workspaceName = workspace.label,
+                    todoId = todo.id,
                     agentKind = "codex",
                     agentLabel = "Codex",
                     permission = "default",
@@ -183,6 +225,7 @@ class MockBackendTest {
                 ),
             )
             awaitUntil { backend.state.value.tasks.firstOrNull { it.id == taskId }?.stage == "watching" }
+            assertEquals(todo.id, backend.createdTasks.single().todoId)
             val spawnedKey = backend.state.value.tasks.first { it.id == taskId }.agentKey!!
             assertEquals("P", backend.state.value.marks.mark(MockData.HOME_MAC_ID, spawnedKey)?.glyph)
 
@@ -370,7 +413,7 @@ class MockBackendTest {
             val badPerm = runCatching {
                 backend.createTask(
                     MockData.HOME_MAC_ID,
-                    TaskDraft("ws-sample-app", "SampleApp", "claude", "Claude", permission = "ask", text = "Run"),
+                    TaskDraft(MockData.TODO_PROJECT_SAMPLE_APP, "SampleApp", "claude", "Claude", permission = "ask", text = "Run"),
                 )
             }.exceptionOrNull()
             assertTrue(badPerm is BackendException.Invalid)

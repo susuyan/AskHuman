@@ -226,6 +226,9 @@ data class InterjectClear(
 @Serializable
 data class InterjectQuery(
     val agentKey: String,
+    val clientMsgId: String? = null,
+    val editable: Boolean = false,
+    val take: Boolean = false,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 
@@ -239,6 +242,10 @@ data class InterjectState(
     val agentKey: String,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val pending: Long,
     val text: String? = null,
+    val clientMsgId: String? = null,
+    val editable: Long? = null,
+    val revision: Long? = null,
+    val recalled: Long? = null,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 

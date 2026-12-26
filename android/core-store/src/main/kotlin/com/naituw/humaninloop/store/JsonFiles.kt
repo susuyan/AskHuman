@@ -85,7 +85,7 @@ class JsonFile<T>(
 
     fun remove() {
         lock.withLock {
-            runCatching { file.delete() }
+            Files.deleteIfExists(file.toPath())
         }
     }
 }
@@ -147,7 +147,7 @@ class JsonDirectory<T>(
 
     fun remove(key: String) {
         lock.withLock {
-            runCatching { fileFor(key).delete() }
+            Files.deleteIfExists(fileFor(key).toPath())
         }
     }
 

@@ -216,11 +216,10 @@ class ManagedBrokerConnectionTest {
             assertFalse(result.ok)
             assertNotNull(result.reason)
 
-            // Reconnect immediately fired and re-established a fresh healthy connection.
-            val eventsAfter = mutableListOf<BrokerEvent>()
-            eventsAfter += awaitItem()
-            eventsAfter += awaitItem()
-            assertTrue(eventsAfter.any { it is BrokerEvent.Connected })
+            val closed = awaitItem() as BrokerEvent.Disconnected
+            val connected = awaitItem() as BrokerEvent.Connected
+            assertTrue(closed.attempt < connected.attempt)
+            assertTrue(awaitItem() is BrokerEvent.Subscribed)
             assertEquals(2, client.attempts.size)
             assertFalse("fresh connection clears dropsInbound", client.dropsInbound)
             cancelAndIgnoreRemainingEvents()
@@ -285,6 +284,35 @@ class ManagedBrokerConnectionTest {
     }
 
     @Test
+    fun missingSubackUsesBackoffAndResubscribesOnWake() = runTest {
+        val client = LoopbackBroker(mapOf("u1" to "pw")).makeClient()
+        val dropFirst = object : BrokerClient by client {
+            var dropped = false
+            override fun subscribe(topics: List<String>) {
+                if (dropped) client.subscribe(topics) else dropped = true
+            }
+        }
+        val managed = ManagedBrokerConnection(dropFirst, backgroundScope, { currentTime }, { 0.0 })
+        managed.events.test {
+            managed.start(testConfig().copy(publishTimeoutMs = 500L), "phone1")
+            runCurrent()
+            val first = awaitItem() as BrokerEvent.Connected
+            advanceTimeBy(500L)
+            runCurrent()
+            assertEquals(first.attempt, (awaitItem() as BrokerEvent.Disconnected).attempt)
+            assertTrue(managed.connectionState.value is ConnectionState.Backoff)
+            managed.wakeBackoff()
+            runCurrent()
+            assertTrue(awaitItem() is BrokerEvent.Connected)
+            assertTrue((awaitItem() as BrokerEvent.Subscribed).failed.isEmpty())
+            advanceTimeBy(2_000L)
+            runCurrent()
+            assertTrue(managed.connectionState.value is ConnectionState.Connected)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun subackFailureTransitionsToRefusedAndHaltsRetries() = runTest {
         val broker = LoopbackBroker(mapOf("u1" to "pw"))
         val client = broker.makeClient()
@@ -313,6 +341,12 @@ class ManagedBrokerConnectionTest {
             advanceTimeBy(60_000L)
             runCurrent()
             assertEquals(1, client.attempts.size)
+            managed.wakeBackoff()
+            runCurrent()
+            assertEquals(1, client.attempts.size)
+            managed.reconnectNow()
+            runCurrent()
+            assertEquals(2, client.attempts.size)
             cancelAndIgnoreRemainingEvents()
         }
     }

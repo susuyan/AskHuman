@@ -140,10 +140,24 @@ class LocalStore(
         lock.withLock {
             val current = cachedHistory ?: historyFile.load().orEmpty()
             val kept = current.filter { it.macId != macId }
+            check(historyFile.save(kept)) { "Cannot remove Mac history" }
             cachedHistory = kept
-            historyFile.save(kept)
         }
         removeTitleTimelines { it.macId == macId }
+    }
+
+    /** Clear private Mac data and keep preferences and traffic counters. */
+    fun forgetAll() {
+        drafts.forgetAll()
+        for (dir in listOf(requests.directory, outbox.directory, metas.directory, assets.directory)) {
+            check(!dir.exists() || dir.deleteRecursively()) { "Cannot remove Mac data" }
+        }
+        lock.withLock {
+            java.nio.file.Files.deleteIfExists(historyFile.file.toPath())
+            java.nio.file.Files.deleteIfExists(titleTimelinesFile.file.toPath())
+            cachedHistory = emptyList()
+            cachedTitleTimelines = emptyList()
+        }
     }
 
     // ---- History ----
@@ -219,16 +233,14 @@ class LocalStore(
         return true
     }
 
-    private fun removeTitleTimelines(drop: (SavedTitleTimeline) -> Boolean) {
-        val (changed, kept) = lock.withLock {
-            val saved = loadedTitleTimelinesLocked()
-            val remaining = saved.filterNot(drop)
-            if (remaining.size == saved.size) return@withLock false to remaining
-            cachedTitleTimelines = remaining
-            true to remaining
+    private fun removeTitleTimelines(drop: (SavedTitleTimeline) -> Boolean) = lock.withLock {
+        val saved = loadedTitleTimelinesLocked()
+        val kept = saved.filterNot(drop)
+        if (kept.size == saved.size) return@withLock
+        if (kept.isEmpty()) titleTimelinesFile.remove() else check(titleTimelinesFile.save(kept)) {
+            "Cannot remove title timelines"
         }
-        if (!changed) return
-        if (kept.isEmpty()) titleTimelinesFile.remove() else titleTimelinesFile.save(kept)
+        cachedTitleTimelines = kept
     }
 
     private fun loadedTitleTimelinesLocked(): List<SavedTitleTimeline> {
@@ -309,6 +321,12 @@ class LocalStore(
     fun setTrafficLedgerInMemory(ledger: TrafficLedger) = lock.withLock {
         cachedTrafficLedger = ledger
     }
+
+    fun updateTrafficLedger(update: (TrafficLedger) -> TrafficLedger) = lock.withLock {
+        cachedTrafficLedger = update(trafficLedger())
+    }
+
+    fun persistTrafficLedger(): Boolean = trafficLedgerFile.save(trafficLedger())
 
     fun saveTrafficLedger(ledger: TrafficLedger): Boolean = lock.withLock {
         cachedTrafficLedger = ledger

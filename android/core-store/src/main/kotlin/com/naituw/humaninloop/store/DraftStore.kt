@@ -3,6 +3,7 @@ package com.naituw.humaninloop.store
 import com.naituw.humaninloop.crypto.Bytes
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -84,59 +85,46 @@ class DraftStore(
     }
 
     /** Saves [draft] for [key] synchronously (or removes it when [Draft.isEmpty]). */
-    fun saveDraft(draft: Draft, key: String) {
-        saveDraftInBackground(draft, key)
-        flush()
-    }
+    fun saveDraft(draft: Draft, key: String): Boolean = saveDraftInBackground(draft, key).get()
 
-    /** Updates in-memory cache immediately and writes atomically on the serial I/O thread. */
-    fun saveDraftInBackground(draft: Draft, key: String) {
-        if (draft.isEmpty) {
-            removeDraftInBackground(key)
-            return
-        }
-        lock.withLock {
+    /** The result is true only if this version was written or the empty draft was removed. */
+    fun saveDraftInBackground(draft: Draft, key: String): CompletableFuture<Boolean> {
+        if (draft.isEmpty) return removeDraftInBackground(key)
+        return lock.withLock {
             draftCache[key] = draft
             draftAbsentKeys.remove(key)
             draftExistingFiles?.add(draftFileName(key))
             val gen = (draftGeneration[key] ?: 0L) + 1L
             draftGeneration[key] = gen
-            ioExecutor.execute {
+            writeInBackground {
                 val stillCurrent = lock.withLock { draftGeneration[key] == gen }
-                if (stillCurrent) {
-                    requestDrafts.save(draft, key)
-                }
+                stillCurrent && requestDrafts.save(draft, key)
             }
         }
     }
 
     /** Removes the reply draft and any staged attachment files for [key] synchronously. */
     fun removeDraft(key: String) {
-        removeDraftInBackground(key)
-        flush()
+        check(removeDraftInBackground(key).get()) { "Cannot remove draft" }
     }
 
     /** Moves staged files to a trash sibling synchronously and deletes JSON + trash off-thread. */
-    fun removeDraftInBackground(key: String) {
+    fun removeDraftInBackground(key: String): CompletableFuture<Boolean> {
         val filesDir = draftFiles(key)
         val trashCandidate = File(draftFilesRoot, ".trash-${UUID.randomUUID()}")
-        val trashedDir: File? = if (filesDir.exists() && filesDir.renameTo(trashCandidate)) {
-            trashCandidate
-        } else {
-            null
-        }
-        lock.withLock {
+        val hadFiles = filesDir.exists()
+        val moved = hadFiles && filesDir.renameTo(trashCandidate)
+        return lock.withLock {
             draftCache.remove(key)
             draftAbsentKeys.add(key)
             draftExistingFiles?.remove(draftFileName(key))
             val gen = (draftGeneration[key] ?: 0L) + 1L
             draftGeneration[key] = gen
-            ioExecutor.execute {
-                trashedDir?.deleteRecursively()
+            writeInBackground {
+                val cleaned = !hadFiles || (moved && trashCandidate.deleteRecursively())
                 val stillCurrent = lock.withLock { draftGeneration[key] == gen }
-                if (stillCurrent) {
-                    requestDrafts.remove(key)
-                }
+                if (stillCurrent) requestDrafts.remove(key)
+                cleaned
             }
         }
     }
@@ -150,76 +138,111 @@ class DraftStore(
     fun draftFiles(key: String): File =
         File(draftFilesRoot, Bytes.b64u(key.toByteArray(Charsets.UTF_8)))
 
-    // ---- Interjection drafts ----
+    // ---- Agent composer drafts ----
 
-    private fun interjectKey(macId: String, agentKey: String): String = "$macId|$agentKey"
+    private fun interjectKey(macId: String, agentKey: String) = "$macId|$agentKey"
+
+    // Opening a task from a todo must not replace an unrelated free-form task.
+    private fun taskKey(macId: String, originTodo: String?) =
+        if (originTodo == null) macId else "$macId|${Bytes.sha256Hex(originTodo.toByteArray())}"
+
+    fun interjectFiles(macId: String, agentKey: String): File =
+        draftFiles("interject/${interjectKey(macId, agentKey)}")
+
+    fun taskFiles(macId: String, originTodo: String? = null): File =
+        draftFiles("task/${taskKey(macId, originTodo)}")
 
     fun interjectDraft(macId: String, agentKey: String): InterjectDraft? =
         interjectDrafts.load(interjectKey(macId, agentKey))
 
-    fun saveInterjectDraft(macId: String, draft: InterjectDraft) {
-        val key = interjectKey(macId, draft.agentKey)
-        if (draft.isEmpty) {
-            interjectDrafts.remove(key)
-        } else {
-            interjectDrafts.save(draft, key)
-        }
+    fun saveInterjectDraft(macId: String, draft: InterjectDraft): Boolean {
+        if (!draft.isEmpty) return interjectDrafts.save(draft, interjectKey(macId, draft.agentKey))
+        removeInterjectDraft(macId, draft.agentKey)
+        return true
+    }
+
+    fun saveInterjectDraftInBackground(
+        macId: String,
+        draft: InterjectDraft,
+        files: Map<String, ByteArray>,
+    ): CompletableFuture<Boolean> = writeInBackground {
+        if (draft.isEmpty) saveInterjectDraft(macId, draft)
+        else writeAttachments(interjectFiles(macId, draft.agentKey), files) { saveInterjectDraft(macId, draft) }
     }
 
     fun removeInterjectDraft(macId: String, agentKey: String) {
         interjectDrafts.remove(interjectKey(macId, agentKey))
+        check(interjectFiles(macId, agentKey).deleteRecursively()) { "Cannot remove interjection files" }
     }
 
-    // ---- New-task drafts ----
+    fun newTaskDraft(macId: String, originTodo: String? = null): NewTaskDraft? =
+        taskDrafts.load(taskKey(macId, originTodo))
 
-    fun newTaskDraft(macId: String): NewTaskDraft? = taskDrafts.load(macId)
+    fun saveNewTaskDraft(draft: NewTaskDraft, originTodo: String? = null): Boolean {
+        if (!draft.isEmpty) return taskDrafts.save(draft, taskKey(draft.macId, originTodo))
+        removeNewTaskDraft(draft.macId, originTodo)
+        return true
+    }
 
-    fun saveNewTaskDraft(draft: NewTaskDraft) {
-        if (draft.isEmpty) {
-            taskDrafts.remove(draft.macId)
-        } else {
-            taskDrafts.save(draft, draft.macId)
+    fun saveNewTaskDraftInBackground(
+        draft: NewTaskDraft,
+        files: Map<String, ByteArray>,
+        originTodo: String? = null,
+    ): CompletableFuture<Boolean> = writeInBackground {
+        if (draft.isEmpty) saveNewTaskDraft(draft, originTodo)
+        else writeAttachments(taskFiles(draft.macId, originTodo), files) { saveNewTaskDraft(draft, originTodo) }
+    }
+
+    fun removeNewTaskDraft(macId: String, originTodo: String? = null) {
+        taskDrafts.remove(taskKey(macId, originTodo))
+        check(taskFiles(macId, originTodo).deleteRecursively()) { "Cannot remove task files" }
+    }
+
+    private fun writeInBackground(write: () -> Boolean): CompletableFuture<Boolean> =
+        CompletableFuture.supplyAsync(write, ioExecutor)
+
+    // Keep the previous attachment set intact until the new JSON is durable.
+    private fun writeAttachments(dir: File, files: Map<String, ByteArray>, save: () -> Boolean): Boolean {
+        if (files.keys.any { !Bytes.isValidId(it) }) return false
+        for ((id, data) in files) {
+            val file = File(dir, id)
+            if (!file.isFile && !AtomicFileWriter.writeBytes(file, data)) return false
         }
+        if (!save()) return false
+        if (!dir.exists()) return true
+        val staged = dir.listFiles() ?: return false
+        return staged.all { it.name in files || it.delete() }
     }
 
-    fun removeNewTaskDraft(macId: String) {
-        taskDrafts.remove(macId)
-    }
+    fun forgetMac(macId: String) = forget(macId)
 
-    /** Clears all drafts owned by [macId] (called when a Mac is unpaired). */
-    fun forgetMac(macId: String) {
+    fun forgetAll() = forget(null)
+
+    private fun forget(macId: String?) {
         flush()
-        val prefix = "$macId/"
-        val keysToRemove = ArrayList<String>()
+        fun belongs(key: String) = macId == null || key == macId ||
+            key.startsWith("$macId|") || key.startsWith("$macId/")
+
         lock.withLock {
-            for (k in draftCache.keys) {
-                if (k.startsWith(prefix)) keysToRemove.add(k)
+            for (key in (draftCache.keys + draftGeneration.keys).filter(::belongs)) {
+                draftCache.remove(key)
+                draftGeneration[key] = (draftGeneration[key] ?: 0L) + 1L
+            }
+            draftExistingFiles = null
+            draftAbsentKeys.removeAll(::belongs)
+            for (dir in listOf(requestDrafts.directory, interjectDrafts.directory, taskDrafts.directory, draftFilesRoot)) {
+                if (!dir.exists()) continue
+                for (file in checkNotNull(dir.listFiles()) { "Cannot read draft directory" }) {
+                    val key = Bytes.b64uDecode(file.name.removeSuffix(".json"))?.toString(Charsets.UTF_8)
+                    val owner = key?.removePrefix("interject/")?.removePrefix("task/")
+                    if (macId == null || (owner != null && belongs(owner))) {
+                        check(file.deleteRecursively()) { "Cannot remove draft" }
+                        if (dir == requestDrafts.directory && key != null) {
+                            draftGeneration[key] = (draftGeneration[key] ?: 0L) + 1L
+                        }
+                    }
+                }
             }
         }
-        // Also scan disk for keys that were not yet loaded into draftCache.
-        val files = requestDrafts.directory.listFiles().orEmpty()
-        for (file in files) {
-            if (!file.isFile || !file.name.endsWith(".json")) continue
-            val encoded = file.name.removeSuffix(".json")
-            val decoded = Bytes.b64uDecode(encoded)?.toString(Charsets.UTF_8) ?: continue
-            if (decoded.startsWith(prefix) && decoded !in keysToRemove) {
-                keysToRemove.add(decoded)
-            }
-        }
-        for (key in keysToRemove) {
-            removeDraft(key)
-        }
-
-        // Clean interject drafts belonging to this Mac.
-        val interjectPrefix = "$macId|"
-        for (file in interjectDrafts.directory.listFiles().orEmpty()) {
-            if (!file.isFile || !file.name.endsWith(".json")) continue
-            val decoded = Bytes.b64uDecode(file.name.removeSuffix(".json"))?.toString(Charsets.UTF_8) ?: continue
-            if (decoded.startsWith(interjectPrefix)) {
-                runCatching { file.delete() }
-            }
-        }
-
-        removeNewTaskDraft(macId)
     }
 }

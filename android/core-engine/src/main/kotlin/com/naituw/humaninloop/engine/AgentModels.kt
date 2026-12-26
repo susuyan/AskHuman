@@ -221,6 +221,9 @@ data class WatchState(
     val closed: String? = null,
     val receivedAtMs: Long,
 ) {
+    fun resetStream(reason: String? = null): WatchState =
+        copy(seq = 0L, frame = null, latestHeld = null, closed = reason)
+
     /**
      * Merges a newly arrived lean watch frame (`Hello.leanWatch == true`):
      * - Full `latestText` updates [latestHeld].
@@ -334,6 +337,9 @@ data class InterjectOutcome(
 data class InterjectInfo(
     val pending: Int,
     val text: String?,
+    val editable: Long? = null,
+    val revision: Long? = null,
+    val recalled: Long? = null,
 )
 
 sealed class TaskOptionsState {
@@ -390,6 +396,8 @@ data class TaskProgress(
     val attachmentNames: List<String> = emptyList(),
     val skills: List<String> = emptyList(),
 ) {
+    val launched: Boolean get() = stage == "launched"
+    val unmatched: Boolean get() = stage == "unmatched"
     val hasModelPick: Boolean get() = modelLabel != null || effort != null
     val isFinal: Boolean
         get() = when (stage) {

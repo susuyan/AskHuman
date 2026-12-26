@@ -85,6 +85,7 @@ class HiveMqBrokerClientTest {
                     BrokerEvent.Subscribed(
                         topics = listOf("ah/u1/d/phone1"),
                         failed = listOf("ah/other/d/x"),
+                        attempt = 7L,
                     ),
                     awaitItem(),
                 )
@@ -113,7 +114,6 @@ class HiveMqBrokerClientTest {
             assertEquals(
                 listOf(
                     Triple("ah/u1/d/phone1", "ping-echo-payload".length, true),
-                    Triple("ah/u1/d/phone1", 2048, false),
                 ),
                 sentRecords.toList(),
             )
@@ -239,6 +239,7 @@ class HiveMqBrokerClientTest {
                     BrokerEvent.Subscribed(
                         topics = listOf("ah/u1/d/phone1"),
                         failed = listOf("ah/other/d/x"),
+                        attempt = 11L,
                     ),
                     awaitItem(),
                 )
