@@ -533,6 +533,17 @@ internal suspend fun PhoneEngine.submitAnswerImpl(
     attachmentAnnotations: List<AttachmentAnnotationGroup>,
     wake: Boolean,
 ): String {
+    if (action !in AnswerSubmit.VALID_ACTIONS) {
+        throw BackendException.Invalid("unknown action")
+    }
+    if (directive != null) {
+        if (directive.kind !in AnswerDirective.VALID_KINDS) {
+            throw BackendException.Invalid("unknown directive")
+        }
+        if (directive.scope !in AnswerDirective.VALID_SCOPES) {
+            throw BackendException.Invalid("unknown directive scope")
+        }
+    }
     val item = mutex.withLock {
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
@@ -1056,6 +1067,12 @@ private suspend fun PhoneEngine.onTaskTodos(macId: String, msg: TaskTodos) {
 }
 
 internal suspend fun PhoneEngine.createTaskImpl(macId: String, draft: TaskDraft, progress: (Double) -> Unit): String {
+    if (draft.permission !in TaskCreate.VALID_PERMISSIONS ||
+        (draft.speed != null && draft.agentKind != "codex") ||
+        (draft.allowMax && draft.agentKind != "cursor")
+    ) {
+        throw BackendException.Invalid("invalid")
+    }
     mutex.withLock {
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
@@ -1324,6 +1341,9 @@ private suspend fun PhoneEngine.onProjectTodos(macId: String, list: ProjectTodos
 }
 
 internal suspend fun PhoneEngine.todoApplyImpl(macId: String, operation: TodoOperation): TodoAck {
+    if (operation.op !in TodoOperation.VALID_OPS) {
+        throw BackendException.Invalid("unsupported")
+    }
     val deferred = CompletableDeferred<TodoAck>()
     mutex.withLock {
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
@@ -1518,10 +1538,8 @@ internal suspend fun PhoneEngine.downloadImpl(
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
         if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
         val canPreview = wantPreview && config.supportsAvifPreview && rt.caps.assetPreview && asset.preview
-        val isHtml = asset.mime.equals("text/html", ignoreCase = true) ||
-            asset.name.endsWith(".html", ignoreCase = true) ||
-            asset.name.endsWith(".htm", ignoreCase = true)
-        val canHtml = !canPreview && rt.caps.binary && rt.caps.htmlBlocks && isHtml && asset.size > Wire.ASSET_CHUNK_BYTES
+        val isHtml = asset.mime == "text/html"
+        val canHtml = !canPreview && rt.takesBinary && rt.caps.htmlBlocks && isHtml && asset.size > Wire.ASSET_CHUNK_BYTES
         canPreview to canHtml
     }
 

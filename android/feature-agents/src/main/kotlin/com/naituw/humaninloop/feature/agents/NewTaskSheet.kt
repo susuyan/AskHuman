@@ -111,6 +111,7 @@ import com.naituw.humaninloop.protocol.AgentOption
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.SkillOption
 import com.naituw.humaninloop.protocol.SkillScope
+import com.naituw.humaninloop.protocol.TaskCreate
 import com.naituw.humaninloop.protocol.TaskSpeed
 import com.naituw.humaninloop.protocol.Wire
 import kotlinx.coroutines.Dispatchers
@@ -189,7 +190,7 @@ private fun NewTaskFormContent(
     var selectedEffort by remember(selectedMacId, selectedAgentKind, selectedModelId) { mutableStateOf<String?>(null) }
     var allowMax by remember(selectedMacId, selectedAgentKind) { mutableStateOf(false) }
     var fastSpeed by remember(selectedMacId, selectedAgentKind, selectedModelId) { mutableStateOf(false) }
-    var selectedPermission by remember(selectedMacId) { mutableStateOf("ask") }
+    var selectedPermission by remember(selectedMacId) { mutableStateOf(TaskCreate.PERMISSION_DEFAULT) }
     var selectedTodoId by remember(selectedMacId, initialTodoId) { mutableStateOf(initialTodoId) }
     var presetMark by remember(selectedMacId, selectedAgentKind) { mutableStateOf<MarkView?>(null) }
     var promptField by remember { mutableStateOf(TextFieldValue(initialPrompt)) }
@@ -216,7 +217,8 @@ private fun NewTaskFormContent(
         if (selectedAgentKind == null || opts.agents.none { it.kind == selectedAgentKind }) {
             selectedAgentKind = opts.agents.firstOrNull { it.ready }?.kind ?: opts.agents.firstOrNull()?.kind
         }
-        selectedPermission = opts.permissionMode.ifBlank { "ask" }
+        val effectiveAgent = opts.agents.firstOrNull { it.kind == selectedAgentKind }
+        selectedPermission = AgentCapabilityGating.resolveTaskPermission(opts, effectiveAgent, selectedPermission)
     }
 
     val selectedWorkspace = options?.workspaces?.firstOrNull { it.id == selectedWorkspaceId }
@@ -534,19 +536,50 @@ private fun NewTaskFormContent(
                         }
                     }
 
-                    if (selectedAgent?.permissionSelectable == true) {
-                        val permOptions = listOf(
-                            "ask" to stringResource(DesignR.string.ask_before_acting),
-                            "auto" to stringResource(R.string.agents_perm_auto),
-                            "yolo" to stringResource(R.string.agents_perm_yolo),
-                        )
-                        DropdownPickerRow(
-                            label = stringResource(DesignR.string.permissions),
-                            value = permOptions.firstOrNull { it.first == selectedPermission }?.second
-                                ?: selectedPermission,
-                            options = permOptions,
-                            onSelect = { selectedPermission = it },
-                        )
+                    when (opts.permissionMode) {
+                        "yolo" -> {
+                            AHCard(tint = colors.warning, padding = 12.dp) {
+                                Text(
+                                    text = stringResource(DesignR.string.your_mac_lets_new_tasks_skip_permission_prompts),
+                                    style = AskHumanTextStyles.footnote,
+                                    color = colors.warningInk,
+                                )
+                            }
+                        }
+
+                        "agentDefault" -> {
+                            AHCard(padding = 12.dp) {
+                                Text(
+                                    text = stringResource(DesignR.string.the_agent_asks_before_it_acts_as_its_own_settings_3d0730),
+                                    style = AskHumanTextStyles.footnote,
+                                    color = colors.secondaryForeground,
+                                )
+                            }
+                        }
+
+                        else -> {
+                            if (AgentCapabilityGating.offersPermissionChoice(opts, selectedAgent)) {
+                                val permOptions = listOf(
+                                    TaskCreate.PERMISSION_DEFAULT to stringResource(DesignR.string.ask_before_acting),
+                                    TaskCreate.PERMISSION_YOLO to stringResource(DesignR.string.skip_permission_prompts),
+                                )
+                                DropdownPickerRow(
+                                    label = stringResource(DesignR.string.permissions),
+                                    value = permOptions.firstOrNull { it.first == selectedPermission }?.second
+                                        ?: permOptions.first().second,
+                                    options = permOptions,
+                                    onSelect = { selectedPermission = it },
+                                )
+                            } else {
+                                AHCard(padding = 12.dp) {
+                                    Text(
+                                        text = stringResource(DesignR.string.this_agent_follows_its_own_permission_settings),
+                                        style = AskHumanTextStyles.footnote,
+                                        color = colors.secondaryForeground,
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (workspaceTodos.isNotEmpty()) {
@@ -763,12 +796,16 @@ private fun NewTaskFormContent(
                         Text(err, style = AskHumanTextStyles.footnote, color = colors.dangerInk)
                     }
 
-                    val canSubmit = !submitting &&
-                        selectedMacId != null &&
-                        selectedWorkspace != null &&
-                        selectedAgent != null &&
-                        selectedAgent.ready &&
-                        (promptField.text.isNotBlank() || selectedTodoId != null)
+                    val canSubmit = selectedMacId != null &&
+                        AgentCapabilityGating.canSubmitTask(
+                            options = opts,
+                            hasWorkspace = selectedWorkspace != null,
+                            agent = selectedAgent,
+                            promptText = promptField.text,
+                            selectedTodoId = selectedTodoId,
+                            selectedSkills = selectedSkills,
+                            submitting = submitting,
+                        )
 
                     Button(
                         onClick = {
@@ -800,13 +837,13 @@ private fun NewTaskFormContent(
                                         workspaceName = ws.label,
                                         agentKind = ag.kind,
                                         agentLabel = ag.label,
-                                        permission = selectedPermission,
+                                        permission = AgentCapabilityGating.resolveTaskPermission(opts, ag, selectedPermission),
                                         todoId = selectedTodoId,
                                         model = selectedModelId,
                                         effort = selectedEffort,
                                         modelLabel = ag.models?.firstOrNull { it.id == selectedModelId }?.label,
-                                        speed = if (fastSpeed) TaskSpeed.FAST else null,
-                                        allowMax = allowMax,
+                                        speed = AgentCapabilityGating.resolveTaskSpeed(ag, selectedModelId, fastSpeed),
+                                        allowMax = AgentCapabilityGating.resolveAllowMax(ag, allowMax),
                                         files = attachments.toList(),
                                         skills = selectedSkills.toList(),
                                         mark = if (AgentCapabilityGating.showMarkPresetRow(ag)) presetMark else null,

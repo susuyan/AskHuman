@@ -2,6 +2,7 @@
 
 package com.naituw.humaninloop.protocol
 
+import com.naituw.humaninloop.crypto.Bytes
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -150,7 +151,46 @@ data class TodoOperation(
 
     companion object {
         const val TYPE = Wire.T.TODO_OP
+        const val OP_ADD = "add"
+        const val OP_EDIT = "edit"
+        const val OP_COMPLETE = "complete"
+        const val OP_RESTORE = "restore"
+        const val OP_REMOVE = "remove"
+        const val OP_REORDER = "reorder"
+        const val OP_NOTE = "note"
+        const val OP_RELEASE = "release"
+        const val OP_REMIND = "remind"
+        val VALID_OPS: Set<String> = setOf(
+            OP_ADD,
+            OP_EDIT,
+            OP_COMPLETE,
+            OP_RESTORE,
+            OP_REMOVE,
+            OP_REORDER,
+            OP_NOTE,
+            OP_RELEASE,
+            OP_REMIND,
+        )
     }
+}
+
+/**
+ * Computes the 16-hex-character SHA-256 prefix used by the Mac gateway (`todos_view::project_id`)
+ * to identify a project on the wire in `todo.list.get` and `todo.op`.
+ */
+object TodoProjectId {
+    fun of(key: String): String {
+        val digest = Bytes.sha256(key.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(16)
+        for (i in 0 until 8) {
+            val b = digest[i].toInt() and 0xFF
+            sb.append(HEX_CHARS[b ushr 4])
+            sb.append(HEX_CHARS[b and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    private const val HEX_CHARS = "0123456789abcdef"
 }
 
 @Serializable

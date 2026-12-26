@@ -10,6 +10,9 @@ import com.naituw.humaninloop.protocol.AgentOption
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.SkillOption
 import com.naituw.humaninloop.protocol.SkillScope
+import com.naituw.humaninloop.protocol.TaskCreate
+import com.naituw.humaninloop.protocol.TaskOptions
+import com.naituw.humaninloop.protocol.TaskSpeed
 import com.naituw.humaninloop.protocol.Wire
 
 /**
@@ -362,6 +365,31 @@ object AgentCapabilityGating {
      */
     fun showMarkPresetRow(agent: AgentOption?): Boolean = agent?.markPreset == true
 
+    /**
+     * The phone may offer a permission choice only when the Mac asks per task (`permissionMode == "ask"`)
+     * and the selected Agent supports selectable permissions (`permissionSelectable == true`).
+     */
+    fun offersPermissionChoice(options: TaskOptions?, agent: AgentOption?): Boolean =
+        options?.permissionMode == "ask" && agent?.permissionSelectable == true
+
+    /**
+     * Resolves the exact wire `TaskCreate.permission` value (`"default"` or `"yolo"`), matching
+     * Rust `gateway/tasks.rs` and iOS `TaskComposer.permission(in:)`.
+     */
+    fun resolveTaskPermission(
+        options: TaskOptions?,
+        agent: AgentOption?,
+        chosenPermission: String?,
+    ): String = when (options?.permissionMode) {
+        "yolo" -> TaskCreate.PERMISSION_YOLO
+        "agentDefault" -> TaskCreate.PERMISSION_DEFAULT
+        else -> if (offersPermissionChoice(options, agent) && chosenPermission in TaskCreate.VALID_PERMISSIONS) {
+            chosenPermission!!
+        } else {
+            TaskCreate.PERMISSION_DEFAULT
+        }
+    }
+
     fun availableEfforts(agent: AgentOption?, selectedModelId: String?): List<String> {
         if (agent == null) return emptyList()
         if (selectedModelId != null) {
@@ -370,16 +398,60 @@ object AgentCapabilityGating {
         return agent.defaultModel?.efforts.orEmpty()
     }
 
+    /**
+     * Speed control (`standard` / `fast`) is valid only for Codex tasks when the Mac enables it.
+     */
+    fun offersSpeedControl(agent: AgentOption?): Boolean =
+        agent?.kind == "codex" && agent.speedControl == true
+
     fun supportsFastSpeed(agent: AgentOption?, selectedModelId: String?): Boolean {
-        if (agent == null || agent.speedControl != true) return false
+        if (!offersSpeedControl(agent)) return false
         return if (selectedModelId != null) {
-            agent.models?.firstOrNull { it.id == selectedModelId }?.fastSupported == true
+            agent?.models?.firstOrNull { it.id == selectedModelId }?.fastSupported == true
         } else {
-            agent.defaultModel?.fastSupported == true
+            agent?.defaultModel?.fastSupported == true
         }
     }
 
-    fun supportsMaxMode(agent: AgentOption?): Boolean = agent?.maxControl == true
+    /**
+     * Resolves the wire `TaskCreate.speed` field: `null` for non-Codex or non-speedControl agents,
+     * otherwise `FAST` when enabled on a fast-capable model or `STANDARD`.
+     */
+    fun resolveTaskSpeed(
+        agent: AgentOption?,
+        selectedModelId: String?,
+        fastMode: Boolean,
+    ): TaskSpeed? {
+        if (!offersSpeedControl(agent)) return null
+        return if (fastMode && supportsFastSpeed(agent, selectedModelId)) {
+            TaskSpeed.FAST
+        } else {
+            TaskSpeed.STANDARD
+        }
+    }
+
+    /**
+     * Max mode (`allowMax`) is valid only for Cursor tasks when the Mac enables it.
+     */
+    fun supportsMaxMode(agent: AgentOption?): Boolean =
+        agent?.kind == "cursor" && agent.maxControl == true
+
+    fun resolveAllowMax(agent: AgentOption?, allowMax: Boolean): Boolean =
+        supportsMaxMode(agent) && allowMax
+
+    fun canSubmitTask(
+        options: TaskOptions?,
+        hasWorkspace: Boolean,
+        agent: AgentOption?,
+        promptText: String,
+        selectedTodoId: String?,
+        selectedSkills: List<String>,
+        submitting: Boolean,
+    ): Boolean = !submitting &&
+        options?.enabled == true &&
+        hasWorkspace &&
+        agent?.ready == true &&
+        (promptText.isNotBlank() || selectedTodoId != null || selectedSkills.isNotEmpty())
 
     /**
      * Returns why Session Mark / Title editing is blocked on [mac], or `null` when editing is allowed.

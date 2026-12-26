@@ -251,9 +251,12 @@ enum class AwaySessionMode(val wireValue: String) {
 }
 
 object AwayNote {
+    const val MAX_CHARS: Int = 500
+
     fun clean(raw: String?): String? {
         val trimmed = raw?.trim() ?: return null
-        return trimmed.ifEmpty { null }
+        if (trimmed.isEmpty()) return null
+        return if (trimmed.length <= MAX_CHARS) trimmed else trimmed.take(MAX_CHARS)
     }
 }
 
@@ -267,11 +270,14 @@ data class AnswerDirectiveChoice(
     val wire: AnswerDirective
         get() = when (kind) {
             Kind.AWAY -> AnswerDirective(
-                kind = "away",
-                scope = if (sessionOnly) "session" else "global",
+                kind = AnswerDirective.KIND_AWAY,
+                scope = if (sessionOnly) AnswerDirective.SCOPE_SESSION else AnswerDirective.SCOPE_GLOBAL,
                 note = AwayNote.clean(note),
             )
-            Kind.MUTE -> AnswerDirective(kind = "mute", scope = "session")
+            Kind.MUTE -> AnswerDirective(
+                kind = AnswerDirective.KIND_MUTE,
+                scope = AnswerDirective.SCOPE_SESSION,
+            )
         }
 
     companion object {

@@ -109,6 +109,7 @@ import com.naituw.humaninloop.engine.RequestState
 import com.naituw.humaninloop.engine.SentReceipt
 import com.naituw.humaninloop.engine.UploadSource
 import com.naituw.humaninloop.engine.sessionKey
+import com.naituw.humaninloop.protocol.AnswerSubmit
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
@@ -119,7 +120,6 @@ import com.naituw.humaninloop.protocol.InlineAssetStatus
 import com.naituw.humaninloop.protocol.InlineRef
 import com.naituw.humaninloop.protocol.NoteReplyMode
 import com.naituw.humaninloop.protocol.TodoItem
-import com.naituw.humaninloop.protocol.TodoOperation
 import com.naituw.humaninloop.protocol.Wire
 import com.naituw.humaninloop.store.DraftStore
 import com.naituw.humaninloop.webview.GalleryImageItem
@@ -355,13 +355,18 @@ private fun RequestDetailPageContent(
 
     // Inline project todos
     var projectTodos by remember(primaryItem?.id) { mutableStateOf<List<TodoItem>>(emptyList()) }
-    LaunchedEffect(primaryItem?.id, macState?.caps?.todos, ask?.selectOnly, ask?.listsTodoQueue) {
+    LaunchedEffect(
+        primaryItem?.id,
+        macState?.caps?.todos,
+        macState?.caps?.answerTodos,
+        ask?.selectOnly,
+        ask?.listsTodoQueue,
+    ) {
         val item = primaryItem ?: return@LaunchedEffect
         val curAsk = item.view?.ask ?: return@LaunchedEffect
-        if (macState?.caps?.todos != true || !item.hasProject) return@LaunchedEffect
-        if (curAsk.isNote || (curAsk.selectOnly && !curAsk.listsTodoQueue)) return@LaunchedEffect
+        if (!RequestComposerLogic.shouldLoadInlineTodos(macState?.caps, item.hasProject, curAsk)) return@LaunchedEffect
         runCatching {
-            val loaded = backend.todoList(item.macId, item.summary.project.key)
+            val loaded = backend.todoList(item.macId, RequestComposerLogic.inlineTodoProjectId(item.summary.project.key))
             if (loaded.found) projectTodos = loaded.pending
         }
     }
@@ -684,15 +689,13 @@ private fun RequestDetailPageContent(
                 // Also acknowledge any folded notes on the same session page
                 if (row.notes.isNotEmpty() && row.question != null) {
                     for (note in row.notes) {
-                        val replyText = noteReplies[note.id]?.trim().orEmpty()
+                        val replyText = noteReplies[note.id].orEmpty()
                         runCatching {
                             backend.submitAnswer(
                                 macId = note.macId,
                                 requestId = note.requestId,
-                                action = "submit",
-                                answers = if (replyText.isNotEmpty()) {
-                                    listOf(com.naituw.humaninloop.protocol.AnswerItem(q = 0, text = replyText))
-                                } else emptyList(),
+                                action = AnswerSubmit.ACTION_SEND,
+                                answers = RequestComposerLogic.noteSubmitAnswers(note.view?.ask, replyText),
                             )
                         }
                     }
@@ -701,7 +704,7 @@ private fun RequestDetailPageContent(
                 backend.submitAnswer(
                     macId = item.macId,
                     requestId = item.requestId,
-                    action = "submit",
+                    action = AnswerSubmit.ACTION_SEND,
                     answers = wireAnswers,
                     todoIds = selectedTodoIds.toList(),
                     directive = directive?.wire,
@@ -734,15 +737,13 @@ private fun RequestDetailPageContent(
             submittingLocal = true
             try {
                 for (note in currentRow.notes) {
-                    val replyText = noteReplies[note.id]?.trim().orEmpty()
+                    val replyText = noteReplies[note.id].orEmpty()
                     val noteAnns = if (note.id == primary.id) annotations.map { it.toWireItem() } else emptyList()
                     backend.submitAnswer(
                         macId = note.macId,
                         requestId = note.requestId,
-                        action = "submit",
-                        answers = if (replyText.isNotEmpty()) {
-                            listOf(com.naituw.humaninloop.protocol.AnswerItem(q = 0, text = replyText))
-                        } else emptyList(),
+                        action = AnswerSubmit.ACTION_SEND,
+                        answers = RequestComposerLogic.noteSubmitAnswers(note.view?.ask, replyText),
                         annotations = noteAnns,
                         wake = wakeConfirmed,
                     )
@@ -1272,8 +1273,8 @@ private fun RequestDetailPageContent(
                                                 backend.submitAnswer(
                                                     macId = noteItem.macId,
                                                     requestId = noteItem.requestId,
-                                                    action = "submit",
-                                                    answers = emptyList(),
+                                                    action = AnswerSubmit.ACTION_SEND,
+                                                    answers = RequestComposerLogic.noteSubmitAnswers(noteItem.view?.ask, ""),
                                                 )
                                             }
                                         }
@@ -1469,10 +1470,8 @@ private fun RequestDetailPageContent(
                                                             runCatching {
                                                                 backend.todoApply(
                                                                     primaryItem.macId,
-                                                                    TodoOperation(
-                                                                        clientMsgId = UUID.randomUUID().toString(),
-                                                                        id = primaryItem.summary.project.key,
-                                                                        op = "done",
+                                                                    RequestComposerLogic.buildInlineTodoCompleteOp(
+                                                                        projectKey = primaryItem.summary.project.key,
                                                                         todoId = todo.id,
                                                                     ),
                                                                 )
@@ -1487,10 +1486,8 @@ private fun RequestDetailPageContent(
                                                         runCatching {
                                                             backend.todoApply(
                                                                 primaryItem.macId,
-                                                                TodoOperation(
-                                                                    clientMsgId = UUID.randomUUID().toString(),
-                                                                    id = primaryItem.summary.project.key,
-                                                                    op = "remove",
+                                                                RequestComposerLogic.buildInlineTodoRemoveOp(
+                                                                    projectKey = primaryItem.summary.project.key,
                                                                     todoId = todo.id,
                                                                 ),
                                                             )
@@ -1502,10 +1499,8 @@ private fun RequestDetailPageContent(
                                                         runCatching {
                                                             val ack = backend.todoApply(
                                                                 primaryItem.macId,
-                                                                TodoOperation(
-                                                                    clientMsgId = UUID.randomUUID().toString(),
-                                                                    id = primaryItem.summary.project.key,
-                                                                    op = "add",
+                                                                RequestComposerLogic.buildInlineTodoAddOp(
+                                                                    projectKey = primaryItem.summary.project.key,
                                                                     text = text,
                                                                 ),
                                                             )
@@ -1956,13 +1951,19 @@ private fun RequestDetailPageContent(
                 showCancelConfirm = false
                 scope.launch {
                     for (member in row.members) {
-                        val action = if (member.view?.ask?.isNote == true) "submit" else "cancel"
+                        val isNote = member.view?.ask?.isNote == true
+                        val action = RequestComposerLogic.answerActionForCancel(isNote)
+                        val cancelAnswers = if (isNote) {
+                            RequestComposerLogic.noteSubmitAnswers(member.view?.ask, "")
+                        } else {
+                            emptyList()
+                        }
                         runCatching {
                             backend.submitAnswer(
                                 macId = member.macId,
                                 requestId = member.requestId,
                                 action = action,
-                                answers = emptyList(),
+                                answers = cancelAnswers,
                             )
                         }
                         draftStore?.removeDraftInBackground(member.id)

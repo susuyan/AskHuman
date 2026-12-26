@@ -19,10 +19,10 @@ import com.naituw.humaninloop.protocol.ProjectTodos
 import com.naituw.humaninloop.protocol.TodoDetail
 import com.naituw.humaninloop.protocol.TodoDoneItem
 import com.naituw.humaninloop.protocol.TodoItem
+import com.naituw.humaninloop.protocol.TodoProjectId as ProtocolTodoProjectId
 import com.naituw.humaninloop.protocol.TodoProjectRow
 import com.naituw.humaninloop.protocol.TodoThreadEntry
 import com.naituw.humaninloop.protocol.Wire
-import java.security.MessageDigest
 
 /**
  * Standing of a todo as reported by `TodoDetail.state` and `RefView.state`.
@@ -88,18 +88,7 @@ enum class TodoActivity(val priority: Int) {
  * to identify projects without a repository URL.
  */
 object TodoProjectId {
-    fun of(key: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
-        val sb = StringBuilder(16)
-        for (i in 0 until 8) {
-            val b = digest[i].toInt() and 0xFF
-            sb.append(HEX_CHARS[b ushr 4])
-            sb.append(HEX_CHARS[b and 0x0F])
-        }
-        return sb.toString()
-    }
-
-    private const val HEX_CHARS = "0123456789abcdef"
+    fun of(key: String): String = ProtocolTodoProjectId.of(key)
 }
 
 /**

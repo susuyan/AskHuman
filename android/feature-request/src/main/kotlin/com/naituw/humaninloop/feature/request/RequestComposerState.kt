@@ -1,15 +1,18 @@
 package com.naituw.humaninloop.feature.request
 
+import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
 import com.naituw.humaninloop.engine.EndedRequestBanner
 import com.naituw.humaninloop.engine.InboxItem
 import com.naituw.humaninloop.engine.RequestPageRow
 import com.naituw.humaninloop.protocol.AnnotationItem
 import com.naituw.humaninloop.protocol.AnswerItem
+import com.naituw.humaninloop.protocol.AnswerSubmit
 import com.naituw.humaninloop.protocol.AskView
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
+import com.naituw.humaninloop.protocol.Caps
 import com.naituw.humaninloop.protocol.ConfirmView
 import com.naituw.humaninloop.protocol.HtmlAnnotationEntry as ProtocolHtmlEntry
 import com.naituw.humaninloop.protocol.HtmlAnnotationKind as ProtocolHtmlKind
@@ -21,6 +24,8 @@ import com.naituw.humaninloop.protocol.ImageMarkGeometry as ProtocolImageGeometr
 import com.naituw.humaninloop.protocol.PreviewLimits
 import com.naituw.humaninloop.protocol.QuestionView
 import com.naituw.humaninloop.protocol.TextAttachmentEntry
+import com.naituw.humaninloop.protocol.TodoOperation
+import com.naituw.humaninloop.protocol.TodoProjectId
 import com.naituw.humaninloop.protocol.Wire
 import com.naituw.humaninloop.store.Draft
 import com.naituw.humaninloop.store.DraftAnnotation
@@ -283,6 +288,73 @@ object RequestComposerLogic {
         if (banner == null || banner.staying) return false
         return isTyping || hasSheetOrDialogOpen || isAnnotating
     }
+
+    fun answerActionForCancel(isNote: Boolean): String =
+        if (isNote) AnswerSubmit.ACTION_SEND else AnswerSubmit.ACTION_CANCEL
+
+    /**
+     * Builds the `answers` payload for acknowledging or replying to a note.
+     * Matches iOS `AnswerComposer.noteSubmission`: carries reply text when present, or selects
+     * option 0 ("Received") when acknowledging without text and option 0 exists on the note.
+     */
+    fun noteSubmitAnswers(ask: AskView?, replyText: String): List<AnswerItem> {
+        val trimmed = replyText.trim()
+        if (trimmed.isNotEmpty()) {
+            return listOf(AnswerItem(q = 0, text = trimmed))
+        }
+        return if (ask?.questions?.firstOrNull()?.options?.isNotEmpty() == true) {
+            listOf(AnswerItem(q = 0, sel = listOf(0)))
+        } else {
+            emptyList()
+        }
+    }
+
+    /**
+     * Inline project todos are fetched only when the Mac advertises both `todos` and `answerTodos`
+     * capabilities and the current ask accepts todo picks.
+     */
+    fun shouldLoadInlineTodos(macCaps: Caps?, hasProject: Boolean, ask: AskView?): Boolean {
+        if (macCaps?.todos != true || !macCaps.answerTodos || !hasProject || ask == null) return false
+        return !ask.isNote && (!ask.selectOnly || ask.listsTodoQueue)
+    }
+
+    /**
+     * Wire project ID sent to `todo.list.get` and `todo.op` (first 8 bytes of SHA-256 of project key).
+     */
+    fun inlineTodoProjectId(projectKey: String): String = TodoProjectId.of(projectKey)
+
+    fun buildInlineTodoCompleteOp(
+        projectKey: String,
+        todoId: String,
+        clientMsgId: String = Bytes.newMsgId(),
+    ): TodoOperation = TodoOperation(
+        clientMsgId = clientMsgId,
+        id = inlineTodoProjectId(projectKey),
+        op = TodoOperation.OP_COMPLETE,
+        todoId = todoId,
+    )
+
+    fun buildInlineTodoRemoveOp(
+        projectKey: String,
+        todoId: String,
+        clientMsgId: String = Bytes.newMsgId(),
+    ): TodoOperation = TodoOperation(
+        clientMsgId = clientMsgId,
+        id = inlineTodoProjectId(projectKey),
+        op = TodoOperation.OP_REMOVE,
+        todoId = todoId,
+    )
+
+    fun buildInlineTodoAddOp(
+        projectKey: String,
+        text: String,
+        clientMsgId: String = Bytes.newMsgId(),
+    ): TodoOperation = TodoOperation(
+        clientMsgId = clientMsgId,
+        id = inlineTodoProjectId(projectKey),
+        op = TodoOperation.OP_ADD,
+        text = text,
+    )
 
     fun toggleOptionSelection(
         current: Set<Int>,

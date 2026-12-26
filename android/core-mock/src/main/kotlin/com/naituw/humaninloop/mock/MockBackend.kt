@@ -36,6 +36,7 @@ import com.naituw.humaninloop.protocol.AgentView
 import com.naituw.humaninloop.protocol.AnnotationItem
 import com.naituw.humaninloop.protocol.AnswerDirective
 import com.naituw.humaninloop.protocol.AnswerItem
+import com.naituw.humaninloop.protocol.AnswerSubmit
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AwayGlobal
@@ -59,15 +60,16 @@ import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.SessionTitleLayer
 import com.naituw.humaninloop.protocol.SessionTitleView
 import com.naituw.humaninloop.protocol.SlotInfo
+import com.naituw.humaninloop.protocol.TaskCreate
 import com.naituw.humaninloop.protocol.TodoAck
 import com.naituw.humaninloop.protocol.TodoDetail
 import com.naituw.humaninloop.protocol.TodoDetailProject
 import com.naituw.humaninloop.protocol.TodoDoneItem
 import com.naituw.humaninloop.protocol.TodoItem
 import com.naituw.humaninloop.protocol.TodoOperation
+import com.naituw.humaninloop.protocol.TodoProjectId
 import com.naituw.humaninloop.protocol.TodoProjectRow
 import com.naituw.humaninloop.protocol.TodoProjects
-import com.naituw.humaninloop.protocol.TodoThreadAnswer
 import com.naituw.humaninloop.protocol.TodoThreadEntry
 import com.naituw.humaninloop.protocol.Wire
 import kotlinx.coroutines.CoroutineScope
@@ -531,6 +533,17 @@ class MockBackend(
         attachmentAnnotations: List<AttachmentAnnotationGroup>,
         wake: Boolean,
     ): String {
+        if (action !in AnswerSubmit.VALID_ACTIONS) {
+            throw BackendException.Invalid("unknown action")
+        }
+        if (directive != null) {
+            if (directive.kind !in AnswerDirective.VALID_KINDS) {
+                throw BackendException.Invalid("unknown directive")
+            }
+            if (directive.scope !in AnswerDirective.VALID_SCOPES) {
+                throw BackendException.Invalid("unknown directive scope")
+            }
+        }
         val clientMsgId = Bytes.newMsgId()
         val item = mutex.withLock {
             requireOnlineMacLocked(macId)
@@ -903,6 +916,12 @@ class MockBackend(
     }
 
     override suspend fun createTask(macId: String, draft: TaskDraft, progress: (Double) -> Unit): String {
+        if (draft.permission !in TaskCreate.VALID_PERMISSIONS ||
+            (draft.speed != null && draft.agentKind != "codex") ||
+            (draft.allowMax && draft.agentKind != "cursor")
+        ) {
+            throw BackendException.Invalid("invalid")
+        }
         mutex.withLock { requireOnlineMacLocked(macId) }
         if (draft.files.isNotEmpty()) {
             progress(0.5)
@@ -1105,10 +1124,18 @@ class MockBackend(
         )
     }
 
+    private fun resolveMockTodoProjectId(projectId: String): String = when (projectId) {
+        TodoProjectId.of("proj-sample-app") -> MockData.TODO_PROJECT_SAMPLE_APP
+        TodoProjectId.of("proj-billing") -> MockData.TODO_PROJECT_BILLING
+        TodoProjectId.of("proj-docs") -> MockData.TODO_PROJECT_DOCS
+        else -> projectId
+    }
+
     override suspend fun todoList(macId: String, projectId: String): ProjectTodos = mutex.withLock {
         val mac = requireOnlineMacLocked(macId)
         if (!mac.caps.todos) throw BackendException.Rejected("unsupported")
-        val base = todoListsByKey["$macId|$projectId"]
+        val resolvedId = resolveMockTodoProjectId(projectId)
+        val base = todoListsByKey["$macId|$resolvedId"]
             ?: ProjectTodos(id = projectId, found = false, rev = todoRev, name = projectId)
         applyCollabOverlayLocked(base)
     }
@@ -1125,20 +1152,21 @@ class MockBackend(
             if (!mac.caps.todos) throw BackendException.Rejected("unsupported")
             todoAcksByMsgId[operation.clientMsgId]?.let { return@withLock it }
 
-            val key = "$macId|${operation.id}"
+            val resolvedId = resolveMockTodoProjectId(operation.id)
+            val key = "$macId|$resolvedId"
             val current = todoListsByKey[key] ?: return@withLock TodoAck(operation.clientMsgId, "notFound")
             var pending = current.pending.toMutableList()
             var history = current.history.toMutableList()
             var createdTodoId: String? = operation.todoId
 
             when (operation.op) {
-                "add" -> {
+                TodoOperation.OP_ADD -> {
                     seq += 1L
                     val newId = "todo-new-$seq"
                     createdTodoId = newId
                     pending.add(TodoItem(newId, operation.text.orEmpty(), clock.nowMs(), auto = operation.auto == true))
                 }
-                "edit" -> {
+                TodoOperation.OP_EDIT -> {
                     val idx = pending.indexOfFirst { it.id == operation.todoId }
                     if (idx < 0) return@withLock TodoAck(operation.clientMsgId, "notFound")
                     val old = pending[idx]
@@ -1147,64 +1175,48 @@ class MockBackend(
                         auto = operation.auto ?: old.auto,
                     )
                 }
-                "complete", "done" -> {
+                TodoOperation.OP_COMPLETE -> {
                     val idx = pending.indexOfFirst { it.id == operation.todoId }
                     if (idx < 0) return@withLock TodoAck(operation.clientMsgId, "notFound")
                     val item = pending.removeAt(idx)
                     history.add(0, TodoDoneItem(item.id, item.text, item.createdAtMs, clock.nowMs(), item.agent, item.att))
                 }
-                "restore" -> {
+                TodoOperation.OP_RESTORE -> {
                     val idx = history.indexOfFirst { it.id == operation.todoId }
                     if (idx < 0) return@withLock TodoAck(operation.clientMsgId, "notFound")
                     val item = history.removeAt(idx)
                     pending.add(TodoItem(item.id, item.text, item.createdAtMs, item.agent, att = item.att))
                 }
-                "remove", "delete" -> {
+                TodoOperation.OP_REMOVE -> {
                     val removedP = pending.removeAll { it.id == operation.todoId }
                     val removedH = history.removeAll { it.id == operation.todoId }
                     if (!removedP && !removedH) return@withLock TodoAck(operation.clientMsgId, "notFound")
                 }
-                "reorder" -> {
+                TodoOperation.OP_REORDER -> {
                     val order = operation.order.orEmpty()
                     val byId = pending.associateBy { it.id }
                     val reordered = order.mapNotNull { byId[it] } + pending.filterNot { it.id in order }
                     pending = reordered.toMutableList()
                 }
-                "claim" -> {
-                    val tid = operation.todoId ?: return@withLock TodoAck(operation.clientMsgId, "notFound")
-                    val prev = todoCollabById[tid] ?: MockTodoCollab()
-                    todoCollabById[tid] = prev.copy(claimedBy = deviceName, claimUntilMs = clock.nowMs() + 3_600_000L)
-                }
-                "release" -> {
+                TodoOperation.OP_RELEASE -> {
                     val tid = operation.todoId ?: return@withLock TodoAck(operation.clientMsgId, "notFound")
                     val prev = todoCollabById[tid] ?: MockTodoCollab()
                     todoCollabById[tid] = prev.copy(claimedBy = null, claimUntilMs = 0L)
                 }
-                "remind", "reminder" -> {
+                TodoOperation.OP_REMIND -> {
                     val tid = operation.todoId ?: return@withLock TodoAck(operation.clientMsgId, "notFound")
+                    val on = operation.on ?: return@withLock TodoAck(operation.clientMsgId, "rejected", reason = "invalid")
                     val prev = todoCollabById[tid] ?: MockTodoCollab()
-                    todoCollabById[tid] = prev.copy(reminderOnly = operation.on ?: !prev.reminderOnly)
+                    todoCollabById[tid] = prev.copy(reminderOnly = on)
                 }
-                "note" -> {
+                TodoOperation.OP_NOTE -> {
                     val tid = operation.todoId ?: return@withLock TodoAck(operation.clientMsgId, "notFound")
                     val prev = todoCollabById[tid] ?: MockTodoCollab()
                     seq += 1L
                     val entry = TodoThreadEntry("entry-human-$seq", clock.nowMs(), human = true, kind = "note", text = operation.text.orEmpty())
                     todoCollabById[tid] = prev.copy(thread = prev.thread + entry)
                 }
-                "answer" -> {
-                    val tid = operation.todoId ?: return@withLock TodoAck(operation.clientMsgId, "notFound")
-                    val prev = todoCollabById[tid] ?: MockTodoCollab()
-                    val updatedThread = prev.thread.map { e ->
-                        if (e.kind == "question" && e.answer == null) {
-                            e.copy(answer = TodoThreadAnswer(clock.nowMs(), human = true, text = operation.text))
-                        } else {
-                            e
-                        }
-                    }
-                    todoCollabById[tid] = prev.copy(thread = updatedThread)
-                }
-                else -> return@withLock TodoAck(operation.clientMsgId, "rejected", reason = "unknown op ${operation.op}")
+                else -> return@withLock TodoAck(operation.clientMsgId, "rejected", reason = "unsupported")
             }
 
             todoRev += 1L

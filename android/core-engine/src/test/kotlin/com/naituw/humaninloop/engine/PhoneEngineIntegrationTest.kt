@@ -11,14 +11,18 @@ import com.naituw.humaninloop.protocol.AgentsSnapshot
 import com.naituw.humaninloop.protocol.AhEnvelope
 import com.naituw.humaninloop.protocol.AhJson
 import com.naituw.humaninloop.protocol.AnswerAck
+import com.naituw.humaninloop.protocol.AnswerDirective
 import com.naituw.humaninloop.protocol.AnswerItem
 import com.naituw.humaninloop.protocol.AnswerSubmit
 import com.naituw.humaninloop.protocol.AskView
 import com.naituw.humaninloop.protocol.AssetChunk
 import com.naituw.humaninloop.protocol.AssetError
 import com.naituw.humaninloop.protocol.AssetGet
+import com.naituw.humaninloop.protocol.AssetLinkGet
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AwayGlobal
+import com.naituw.humaninloop.protocol.AwaySessionSet
+import com.naituw.humaninloop.protocol.AwaySessionSetting
 import com.naituw.humaninloop.protocol.AwaySet
 import com.naituw.humaninloop.protocol.AwayState
 import com.naituw.humaninloop.protocol.CanInterject
@@ -28,12 +32,16 @@ import com.naituw.humaninloop.protocol.ConfirmChoiceView
 import com.naituw.humaninloop.protocol.ConfirmDecide
 import com.naituw.humaninloop.protocol.ConfirmDetailView
 import com.naituw.humaninloop.protocol.ConfirmView
+import com.naituw.humaninloop.protocol.FollowSet
 import com.naituw.humaninloop.protocol.Hello
 import com.naituw.humaninloop.protocol.HelloAck
+import com.naituw.humaninloop.protocol.HistoryExchangeGet
 import com.naituw.humaninloop.protocol.HtmlChunk
 import com.naituw.humaninloop.protocol.HtmlGet
 import com.naituw.humaninloop.protocol.InboxSnapshot
 import com.naituw.humaninloop.protocol.InterjectAck
+import com.naituw.humaninloop.protocol.InterjectClear
+import com.naituw.humaninloop.protocol.InterjectQuery
 import com.naituw.humaninloop.protocol.InterjectSend
 import com.naituw.humaninloop.protocol.MarkEntry
 import com.naituw.humaninloop.protocol.MarkView
@@ -46,13 +54,18 @@ import com.naituw.humaninloop.protocol.PairCode
 import com.naituw.humaninloop.protocol.PairDone
 import com.naituw.humaninloop.protocol.PairPending
 import com.naituw.humaninloop.protocol.PairRequest
+import com.naituw.humaninloop.protocol.Ping
 import com.naituw.humaninloop.protocol.Plain
+import com.naituw.humaninloop.protocol.Pong
 import com.naituw.humaninloop.protocol.Presence
 import com.naituw.humaninloop.protocol.ProjectRef
 import com.naituw.humaninloop.protocol.ProjectTodos
 import com.naituw.humaninloop.protocol.QuestionView
+import com.naituw.humaninloop.protocol.RequestAck
+import com.naituw.humaninloop.protocol.RequestGet
 import com.naituw.humaninloop.protocol.RequestNew
 import com.naituw.humaninloop.protocol.RequestResolved
+import com.naituw.humaninloop.protocol.RequestSeen
 import com.naituw.humaninloop.protocol.RequestSummary
 import com.naituw.humaninloop.protocol.RequestView
 import com.naituw.humaninloop.protocol.Resync
@@ -67,8 +80,13 @@ import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.SessionTitleLayer
 import com.naituw.humaninloop.protocol.SessionTitleView
 import com.naituw.humaninloop.protocol.SlotInfo
+import com.naituw.humaninloop.protocol.SlotTake
 import com.naituw.humaninloop.protocol.TaskCreate
+import com.naituw.humaninloop.protocol.TaskOptionsGet
+import com.naituw.humaninloop.protocol.TaskSkillsGet
+import com.naituw.humaninloop.protocol.TaskSpeed
 import com.naituw.humaninloop.protocol.TaskStatus
+import com.naituw.humaninloop.protocol.TaskTodosGet
 import com.naituw.humaninloop.protocol.TodoAck
 import com.naituw.humaninloop.protocol.TodoDetail
 import com.naituw.humaninloop.protocol.TodoDetailProject
@@ -82,8 +100,10 @@ import com.naituw.humaninloop.protocol.TodoProjectsGet
 import com.naituw.humaninloop.protocol.TodoWatch
 import com.naituw.humaninloop.protocol.TrafficRecord
 import com.naituw.humaninloop.protocol.TrafficSync
+import com.naituw.humaninloop.protocol.Unpair
 import com.naituw.humaninloop.protocol.UploadAck
 import com.naituw.humaninloop.protocol.UploadBegin
+import com.naituw.humaninloop.protocol.UploadCancel
 import com.naituw.humaninloop.protocol.UploadChunk
 import com.naituw.humaninloop.protocol.WatchClose
 import com.naituw.humaninloop.protocol.WatchFrame
@@ -176,6 +196,7 @@ class PhoneEngineIntegrationTest {
         var phoneBinary = false
         val receivedTypes = CopyOnWriteArrayList<String>()
         val receivedPlains = CopyOnWriteArrayList<Plain>()
+        val wireViolations = CopyOnWriteArrayList<String>()
         val receivedUploads = HashMap<String, ByteArray>()
         val uploadAckCountByUpload = HashMap<String, Int>()
         private val uploadBuffers = HashMap<String, MutableMap<Long, ByteArray>>()
@@ -302,6 +323,7 @@ class PhoneEngineIntegrationTest {
                 val blobBytes = (opened as? OpenedMessage.Blob)?.bytes
                 receivedTypes.add(plain.t)
                 receivedPlains.add(plain)
+                validateIncomingWire(plain, blobBytes, frame.binary)
 
                 when (plain.t) {
                     Hello.TYPE -> {
@@ -374,9 +396,201 @@ class PhoneEngineIntegrationTest {
             }
         }
 
+        /**
+         * Strictly validates every outgoing phone->Mac message against Rust `src-tauri/src/ios/gateway/`
+         * match arms so any verb/enum/field drift immediately records a violation.
+         */
+        private fun validateIncomingWire(plain: Plain, blobBytes: ByteArray?, frameBinary: Boolean) {
+            fun record(msg: String) {
+                wireViolations.add("${plain.t}: $msg")
+            }
+            when (plain.t) {
+                Hello.TYPE -> {
+                    val h = plain.body(Hello.serializer(), Hello.TYPE)
+                    if (frameBinary) record("hello must always be JSON")
+                    if (h.proto != Wire.PROTO) record("invalid proto=${h.proto}")
+                    if (h.platform !in setOf("ios", "android")) record("invalid platform=${h.platform}")
+                }
+                Resync.TYPE -> {
+                    val r = plain.body(Resync.serializer(), Resync.TYPE)
+                    if (r.stream !in setOf("inbox", "agents")) record("unknown resync.stream=${r.stream}")
+                }
+                AnswerSubmit.TYPE -> {
+                    val s = plain.body(AnswerSubmit.serializer(), AnswerSubmit.TYPE)
+                    if (s.action !in AnswerSubmit.VALID_ACTIONS) record("unknown action=${s.action}")
+                    s.directive?.let { d ->
+                        if (d.kind !in AnswerDirective.VALID_KINDS) record("unknown directive=${d.kind}")
+                        if (d.scope !in AnswerDirective.VALID_SCOPES) record("unknown directive scope=${d.scope}")
+                    }
+                }
+                ConfirmDecide.TYPE -> {
+                    val c = plain.body(ConfirmDecide.serializer(), ConfirmDecide.TYPE)
+                    if (!c.dismiss && c.wireIndex == null) record("missing wireIndex when dismiss=false")
+                }
+                RequestGet.TYPE -> {
+                    val r = plain.body(RequestGet.serializer(), RequestGet.TYPE)
+                    if (r.requestId.isBlank()) record("blank requestId")
+                }
+                RequestAck.TYPE -> {
+                    val r = plain.body(RequestAck.serializer(), RequestAck.TYPE)
+                    if (r.requestId.isBlank()) record("blank requestId")
+                }
+                RequestSeen.TYPE -> {
+                    val r = plain.body(RequestSeen.serializer(), RequestSeen.TYPE)
+                    if (r.requestId.isBlank()) record("blank requestId")
+                }
+                FollowSet.TYPE -> {
+                    val f = plain.body(FollowSet.serializer(), FollowSet.TYPE)
+                    if (f.agentKey.isBlank()) record("blank agentKey")
+                }
+                WatchOpen.TYPE -> {
+                    val w = plain.body(WatchOpen.serializer(), WatchOpen.TYPE)
+                    if (w.agentKey.isBlank()) record("blank agentKey")
+                }
+                WatchClose.TYPE -> {
+                    val w = plain.body(WatchClose.serializer(), WatchClose.TYPE)
+                    if (w.agentKey.isBlank()) record("blank agentKey")
+                }
+                InterjectSend.TYPE -> {
+                    val ij = plain.body(InterjectSend.serializer(), InterjectSend.TYPE)
+                    if (ij.clientMsgId.isBlank() || ij.agentKey.isBlank()) record("blank clientMsgId/agentKey")
+                    if (ij.text.trim().isEmpty() && ij.files.isEmpty()) record("empty interject")
+                }
+                InterjectClear.TYPE -> {
+                    val ij = plain.body(InterjectClear.serializer(), InterjectClear.TYPE)
+                    if (ij.clientMsgId.isBlank() || ij.agentKey.isBlank()) record("blank clientMsgId/agentKey")
+                }
+                InterjectQuery.TYPE -> {
+                    val ij = plain.body(InterjectQuery.serializer(), InterjectQuery.TYPE)
+                    if (ij.agentKey.isBlank()) record("blank agentKey")
+                }
+                TaskOptionsGet.TYPE -> {
+                    plain.body(TaskOptionsGet.serializer(), TaskOptionsGet.TYPE)
+                }
+                TaskTodosGet.TYPE -> {
+                    val t = plain.body(TaskTodosGet.serializer(), TaskTodosGet.TYPE)
+                    if (t.workspaceId.isBlank()) record("blank workspaceId")
+                }
+                TaskSkillsGet.TYPE -> {
+                    val t = plain.body(TaskSkillsGet.serializer(), TaskSkillsGet.TYPE)
+                    if (t.workspaceId.isBlank() || t.agentKind.isBlank()) record("blank workspaceId/agentKind")
+                }
+                TaskCreate.TYPE -> {
+                    val tc = plain.body(TaskCreate.serializer(), TaskCreate.TYPE)
+                    if (tc.permission !in TaskCreate.VALID_PERMISSIONS) record("invalid permission=${tc.permission}")
+                    if (tc.speed != null && tc.agentKind != "codex") record("speed only allowed for codex")
+                    if (tc.allowMax == true && tc.agentKind != "cursor") record("allowMax only allowed for cursor")
+                    if (tc.agentKind.isBlank() || tc.workspaceId.isBlank()) record("blank agentKind/workspaceId")
+                    if (tc.text.trim().isEmpty() && tc.todoId == null && tc.skills.isEmpty()) record("empty task")
+                }
+                SlotTake.TYPE -> {
+                    val s = plain.body(SlotTake.serializer(), SlotTake.TYPE)
+                    if (s.clientMsgId.isBlank()) record("blank clientMsgId")
+                }
+                AwaySet.TYPE -> {
+                    val a = plain.body(AwaySet.serializer(), AwaySet.TYPE)
+                    if (a.clientMsgId.isBlank()) record("blank clientMsgId")
+                    if ((a.note?.length ?: 0) > AwayNote.MAX_CHARS) record("away note exceeds 500 chars")
+                }
+                AwaySessionSet.TYPE -> {
+                    val a = plain.body(AwaySessionSet.serializer(), AwaySessionSet.TYPE)
+                    if (a.clientMsgId.isBlank()) record("blank clientMsgId")
+                    if (a.sessionId.trim().isEmpty() || a.sessionId.length > 256) record("invalid sessionId")
+                    if (a.setting !in setOf("follow", "away", "mute", "normal")) record("invalid setting=${a.setting}")
+                    if ((a.note?.length ?: 0) > AwayNote.MAX_CHARS) record("session away note exceeds 500 chars")
+                }
+                SessionEdit.TYPE -> {
+                    val e = plain.body(SessionEdit.serializer(), SessionEdit.TYPE)
+                    if (e.clientMsgId.isBlank() || e.agentKey.isBlank()) record("blank clientMsgId/agentKey")
+                    if (e.op != SessionEditOp.SET_MARK && e.op != SessionEditOp.SET_TITLE) record("invalid op=${e.op}")
+                }
+                TodoProjectsGet.TYPE -> {
+                    plain.body(TodoProjectsGet.serializer(), TodoProjectsGet.TYPE)
+                }
+                TodoListGet.TYPE -> {
+                    val g = plain.body(TodoListGet.serializer(), TodoListGet.TYPE)
+                    if (g.id.isBlank()) record("blank id")
+                }
+                TodoOperation.TYPE -> {
+                    val op = plain.body(TodoOperation.serializer(), TodoOperation.TYPE)
+                    val hasId = !op.todoId.isNullOrEmpty()
+                    val text = op.text?.trim().orEmpty()
+                    when (op.op) {
+                        TodoOperation.OP_ADD -> if (text.isEmpty() || '\u0000' in text) record("invalid add text")
+                        TodoOperation.OP_EDIT -> if (!hasId || text.isEmpty() || '\u0000' in text) record("invalid edit")
+                        TodoOperation.OP_COMPLETE,
+                        TodoOperation.OP_RESTORE,
+                        TodoOperation.OP_REMOVE,
+                        TodoOperation.OP_RELEASE -> if (!hasId) record("missing todoId for ${op.op}")
+                        TodoOperation.OP_NOTE -> if (!hasId || text.isEmpty() || '\u0000' in text) record("invalid note")
+                        TodoOperation.OP_REMIND -> if (!hasId || op.on == null) record("invalid remind")
+                        TodoOperation.OP_REORDER -> if (op.order == null) record("missing order for reorder")
+                        else -> record("unsupported op=${op.op}")
+                    }
+                }
+                TodoGet.TYPE -> {
+                    val g = plain.body(TodoGet.serializer(), TodoGet.TYPE)
+                    if (g.todoId.isBlank()) record("blank todoId")
+                }
+                TodoWatch.TYPE -> {
+                    plain.body(TodoWatch.serializer(), TodoWatch.TYPE)
+                }
+                SessionHistoryGet.TYPE -> {
+                    val h = plain.body(SessionHistoryGet.serializer(), SessionHistoryGet.TYPE)
+                    if (h.reqId.isBlank() || h.agentKey.isBlank()) record("blank reqId/agentKey")
+                    if (h.limit !in 1..Wire.SESSION_HISTORY_PAGE_MAX) record("invalid limit=${h.limit}")
+                }
+                HistoryExchangeGet.TYPE -> {
+                    val h = plain.body(HistoryExchangeGet.serializer(), HistoryExchangeGet.TYPE)
+                    if (h.reqId.isBlank() || h.id.isBlank()) record("blank reqId/id")
+                }
+                AssetGet.TYPE -> {
+                    val a = plain.body(AssetGet.serializer(), AssetGet.TYPE)
+                    if (!Bytes.isValidId(a.assetId)) record("invalid assetId=${a.assetId}")
+                    if (a.variant != null && a.variant != "preview") record("invalid variant=${a.variant}")
+                    if (a.count !in 1L..Wire.MAX_ASSET_CHUNKS_PER_GET.toLong()) record("invalid count=${a.count}")
+                }
+                HtmlGet.TYPE -> {
+                    val h = plain.body(HtmlGet.serializer(), HtmlGet.TYPE)
+                    if (!Bytes.isValidId(h.assetId)) record("invalid assetId=${h.assetId}")
+                    if (h.ranges.size > 128) record("too many ranges=${h.ranges.size}")
+                }
+                AssetLinkGet.TYPE -> {
+                    val a = plain.body(AssetLinkGet.serializer(), AssetLinkGet.TYPE)
+                    if (a.reqId.isBlank() || !Bytes.isValidId(a.assetId) || a.refKey.isBlank()) record("invalid link.get")
+                }
+                UploadBegin.TYPE -> {
+                    val u = plain.body(UploadBegin.serializer(), UploadBegin.TYPE)
+                    if (!Bytes.isValidId(u.uploadId)) record("invalid uploadId=${u.uploadId}")
+                    if (u.chunks <= 0L || u.sha256.length != 64) record("invalid chunks/sha256")
+                    val scopeCount = listOfNotNull(u.scope.requestId, u.scope.agentKey, u.scope.taskId).size
+                    if (scopeCount != 1) record("upload scope must have exactly 1 target, got $scopeCount")
+                }
+                UploadChunk.TYPE -> {
+                    if (blobBytes != null) {
+                        val bObj = plain.b as kotlinx.serialization.json.JsonObject
+                        if ("data" in bObj) record("blob upload.chunk header must omit 'data'")
+                    }
+                    val c = plain.body(UploadChunk.serializer(), UploadChunk.TYPE)
+                    if (!Bytes.isValidId(c.uploadId)) record("invalid uploadId=${c.uploadId}")
+                }
+                UploadCancel.TYPE -> {
+                    val c = plain.body(UploadCancel.serializer(), UploadCancel.TYPE)
+                    if (!Bytes.isValidId(c.uploadId)) record("invalid uploadId=${c.uploadId}")
+                }
+                TrafficSync.TYPE -> {
+                    val t = plain.body(TrafficSync.serializer(), TrafficSync.TYPE)
+                    if (t.records.any { it.deviceKind != "phone" }) record("non-phone deviceKind in traffic.usage")
+                }
+                PairDone.TYPE, Ping.TYPE, Pong.TYPE, Unpair.TYPE -> Unit
+                else -> record("unknown client->Mac message type")
+            }
+        }
+
         fun close() {
             pumpJob?.cancel()
             client.close()
+            assertTrue("Wire contract violations: $wireViolations", wireViolations.isEmpty())
         }
     }
 
@@ -729,6 +943,7 @@ class PhoneEngineIntegrationTest {
             mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 11L, request = bgReq, full = true))
             awaitUntil { events.any { it is EngineEvent.RequestArrived && it.requestId == "req-bg" && it.inBackgroundService } }
 
+            assertTrue("Wire contract violations: ${mac.wireViolations}", mac.wireViolations.isEmpty())
             evJob.cancel()
             engine.close()
             mac.close()
@@ -1285,6 +1500,233 @@ class PhoneEngineIntegrationTest {
             engine.setDeviceIcon("android-tablet")
             delay(80L)
             assertEquals(countBeforeNoOp, receivedHellos.size)
+
+            assertTrue("Wire contract violations: ${mac.wireViolations}", mac.wireViolations.isEmpty())
+            engine.close()
+            mac.close()
+        } finally {
+            scope.cancel()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun strictWireContractRejectsInvalidVerbsAndValidatesAllClientToMacMessages() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val tempRoot = Files.createTempDirectory("askhuman-engine-wire-contract").toFile()
+        try {
+            val clock = TestEngineClock(1_792_900_000_000L)
+            val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+            val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+            mac.start(scope)
+
+            val vault = Vault(InMemorySecretStore())
+            val localStore = LocalStore(tempRoot)
+            val engine = PhoneEngine(
+                vault = vault,
+                localStore = localStore,
+                brokerClient = broker.makeClient(),
+                scope = scope,
+                clock = clock,
+                initialConfig = EngineConfig(
+                    deviceName = "Pixel 9",
+                    deviceIcon = "android",
+                    appVersion = "1.0.0",
+                    allowPlainLoopback = true,
+                    settleDelayMs = 50L,
+                    replyTimeoutMs = 3_000L,
+                ),
+            )
+            engine.start()
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            awaitUntil { engine.state.value.macs.firstOrNull { it.id == mac.macId }?.link == MacLink.ONLINE }
+
+            fun makeAsk(id: String) = RequestView(
+                id = id,
+                sequence = 1L,
+                kind = "ask",
+                createdAt = clock.nowMs(),
+                agent = AgentRef("claude", "Claude Code"),
+                project = ProjectRef("p1", "AskHuman"),
+                agentKey = "claude:s1",
+                source = "mcp",
+                contentHash = "hash-$id",
+                ask = AskView(
+                    isMarkdown = true,
+                    message = MessageView("Proceed?", emptyList()),
+                    questions = listOf(QuestionView("Choice", listOf(OptionView("Yes", recommended = true)))),
+                    selectOnly = false,
+                    single = true,
+                ),
+            )
+
+            mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 2L, request = makeAsk("req-send"), full = true))
+            mac.sendToPhone(RequestNew.serializer(), RequestNew(rev = 3L, request = makeAsk("req-cancel"), full = true))
+            awaitUntil { engine.state.value.inbox.size == 2 }
+
+            val observedSessionSettings = CopyOnWriteArrayList<String>()
+            val observedSessionNotes = CopyOnWriteArrayList<String?>()
+            val plainHtmlBytes = ByteArray(205_000) { 0x41 }
+            val nonHtmlMimeAssetId = Bytes.newId()
+
+            mac.onMessage = { plain, _ ->
+                when (plain.t) {
+                    AnswerSubmit.TYPE -> {
+                        val sub = plain.body(AnswerSubmit.serializer(), AnswerSubmit.TYPE)
+                        mac.sendToPhone(AnswerAck.serializer(), AnswerAck(sub.clientMsgId, sub.requestId, "accepted"))
+                    }
+                    TodoOperation.TYPE -> {
+                        val op = plain.body(TodoOperation.serializer(), TodoOperation.TYPE)
+                        mac.sendToPhone(TodoAck.serializer(), TodoAck(op.clientMsgId, "ok", todoId = op.todoId ?: "t-new"))
+                    }
+                    TaskCreate.TYPE -> {
+                        val tc = plain.body(TaskCreate.serializer(), TaskCreate.TYPE)
+                        mac.sendToPhone(TaskStatus.serializer(), TaskStatus(tc.clientMsgId, "watching", agentKey = "${tc.agentKind}:s-new"))
+                    }
+                    AwaySessionSet.TYPE -> {
+                        val set = plain.body(AwaySessionSet.serializer(), AwaySessionSet.TYPE)
+                        observedSessionSettings.add(set.setting)
+                        observedSessionNotes.add(set.note)
+                    }
+                    AssetGet.TYPE -> {
+                        val ag = plain.body(AssetGet.serializer(), AssetGet.TYPE)
+                        val chunkSize = Wire.ASSET_CHUNK_BYTES
+                        val total = ((plainHtmlBytes.size + chunkSize - 1) / chunkSize).toLong()
+                        for (idx in ag.from until minOf(total, ag.from + ag.count)) {
+                            val start = (idx * chunkSize).toInt()
+                            val end = minOf(plainHtmlBytes.size, start + chunkSize)
+                            mac.sendBlobToPhone(
+                                AssetChunk.serializer(),
+                                AssetChunk(
+                                    assetId = ag.assetId,
+                                    index = idx,
+                                    total = total,
+                                    size = plainHtmlBytes.size.toLong(),
+                                    sha256 = if (idx == 0L) Bytes.sha256Hex(plainHtmlBytes) else null,
+                                ),
+                                plainHtmlBytes.copyOfRange(start, end),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1. AnswerSubmit: reject invalid action ("submit") and invalid directive before touching the wire.
+            val badActionErr = runCatching {
+                engine.submitAnswer(mac.macId, "req-send", "submit", listOf(AnswerItem(0, listOf(0))))
+            }.exceptionOrNull()
+            assertTrue("Expected BackendException.Invalid for action='submit'", badActionErr is BackendException.Invalid)
+            assertEquals("unknown action", badActionErr?.message)
+
+            val badDirErr = runCatching {
+                engine.submitAnswer(
+                    mac.macId,
+                    "req-send",
+                    AnswerSubmit.ACTION_SEND,
+                    listOf(AnswerItem(0, listOf(0))),
+                    directive = AnswerDirective(kind = "snooze", scope = "global"),
+                )
+            }.exceptionOrNull()
+            assertTrue("Expected BackendException.Invalid for unknown directive", badDirErr is BackendException.Invalid)
+
+            // Valid "send" with Away directive + valid "cancel" succeed cleanly.
+            engine.submitAnswer(
+                mac.macId,
+                "req-send",
+                AnswerSubmit.ACTION_SEND,
+                listOf(AnswerItem(0, listOf(0))),
+                directive = AnswerDirectiveChoice(AnswerDirectiveChoice.Kind.AWAY, sessionOnly = true, note = "  " + "x".repeat(600)).wire,
+            )
+            engine.submitAnswer(mac.macId, "req-cancel", AnswerSubmit.ACTION_CANCEL, emptyList())
+            awaitUntil { engine.state.value.inbox.isEmpty() }
+
+            // 2. TodoOperation: reject invalid op ("done"), accept all 9 canonical Rust ops.
+            val badTodoErr = runCatching {
+                engine.todoApply(mac.macId, TodoOperation(Bytes.newMsgId(), "proj1", op = "done", todoId = "t1"))
+            }.exceptionOrNull()
+            assertTrue("Expected BackendException.Invalid for op='done'", badTodoErr is BackendException.Invalid)
+
+            val validTodoOps = listOf(
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_ADD, text = "Add item"),
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_EDIT, todoId = "t1", text = "Edit item"),
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_COMPLETE, todoId = "t1"),
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_RESTORE, todoId = "t1"),
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_REMOVE, todoId = "t1"),
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_REORDER, order = listOf("t1", "t2")),
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_NOTE, todoId = "t1", text = "Note body"),
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_RELEASE, todoId = "t1"),
+                TodoOperation(Bytes.newMsgId(), "proj1", TodoOperation.OP_REMIND, todoId = "t1", on = true),
+            )
+            for (op in validTodoOps) {
+                assertEquals("ok", engine.todoApply(mac.macId, op).status)
+            }
+
+            // 3. TaskCreate: reject "ask"/"auto"/"agentDefault" permissions and wrong-agent speed/allowMax; accept valid combinations.
+            for (badPerm in listOf("ask", "auto", "agentDefault")) {
+                val err = runCatching {
+                    engine.createTask(
+                        mac.macId,
+                        TaskDraft("w1", "SampleApp", "claude", "Claude Code", permission = badPerm, text = "Run"),
+                    )
+                }.exceptionOrNull()
+                assertTrue("Expected invalid permission '$badPerm' to fail", err is BackendException.Invalid)
+            }
+            assertTrue(
+                runCatching {
+                    engine.createTask(
+                        mac.macId,
+                        TaskDraft("w1", "SampleApp", "claude", "Claude Code", permission = TaskCreate.PERMISSION_DEFAULT, speed = TaskSpeed.FAST, text = "Run"),
+                    )
+                }.exceptionOrNull() is BackendException.Invalid,
+            )
+            assertTrue(
+                runCatching {
+                    engine.createTask(
+                        mac.macId,
+                        TaskDraft("w1", "SampleApp", "codex", "Codex", permission = TaskCreate.PERMISSION_DEFAULT, allowMax = true, text = "Run"),
+                    )
+                }.exceptionOrNull() is BackendException.Invalid,
+            )
+
+            val codexTask = engine.createTask(
+                mac.macId,
+                TaskDraft("w1", "SampleApp", "codex", "Codex", permission = TaskCreate.PERMISSION_YOLO, speed = TaskSpeed.FAST, text = "Fast run"),
+            )
+            val cursorTask = engine.createTask(
+                mac.macId,
+                TaskDraft("w1", "SampleApp", "cursor", "Cursor", permission = TaskCreate.PERMISSION_DEFAULT, allowMax = true, text = "Max run"),
+            )
+            awaitUntil {
+                engine.state.value.tasks.firstOrNull { it.id == codexTask }?.stage == "watching" &&
+                    engine.state.value.tasks.firstOrNull { it.id == cursorTask }?.stage == "watching"
+            }
+
+            // 4. AwaySessionSet: all 4 settings + 500-char AwayNote cap.
+            val overlongNote = "  " + "a".repeat(650) + "  "
+            for (setting in AwaySessionSetting.entries) {
+                engine.setSessionAway(mac.macId, "s1", setting, note = overlongNote)
+            }
+            awaitUntil { observedSessionSettings.size == 4 }
+            assertEquals(listOf("follow", "away", "mute", "normal"), observedSessionSettings.toList())
+            assertTrue(observedSessionNotes.all { it != null && it.length == AwayNote.MAX_CHARS })
+
+            // 5. HTML block dedup only fires when asset.mime == "text/html" (never on text/plain named .html).
+            mac.receivedTypes.clear()
+            val textNamedHtml = AssetRef(
+                assetId = nonHtmlMimeAssetId,
+                name = "source.html",
+                size = plainHtmlBytes.size.toLong(),
+                mime = "text/plain",
+                isImage = false,
+                sha256 = Bytes.sha256Hex(plainHtmlBytes),
+            )
+            val fetched = engine.downloadForViewing(mac.macId, textNamedHtml)
+            assertArrayEquals(plainHtmlBytes, fetched.file.readBytes())
+            assertFalse("Non-text/html MIME must never send asset.html.get", HtmlGet.TYPE in mac.receivedTypes)
+            assertTrue(AssetGet.TYPE in mac.receivedTypes)
+
+            assertTrue("Wire contract violations: ${mac.wireViolations}", mac.wireViolations.isEmpty())
 
             engine.close()
             mac.close()

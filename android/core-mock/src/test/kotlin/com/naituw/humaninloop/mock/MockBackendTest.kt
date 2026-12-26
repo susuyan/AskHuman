@@ -3,6 +3,7 @@ package com.naituw.humaninloop.mock
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.AgentLineage
 import com.naituw.humaninloop.engine.AppStore
+import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.HistoryOutcome
 import com.naituw.humaninloop.engine.InboxItem
@@ -24,6 +25,7 @@ import com.naituw.humaninloop.protocol.AnswerItem
 import com.naituw.humaninloop.protocol.AwaySessionSetting
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.TodoOperation
+import com.naituw.humaninloop.protocol.TodoProjectId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -346,6 +348,52 @@ class MockBackendTest {
             assertTrue(MockPayloads.sampleHtmlReport().toString(Charsets.UTF_8).contains("</html>"))
             assertTrue(MockPayloads.sampleMarkdownPlan().toString(Charsets.UTF_8).contains("# Migration Plan"))
             assertTrue(MockPayloads.sampleDiff().toString(Charsets.UTF_8).contains("diff --git"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun mockBackendRejectsInvalidWireVerbsAndResolvesHashedProjectIds() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val clock = TestEngineClock(1_792_900_000_000L)
+            val backend = MockBackend(MockScenario.DEMO, scope, clock, latencyScale = 0.0)
+            backend.start()
+
+            val badAction = runCatching {
+                backend.submitAnswer(MockData.HOME_MAC_ID, MockData.REQ_MIGRATION_ID, "submit", emptyList())
+            }.exceptionOrNull()
+            assertTrue(badAction is BackendException.Invalid)
+            assertEquals("unknown action", badAction?.message)
+
+            val badPerm = runCatching {
+                backend.createTask(
+                    MockData.HOME_MAC_ID,
+                    TaskDraft("ws-sample-app", "SampleApp", "claude", "Claude", permission = "ask", text = "Run"),
+                )
+            }.exceptionOrNull()
+            assertTrue(badPerm is BackendException.Invalid)
+
+            val hashedSampleId = TodoProjectId.of("proj-sample-app")
+            val loaded = backend.todoList(MockData.HOME_MAC_ID, hashedSampleId)
+            assertTrue(loaded.found)
+            assertEquals(4, loaded.pending.size)
+
+            val badTodo = backend.todoApply(
+                MockData.HOME_MAC_ID,
+                TodoOperation("msg-bad-op", hashedSampleId, op = "done", todoId = MockData.TODO_ID_WAITING),
+            )
+            assertEquals("rejected", badTodo.status)
+            assertEquals("unsupported", badTodo.reason)
+
+            val goodTodo = backend.todoApply(
+                MockData.HOME_MAC_ID,
+                TodoOperation("msg-good-op", hashedSampleId, op = TodoOperation.OP_COMPLETE, todoId = MockData.TODO_ID_WAITING),
+            )
+            assertEquals("ok", goodTodo.status)
+
+            backend.close()
         } finally {
             scope.cancel()
         }

@@ -1,5 +1,6 @@
 package com.naituw.humaninloop.feature.request
 
+import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
 import com.naituw.humaninloop.engine.EndedRequestBanner
 import com.naituw.humaninloop.engine.HistoryOutcome
@@ -7,10 +8,13 @@ import com.naituw.humaninloop.engine.InboxItem
 import com.naituw.humaninloop.engine.RequestState
 import com.naituw.humaninloop.engine.SentReceipt
 import com.naituw.humaninloop.protocol.AgentRef
+import com.naituw.humaninloop.protocol.AnswerItem
+import com.naituw.humaninloop.protocol.AnswerSubmit
 import com.naituw.humaninloop.protocol.AskView
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
+import com.naituw.humaninloop.protocol.Caps
 import com.naituw.humaninloop.protocol.ConfirmChoiceView
 import com.naituw.humaninloop.protocol.ConfirmDetailView
 import com.naituw.humaninloop.protocol.ConfirmInputView
@@ -24,6 +28,8 @@ import com.naituw.humaninloop.protocol.OptionView
 import com.naituw.humaninloop.protocol.ProjectRef
 import com.naituw.humaninloop.protocol.QuestionView
 import com.naituw.humaninloop.protocol.RequestSummary
+import com.naituw.humaninloop.protocol.TodoOperation
+import com.naituw.humaninloop.protocol.TodoProjectId
 import com.naituw.humaninloop.store.DraftStore
 import com.naituw.humaninloop.webview.InlineAssetClickEvent
 import java.io.File
@@ -533,5 +539,63 @@ class RequestDetailLogicTest {
                 receipt = confirmReceipt,
             ),
         )
+    }
+
+    @Test
+    fun requestWireVerbsAndInlineTodoOpsMatchRustGatewayContract() {
+        // Cancel action sends "send" for notes and "cancel" for normal questions (never "submit").
+        assertEquals(AnswerSubmit.ACTION_SEND, RequestComposerLogic.answerActionForCancel(isNote = true))
+        assertEquals(AnswerSubmit.ACTION_CANCEL, RequestComposerLogic.answerActionForCancel(isNote = false))
+        assertTrue(RequestComposerLogic.answerActionForCancel(true) in AnswerSubmit.VALID_ACTIONS)
+        assertTrue(RequestComposerLogic.answerActionForCancel(false) in AnswerSubmit.VALID_ACTIONS)
+
+        // Note acknowledgement selects option 0 when present and text is blank, or sends trimmed text.
+        val noteWithOpt = AskView(
+            isMarkdown = true,
+            message = MessageView("Done", emptyList()),
+            questions = listOf(QuestionView("Ack", listOf(OptionView("Received", recommended = true)))),
+            selectOnly = false,
+            single = true,
+            isNote = true,
+        )
+        assertEquals(listOf(AnswerItem(q = 0, sel = listOf(0))), RequestComposerLogic.noteSubmitAnswers(noteWithOpt, "   "))
+        assertEquals(listOf(AnswerItem(q = 0, text = "Thanks")), RequestComposerLogic.noteSubmitAnswers(noteWithOpt, " Thanks "))
+        assertEquals(emptyList<AnswerItem>(), RequestComposerLogic.noteSubmitAnswers(noteWithOpt.copy(questions = emptyList()), ""))
+
+        // Inline todo fetch requires both todos and answerTodos capabilities.
+        val ask = AskView(
+            isMarkdown = true,
+            message = MessageView("Next?", emptyList()),
+            questions = sampleQuestions(1),
+            selectOnly = false,
+            single = true,
+        )
+        val capsWithoutAnswerTodos = Caps(newTask = false, interject = false, watch = false, todos = true, answerTodos = false)
+        val capsWithAnswerTodos = Caps(newTask = false, interject = false, watch = false, todos = true, answerTodos = true)
+        assertFalse(RequestComposerLogic.shouldLoadInlineTodos(capsWithoutAnswerTodos, hasProject = true, ask = ask))
+        assertTrue(RequestComposerLogic.shouldLoadInlineTodos(capsWithAnswerTodos, hasProject = true, ask = ask))
+        assertFalse(RequestComposerLogic.shouldLoadInlineTodos(capsWithAnswerTodos, hasProject = false, ask = ask))
+
+        // Inline todo ops use 16-hex SHA-256 project ID, canonical Rust ops ("complete", not "done"), and valid clientMsgId.
+        val rawProjectKey = "/Users/me/SampleApp"
+        val expectedId = TodoProjectId.of(rawProjectKey)
+        assertEquals(16, expectedId.length)
+        assertEquals(expectedId, RequestComposerLogic.inlineTodoProjectId(rawProjectKey))
+
+        val completeOp = RequestComposerLogic.buildInlineTodoCompleteOp(rawProjectKey, "todo-1")
+        assertEquals(TodoOperation.OP_COMPLETE, completeOp.op)
+        assertEquals(expectedId, completeOp.id)
+        assertEquals("todo-1", completeOp.todoId)
+        assertEquals(16, Bytes.b64uDecode(completeOp.clientMsgId)?.size)
+
+        val removeOp = RequestComposerLogic.buildInlineTodoRemoveOp(rawProjectKey, "todo-1")
+        assertEquals(TodoOperation.OP_REMOVE, removeOp.op)
+        assertEquals(expectedId, removeOp.id)
+        assertEquals("todo-1", removeOp.todoId)
+
+        val addOp = RequestComposerLogic.buildInlineTodoAddOp(rawProjectKey, "Follow up")
+        assertEquals(TodoOperation.OP_ADD, addOp.op)
+        assertEquals(expectedId, addOp.id)
+        assertEquals("Follow up", addOp.text)
     }
 }

@@ -15,6 +15,9 @@ import com.naituw.humaninloop.protocol.ModelOption
 import com.naituw.humaninloop.protocol.ProjectRef
 import com.naituw.humaninloop.protocol.SkillOption
 import com.naituw.humaninloop.protocol.SkillScope
+import com.naituw.humaninloop.protocol.TaskCreate
+import com.naituw.humaninloop.protocol.TaskOptions
+import com.naituw.humaninloop.protocol.TaskSpeed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -372,7 +375,8 @@ class AgentsLogicTest {
 
     @Test
     fun modelEffortSpeedAndMaxCapabilityHelpersResolveCorrectly() {
-        val agent = makeAgentOption(
+        val codexAgent = makeAgentOption(
+            kind = "codex",
             models = listOf(
                 ModelOption(id = "fast-m", label = "Fast", efforts = listOf("low", "high"), fastSupported = true),
                 ModelOption(id = "std-m", label = "Standard", efforts = listOf("medium"), fastSupported = false),
@@ -381,12 +385,69 @@ class AgentsLogicTest {
             speedControl = true,
             maxControl = true,
         )
+        val cursorAgent = makeAgentOption(
+            kind = "cursor",
+            speedControl = true,
+            maxControl = true,
+        )
+        val claudeAgent = makeAgentOption(
+            kind = "claude",
+            speedControl = true,
+            maxControl = true,
+        )
 
-        assertEquals(listOf("low", "high"), AgentCapabilityGating.availableEfforts(agent, "fast-m"))
-        assertEquals(listOf("medium", "high"), AgentCapabilityGating.availableEfforts(agent, null))
-        assertTrue(AgentCapabilityGating.supportsFastSpeed(agent, "fast-m"))
-        assertFalse(AgentCapabilityGating.supportsFastSpeed(agent, "std-m"))
-        assertTrue(AgentCapabilityGating.supportsMaxMode(agent))
+        assertEquals(listOf("low", "high"), AgentCapabilityGating.availableEfforts(codexAgent, "fast-m"))
+        assertEquals(listOf("medium", "high"), AgentCapabilityGating.availableEfforts(codexAgent, null))
+
+        // Speed control is strictly limited to Codex (Rust tasks.rs rejects speed on non-codex agents).
+        assertTrue(AgentCapabilityGating.supportsFastSpeed(codexAgent, "fast-m"))
+        assertFalse(AgentCapabilityGating.supportsFastSpeed(codexAgent, "std-m"))
+        assertEquals(TaskSpeed.FAST, AgentCapabilityGating.resolveTaskSpeed(codexAgent, "fast-m", fastMode = true))
+        assertEquals(TaskSpeed.STANDARD, AgentCapabilityGating.resolveTaskSpeed(codexAgent, "fast-m", fastMode = false))
+        assertEquals(TaskSpeed.STANDARD, AgentCapabilityGating.resolveTaskSpeed(codexAgent, "std-m", fastMode = true))
+        assertFalse(AgentCapabilityGating.supportsFastSpeed(claudeAgent, "fast-m"))
+        assertNull(AgentCapabilityGating.resolveTaskSpeed(claudeAgent, "fast-m", fastMode = true))
+        assertNull(AgentCapabilityGating.resolveTaskSpeed(cursorAgent, "fast-m", fastMode = true))
+
+        // Max mode is strictly limited to Cursor (Rust tasks.rs rejects allowMax on non-cursor agents).
+        assertTrue(AgentCapabilityGating.supportsMaxMode(cursorAgent))
+        assertTrue(AgentCapabilityGating.resolveAllowMax(cursorAgent, allowMax = true))
+        assertFalse(AgentCapabilityGating.resolveAllowMax(cursorAgent, allowMax = false))
+        assertFalse(AgentCapabilityGating.supportsMaxMode(codexAgent))
+        assertFalse(AgentCapabilityGating.resolveAllowMax(codexAgent, allowMax = true))
+        assertFalse(AgentCapabilityGating.supportsMaxMode(claudeAgent))
+        assertFalse(AgentCapabilityGating.resolveAllowMax(claudeAgent, allowMax = true))
+    }
+
+    @Test
+    fun taskPermissionResolutionAndSubmissionGatingMatchRustWireContract() {
+        val selectable = makeAgentOption(kind = "claude", permissionSelectable = true)
+        val nonSelectable = makeAgentOption(kind = "claude", permissionSelectable = false)
+
+        val askOpts = TaskOptions(enabled = true, permissionMode = "ask", workspaces = emptyList(), agents = listOf(selectable))
+        val yoloOpts = askOpts.copy(permissionMode = "yolo")
+        val agentDefaultOpts = askOpts.copy(permissionMode = "agentDefault")
+
+        assertTrue(AgentCapabilityGating.offersPermissionChoice(askOpts, selectable))
+        assertFalse(AgentCapabilityGating.offersPermissionChoice(askOpts, nonSelectable))
+        assertFalse(AgentCapabilityGating.offersPermissionChoice(yoloOpts, selectable))
+        assertFalse(AgentCapabilityGating.offersPermissionChoice(agentDefaultOpts, selectable))
+
+        // Wire permission MUST ALWAYS be "default" or "yolo", never "ask", "auto", or "agentDefault".
+        assertEquals(TaskCreate.PERMISSION_DEFAULT, AgentCapabilityGating.resolveTaskPermission(askOpts, selectable, "ask"))
+        assertEquals(TaskCreate.PERMISSION_DEFAULT, AgentCapabilityGating.resolveTaskPermission(askOpts, selectable, "auto"))
+        assertEquals(TaskCreate.PERMISSION_DEFAULT, AgentCapabilityGating.resolveTaskPermission(askOpts, selectable, "agentDefault"))
+        assertEquals(TaskCreate.PERMISSION_DEFAULT, AgentCapabilityGating.resolveTaskPermission(askOpts, selectable, "default"))
+        assertEquals(TaskCreate.PERMISSION_YOLO, AgentCapabilityGating.resolveTaskPermission(askOpts, selectable, "yolo"))
+        assertEquals(TaskCreate.PERMISSION_DEFAULT, AgentCapabilityGating.resolveTaskPermission(askOpts, nonSelectable, "yolo"))
+        assertEquals(TaskCreate.PERMISSION_YOLO, AgentCapabilityGating.resolveTaskPermission(yoloOpts, selectable, "default"))
+        assertEquals(TaskCreate.PERMISSION_DEFAULT, AgentCapabilityGating.resolveTaskPermission(agentDefaultOpts, selectable, "yolo"))
+
+        // Skill-only tasks are submittable (matching Rust gateway/tasks.rs empty check).
+        assertFalse(AgentCapabilityGating.canSubmitTask(askOpts, true, selectable, "", null, emptyList(), false))
+        assertTrue(AgentCapabilityGating.canSubmitTask(askOpts, true, selectable, "", null, listOf("review"), false))
+        assertTrue(AgentCapabilityGating.canSubmitTask(askOpts, true, selectable, "", "todo-1", emptyList(), false))
+        assertTrue(AgentCapabilityGating.canSubmitTask(askOpts, true, selectable, "Fix bug", null, emptyList(), false))
     }
 
     @Test
@@ -441,17 +502,19 @@ class AgentsLogicTest {
     )
 
     private fun makeAgentOption(
+        kind: String = "claude",
+        permissionSelectable: Boolean = true,
         models: List<ModelOption>? = null,
         defaultModel: DefaultModel? = null,
         speedControl: Boolean? = null,
         maxControl: Boolean? = null,
         markPreset: Boolean? = null,
     ): AgentOption = AgentOption(
-        kind = "claude",
+        kind = kind,
         label = "Claude Code",
         ready = true,
         subtitle = "Ready",
-        permissionSelectable = true,
+        permissionSelectable = permissionSelectable,
         models = models,
         defaultModel = defaultModel,
         speedControl = speedControl,

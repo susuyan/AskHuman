@@ -94,6 +94,7 @@ import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RequestPageRow
 import com.naituw.humaninloop.engine.SyncStatus
 import com.naituw.humaninloop.protocol.AnswerItem
+import com.naituw.humaninloop.protocol.AnswerSubmit
 import com.naituw.humaninloop.store.ClosedTrafficReminder
 import com.naituw.humaninloop.store.TrafficReminderStep
 import kotlinx.coroutines.delay
@@ -256,7 +257,7 @@ fun InboxScreen(
                                     store.backend.submitAnswer(
                                         macId = member.macId,
                                         requestId = member.requestId,
-                                        action = "send",
+                                        action = AnswerSubmit.ACTION_SEND,
                                         answers = listOf(AnswerItem(q = 0, sel = listOf(0))),
                                     )
                                 }

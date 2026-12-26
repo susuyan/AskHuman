@@ -480,6 +480,9 @@ data class TaskCreate(
 
     companion object {
         const val TYPE = Wire.T.TASK_CREATE
+        const val PERMISSION_DEFAULT = "default"
+        const val PERMISSION_YOLO = "yolo"
+        val VALID_PERMISSIONS: Set<String> = setOf(PERMISSION_DEFAULT, PERMISSION_YOLO)
     }
 }
 

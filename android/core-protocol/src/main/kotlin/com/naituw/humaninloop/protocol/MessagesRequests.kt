@@ -671,7 +671,16 @@ data class AnswerDirective(
     val kind: String,
     val scope: String,
     val note: String? = null,
-)
+) {
+    companion object {
+        const val KIND_AWAY = "away"
+        const val KIND_MUTE = "mute"
+        const val SCOPE_GLOBAL = "global"
+        const val SCOPE_SESSION = "session"
+        val VALID_KINDS: Set<String> = setOf(KIND_AWAY, KIND_MUTE)
+        val VALID_SCOPES: Set<String> = setOf(SCOPE_GLOBAL, SCOPE_SESSION)
+    }
+}
 
 @Serializable
 data class AnswerSubmit(
@@ -689,6 +698,9 @@ data class AnswerSubmit(
 
     companion object {
         const val TYPE = Wire.T.ANSWER_SUBMIT
+        const val ACTION_SEND = "send"
+        const val ACTION_CANCEL = "cancel"
+        val VALID_ACTIONS: Set<String> = setOf(ACTION_SEND, ACTION_CANCEL)
     }
 }
 
