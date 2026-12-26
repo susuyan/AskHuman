@@ -478,6 +478,8 @@ pub struct PairingView {
     /// `waiting`, `pending` (phone knocked, needs a decision) or `accepted`.
     pub stage: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sas: Option<String>,

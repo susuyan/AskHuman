@@ -6,6 +6,8 @@
 import { describe, expect, it } from "vitest";
 import wikiEn from "../../../docs/wiki/ios-broker.en.md?raw";
 import wikiZh from "../../../docs/wiki/ios-broker.md?raw";
+import setupEn from "../../../docs/wiki/ios-setup.en.md?raw";
+import setupZh from "../../../docs/wiki/ios-setup.md?raw";
 import androidGradle from "../../../android/app/build.gradle.kts?raw";
 import iosProject from "../../../ios/project.yml?raw";
 import { i18n } from "../../i18n";
@@ -136,6 +138,43 @@ describe("what the card asks of the phone and the app", () => {
   it("points iOS to the Pages landing site and Android to GitHub Releases", () => {
     expect(IOS_JOIN_URL).toBe("https://naituw.github.io/AskHuman/");
     expect(ANDROID_DOWNLOAD_URL).toBe("https://github.com/Naituw/AskHuman/releases/latest");
+    for (const guide of [setupZh, setupEn]) {
+      const install = guide.split("## 2.")[1]!.split("## 3.")[0]!;
+      const [ios, android] = install.split("### Android");
+      expect(ios).toContain(IOS_JOIN_URL);
+      expect(android).toContain(ANDROID_DOWNLOAD_URL);
+      expect(android).not.toContain(IOS_JOIN_URL);
+      expect(android).not.toContain("TestFlight");
+    }
+  });
+
+  it("puts Android notification permission after pairing and explains background delivery", () => {
+    for (const locale of LOCALES) {
+      const zh = locale === "zh";
+      expect(text("app.android.install", locale)).toMatch(
+        zh ? /Android 版本发布后.*GitHub Releases.*APK.*浏览器/ : /Android release.*APK.*GitHub Releases.*browser/,
+      );
+      expect(text("app.android.adbHint", locale)).toContain("adb install -r");
+      expect(text("app.android.open", locale)).toMatch(zh ? /配对.*允许通知/ : /Pair.*allow notifications/);
+      expect(text("app.android.keepalive", locale)).toMatch(
+        zh ? /「Mac」页.*后台保活.*省电限制.*MQTT/ : /Macs tab.*Background keepalive.*battery restrictions.*MQTT/,
+      );
+    }
+  });
+
+  it("uses mobile headings and labels APNs troubleshooting as iOS only", () => {
+    for (const guide of [setupZh, setupEn]) {
+      expect(guide).toMatch(/^# .*iOS.*Android/);
+      expect(guide).not.toMatch(/^## 2\..*iPhone/m);
+      expect(guide).not.toContain("±15");
+      const rows = guide.split("\n").filter((line) => line.startsWith("|") && /APNs|15 分钟|15 minutes/.test(line));
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(row).toContain(guide === setupZh ? "仅 iOS" : "iOS only");
+    }
+    expect(setupZh).toContain("±5 分钟");
+    expect(setupEn).toContain("±5 minutes");
+    expect(setupZh).toMatch(/第二台 Mac.*「Mac」页打开 \*\*配对 Mac\*\*/);
+    expect(setupZh).not.toContain("添加 Mac");
   });
 
   it("uses the commands the Agent prompt names", () => {

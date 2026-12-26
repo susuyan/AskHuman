@@ -48,24 +48,27 @@ onMounted(() => {
   void ensureQr(activeUrl.value);
 });
 
-const copied = ref(false);
+const copyStatus = ref<"idle" | "copied" | "failed">("idle");
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 watch(activeUrl, (url) => {
-  copied.value = false;
+  copyStatus.value = "idle";
   clearTimeout(timer);
   void ensureQr(url);
 });
 
 async function copyLink() {
-  try {
-    await navigator.clipboard.writeText(activeUrl.value);
-  } catch {
-    /* clipboard unavailable: the QR code and the browser link still work */
-  }
-  copied.value = true;
+  const url = activeUrl.value;
   clearTimeout(timer);
-  timer = setTimeout(() => (copied.value = false), 1500);
+  copyStatus.value = "idle";
+  try {
+    await navigator.clipboard.writeText(url);
+    if (disposed || activeUrl.value !== url) return;
+    copyStatus.value = "copied";
+    timer = setTimeout(() => (copyStatus.value = "idle"), 1500);
+  } catch {
+    if (activeUrl.value === url) copyStatus.value = "failed";
+  }
 }
 function openJoin() {
   void openPath(activeUrl.value);
@@ -109,7 +112,7 @@ onBeforeUnmount(() => {
         </template>
         <div class="ios-links">
           <button class="btn" type="button" data-testid="ios-join-copy" @click="copyLink">
-            {{ copied ? t("settings.channels.ios.app.linkCopied") : t("settings.channels.ios.app.copyLink") }}
+            {{ copyStatus === "copied" ? t("settings.channels.ios.app.linkCopied") : t("settings.channels.ios.app.copyLink") }}
           </button>
           <button class="btn" type="button" data-testid="ios-join-open" @click="openJoin">
             {{ t("settings.channels.ios.app.openLink") }}
@@ -119,6 +122,9 @@ onBeforeUnmount(() => {
             {{ t("settings.channels.ios.app.done") }}
           </button>
         </div>
+        <p v-if="copyStatus === 'failed'" class="result err" role="alert">
+          {{ t("settings.channels.ios.app.copyFailed") }}
+        </p>
       </div>
     </div>
   </div>

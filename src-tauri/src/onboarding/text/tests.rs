@@ -1191,7 +1191,7 @@ fn choosing_the_ios_app_shows_the_path_then_configures_tests_and_pairs() {
 
     // Configuring was only the first step: the phone needs the app before it can pair.
     let reminder = said
-        .find("Next: install AskHuman on your phone (open https://naituw.github.io/AskHuman/ for iOS TestFlight or Android APK), then pair.")
+        .find("Next: install AskHuman on your phone")
         .unwrap_or_else(|| panic!("no install reminder in {said}"));
     assert!(
         said.find("✓ The test went through.").unwrap() < reminder,
@@ -1206,6 +1206,28 @@ fn choosing_the_ios_app_shows_the_path_then_configures_tests_and_pairs() {
     );
     assert!(!deps.called("skipped remote"), "{:?}", deps.calls);
     assert!(said.contains("Remote answering: Mobile app"), "{said}");
+}
+
+#[test]
+fn mobile_install_links_are_specific_to_each_platform_in_both_languages() {
+    for lang in [Lang::En, Lang::Zh] {
+        let mut deps = FakeDeps::fresh();
+        let mut io = FakeIo::new(&["", "", "5", "1", "n", "n", "s", "", ""]);
+        assert_eq!(run(lang, &mut io, &mut deps), 0);
+        let said = io.said();
+        let ios = said
+            .lines()
+            .find(|l| l.contains(ios_guide::JOIN_URL))
+            .unwrap();
+        assert!(ios.contains("iOS") && ios.contains("TestFlight"));
+        assert!(!ios.contains("Android"));
+        let android = said
+            .lines()
+            .find(|l| l.contains(ios_guide::ANDROID_DOWNLOAD_URL))
+            .unwrap();
+        assert!(android.contains("Android") && android.contains("APK"));
+        assert!(!android.contains("TestFlight") && !android.contains(ios_guide::JOIN_URL));
+    }
 }
 
 #[test]

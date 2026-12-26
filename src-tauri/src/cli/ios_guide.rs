@@ -9,9 +9,9 @@ use crate::config::{AppConfig, DaemonLifecycleMode};
 use crate::i18n::Lang;
 use crate::ios::gateway::GatewayState;
 
-/// The page that gets a phone into the TestFlight beta; the settings card shows it as a QR code
-/// (`src/views/settings/iosLinks.ts`), and the terminal setup flow prints it before pairing.
+/// Installation links shared by the guide and terminal setup. Match `src/views/settings/iosLinks.ts`.
 pub(crate) const JOIN_URL: &str = "https://naituw.github.io/AskHuman/";
+pub(crate) const ANDROID_DOWNLOAD_URL: &str = "https://github.com/Naituw/AskHuman/releases/latest";
 
 /// The wiki page that carries the facts about the brokers, and the sections the self-hosted
 /// notes point at (`src/views/settings/iosBrokers.ts` links the same ones).
@@ -210,15 +210,13 @@ struct Words {
     step_titles: [&'static str; 3],
     /// The body of each step, shown for every step that is not done (the Agent needs the later
     /// steps early: to tell the user what is coming, and to start the app install while it sets
-    /// the broker up). The last item of step 3 (`test_question`) and `pair_fallback` follow it.
+    /// the broker up). The test question follows step 3.
     step_bodies: [&'static str; 3],
     /// Ends the third step, and closes the guide when every step is done.
     test_question: &'static str,
-    /// What to do when the pairing code cannot reach the phone through the clipboard.
-    pair_fallback: &'static str,
     /// Said to the user at the end, while keep-alive is off.
     keep_alive_hint: &'static str,
-    /// Mac-to-Mac pairing section (works with or without a paired iPhone).
+    /// Mac-to-Mac pairing section (works with or without a paired phone).
     mac_section: &'static str,
     providers: &'static str,
     troubleshooting: &'static str,
@@ -234,13 +232,13 @@ const ZH: Words = Words {
     rules: "\
 ## 规则
 
-1. 用户只做只有人能做的事，其余由你来做。只有人能做的：在服务商登录（验证码、条款、付款）；无 SSH 时沿用另一台 Mac 的设置，在那台 Mac 上复制连接串（有 SSH 时可直接通过管道导入）；在手机上装 App、粘贴配对码、输入确认码；点测试问题的「收到」。有浏览器或电脑操作工具时，控制台里的操作（建部署、用户和访问规则，复制主机和 token）也由你来做。
+1. 用户只做只有人能做的事，其余由你来做。只有人能做的：在服务商登录（验证码、条款、付款）；无 SSH 时沿用另一台 Mac 的设置，在那台 Mac 上复制连接串（有 SSH 时可直接通过管道导入）；在手机上装 App，扫码并在 Mac 核对确认码，或粘贴配对码并回复确认码；点测试问题的「收到」。有浏览器或电脑操作工具时，控制台里的操作（建部署、用户和访问规则，复制主机和 token）也由你来做。
 2. 第一次提问就把用户要做的几件事一次说清（包括配对后手机上会弹出一条测试问题，点「收到」）。之后，你能决定的（Mac 名称、端口、是否保活、配对方式）不要问，能用命令查到的（连接状态、配对结果）也不要问；创建账号、保存密码本来就是配置，不用再征求同意。
 3. Broker 密码由你生成并保存，flespi 的 token 同理：用 `--password-stdin` 传入（见第 1 步），不要写进文件，回复用户时不要重复它。连接串里也有 Broker 密码，同样只经管道送进命令，不要显示或复述。Mac 邀请码（`ahmac1.…`）同样是秘密：`AskHuman channel ios mac invite` 会把提示打到 `stderr`，`stdout` 只输出纯邀请码——务必直接接管道（`| ssh …` 或 `| pbcopy`），**切勿**不接管道直接运行 `mac invite` 或 `mac invite --json` 把活体密钥暴露到输出上下文，也不要写进命令参数、文件或聊天回复。
 4. 在控制台里只新增，不修改、不删除已有的部署、用户和访问规则。遇到付款、充值、提高消费限额或绑定银行卡的页面，停下来问用户，不要点。
 5. 用户选 EMQX 之前，先把「服务商」一节里 EMQX 的提示原样转告。
 6. 没有浏览器或电脑操作工具时，由用户操作控制台：你生成用户名和密码，把密码放进剪贴板（`printf '%s' '<密码>' | pbcopy`），一步一步告诉用户点哪里、粘贴什么，让用户把主机回给你。
-7. 配对时，用户输入的确认码和 `status --json` 里的 `pairing.sas` 数字相同，才运行 `allow`；不同就运行 `deny`。关联 Mac 时，同样必须先核对两台 Mac 上的 6 位安全码一致（`channel ios mac status --json` 中的 `claims.<id>.sas`），才运行 `channel ios mac approve <claimId>`；不一致则加 `--deny`。
+7. 用命令行配对时，用户输入的确认码和 `status --json` 里的 `pairing.sas` 数字相同，才运行 `allow`；不同就运行 `deny`。关联 Mac 时，同样必须先核对两台 Mac 上的 6 位安全码一致（`channel ios mac status --json` 中的 `claims.<id>.sas`），才运行 `channel ios mac approve <claimId>`；不一致则加 `--deny`。
 8. 不要修改 `general.daemonLifecycle`（全局设置，会让后台服务开机自启），除非用户要求。",
     state_title: "## 当前状态",
     steps_title: "## 步骤",
@@ -266,19 +264,18 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 手机已经配对过另一台 Mac 时，App 已经装好，直接做第 3 步。
 
 - **iOS（iOS 17 及以上）**：用 AskHuman 把链接 {join} 发给用户，请他在 iPhone / iPad 上安装 TestFlight → 用手机浏览器打开链接 → 在 TestFlight 里接受邀请并安装 AskHuman → 打开 App 并允许通知。
-- **Android（Android 8.0 及以上）**：请用户前往 GitHub Releases（或访问 {join}）下载最新 Android APK 安装 → 打开 AskHuman，允许通知权限并允许后台保活（Android 通过常驻前台服务与 MQTT 直连，不依赖 iOS 推送中继）。
+- **Android（Android 8.0 及以上）**：将 GitHub Releases 链接 {android} 发给用户。Android 版本发布后，从发布附件下载并安装 APK，按提示允许浏览器安装应用。若没有 APK，可在本地构建后通过 ADB 安装。
 
 装好后在 AskHuman 里答复你。这一步无法在 Mac 上检测，只能问用户。",
         "\
-用户装好 App 之后再开始（配对码 5 分钟内有效）。
+等 App 装好、Mac 连上 Broker 后，先选一种方式并用同一方式完成。配对码 5 分钟内有效，生成新码会取消上一张票据。提前告诉用户，配对后手机上会弹出一条测试问题，点「收到」即可。
 
-1. 运行 `AskHuman channel ios pair --no-wait | pbcopy`：配对码进入 Mac 剪贴板，不会出现在输出里。Mac 和 iPhone 登录同一个 Apple ID 时，手机上可以直接粘贴；Android 手机请优先让用户在设置页扫描二维码（或把配对码传到手机后粘贴）。
-2. 用 AskHuman 请用户在手机上：打开 AskHuman →「Mac」页 →「添加 Mac」→ 扫码或粘贴配对码 →「配对」，再把手机上出现的 6 位确认码输入到回答里。同一条里告诉他：回复后手机上会弹出一条测试问题，点「收到」就行。
-3. 用户答复后，运行 `AskHuman channel ios status --json`：`pairing.stage` 应为 `pending`（还不是就隔几秒再查），`pairing.sas` 是 Mac 这边的确认码。数字相同（忽略空格）就运行 `AskHuman channel ios allow`；不同就运行 `AskHuman channel ios deny`，再从第 1 行重来。
-4. 运行 `AskHuman channel ios devices` 核对：出现一台状态为 `active` 的设备。然后清掉剪贴板：`printf '' | pbcopy`。",
+- **扫码（推荐 Android）**：请用户在 Mac 设置 →「远程控制」→「多设备互联」（`AskHuman --settings remote/ios` 直达）点「配对新手机」。在手机上点「配对 Mac」并扫码。用户核对两端的 6 位确认码，一致才在 Mac 设置中点「允许」，否则点「拒绝」。全程无需命令行生成或批准配对。
+- **CLI 粘贴配对码**：能安全传递剪贴板内容时，运行 `AskHuman channel ios pair --no-wait | pbcopy`。配对码含 Broker 密码，禁止发到聊天里。请用户在手机上点「配对 Mac」→「粘贴配对码」→「配对」，只回复手机显示的 6 位确认码。运行 `AskHuman channel ios status --json`，确认 `pairing.stage` 为 `pending`，核对 `pairing.sas`（忽略空格）。一致才运行 `AskHuman channel ios allow`，否则运行 `AskHuman channel ios deny`。用 `printf '' | pbcopy` 清空剪贴板。
+
+两种方式都用 `AskHuman channel ios devices --json` 核对目标手机为 `active`。重新配对时，同一 `phoneId` 的 `createdAt` 会更新。Android 配对后按提示允许通知，在「Mac」页检查后台保活，并解除厂商省电限制。",
     ],
     test_question: "运行 `AskHuman channel ios test-question`：它把一条测试问题发到手机，用户在手机上点「收到」（最多等 120 秒）后才返回，返回的就是结果：手机能收到提问，也能把回答送回来。要点「收到」的事先告诉用户（配对那一问里已经说过就不用再说）；之后不要再用 AskHuman 问他点了没有，命令没返回就继续等它。若用户此次只需要关联另一台 Mac，跳过此步，直接看「关联另一台 Mac」。",
-    pair_fallback: "没有通用剪贴板（Android 手机、非 macOS，或 iPhone 与 Mac 不是同一个 Apple ID）时：请用户在设置 →「远程控制」→「多设备互联」里点「配对新手机」（`AskHuman --settings remote/ios` 直达），用手机扫描二维码，核对确认码后点「允许」；你用 `AskHuman channel ios devices` 核对。",
     keep_alive_hint: "收尾时告诉用户：想让手机上一直显示这台 Mac 在线，可以在设置 →「远程控制」→「多设备互联」里开启「保持此 Mac 随时可连接」（开启后后台服务常驻并开机自启）。不要替他开（规则 8）。",
     mac_section: "\
 ## 关联另一台 Mac（纯 Mac 互联或已有手机时均可）
@@ -361,11 +358,11 @@ Broker 在 Mac 和手机之间转发消息，账号由用户自备。
 - 「未收到测试消息的回传」：已登录，但访问规则拦下了测试消息。检查这个账号是否被允许发布和订阅 `ah/<用户名>/#`：EMQX 在「用户名」标签下，flespi 看 token 的 ACL 主题，Cloudflare Workers 已内置 `ah/<用户名>/#` 隔离（检查部署的 Worker 是否与仓库模板一致），Mosquitto 看 ACL 文件。
 - 「超时」：主机或端口不对（EMQX 用部署概览里的「连接地址」和 8883；flespi 是 `mqtt.flespi.io`、8883、WSS 443；Cloudflare Workers 填完整 `*.workers.dev` 主机名且不含 `https://`，TLS 端口 `0`，WSS 端口 `443`）；证书不是公共 CA 签发的（自签不被接受）；EMQX 部署可能已经停止（免费额度用完，或连续 30 天没有活跃客户端，要到控制台手动启动）；flespi 在大陆偶尔超时，先再试一次；Cloudflare Workers 在中国大陆直连 `*.workers.dev` 通常不可达，需在海外或稳定国际路由环境下重试。
 - 警告「Broker 允许该账号在其自有话题…之外发布和订阅」：不挡保存和配对，一个人自用也能工作；多人共用同一个 Broker 时必须修好，按「服务商」一节把每个账号限制在 `ah/<用户名>/#`。
-- 配对码过期（5 分钟有效）：重新运行第 3 步的第 1 行。
+- 配对码过期（5 分钟有效）或确认码不一致：在原来的入口重新配对。
 - 手机上提示「这个配对码所属的 Broker 账号与你已配对的 Mac 不同」：这部手机已经配对过另一台 Mac，用的是另一个 Broker 账号，一部手机一次只能用一个。按第 1 步里「这部手机已经配对过另一台 Mac」的做法，导入那台 Mac 的连接串（会替换这台 Mac 上的 Broker 设置），再重新配对。不要让用户在手机上「忘记所有配对」：那会断开所有已配对的 Mac，要不要这样只由用户决定。
-- 手机上的「粘贴」按钮点不了：通用剪贴板可能还没同步，等几秒再试；手机和 Mac 不是同一个 Apple ID 时，改用设置里的二维码扫码。
-- 确认码不一致，或用户输错了：运行 `deny`，再重新配对。
-- 手机收不到通知：确认手机上允许了通知、AskHuman 打开过；iOS 设备检查 `AskHuman channel ios devices --json` 里 `push` 是否为 `ok`（`gone`：在手机上重新打开 App）；Android 设备不使用 APNs 推送中继，而是依赖常驻前台保活服务直连 MQTT（请检查系统未将其省电杀后台，且通知权限已开启）；通知默认在 Mac 键盘和鼠标空闲满 15 分钟后才发送，设置里的「推送时机」可以改成「立即」。
+- **仅 iOS**：「粘贴」不可用时，检查通用剪贴板和两端的 Apple ID。无法同步时，等当前票据过期或取消后再用设置扫码。
+- **仅 iOS**：收不到 APNs 推送时，检查通知权限及 `AskHuman channel ios devices --json` 中的 `push`。正常值为 `ok`，若为 `gone`，重新打开 App。普通提问默认等 Mac 键鼠空闲 15 分钟才推送，可将「推送时机」改为「立即」。
+- **Android**：若 APK 安装被拦截，按系统提示允许下载 APK 的浏览器安装应用。收不到通知时，核对通知权限，在「Mac」页检查后台保活，并解除厂商省电限制。MQTT 连接正常时会立即提醒。
 - 手机上显示这台 Mac 离线：开启「保持此 Mac 随时可连接」。
 - 关联 Mac 提示 Broker 或账号不一致：两台 Mac 必须连在同一个 Broker 主机和用户名下；先用 `export` / `import -` 同步连接串再重新邀请。
 - 关联 Mac 状态变为 `contested`（离线竞争）：同一条 24h 邀请码被超过一台 Mac 同时加入；取消该邀请（`channel ios mac invite-cancel <票据>`）后重新生成一条新邀请码。
@@ -382,13 +379,13 @@ You are helping the user set up AskHuman's Multi-Device Interconnect: iOS (iPhon
     rules: "\
 ## Rules
 
-1. The user only does what only a person can; you do the rest. Only a person can: sign in to the provider (verification codes, terms, payment); when reusing another Mac's settings without SSH, copy the connection string on that Mac (with SSH, pipe it directly); install the app on the phone, paste the pairing code and type the check code; tap \"Received\" on the test question. With a browser or computer-use tool, the work in the console (creating the deployment, users and access rules, copying the host and token) is yours too.
+1. The user only does what only a person can; you do the rest. Only a person can: sign in to the provider (verification codes, terms, payment); when reusing another Mac's settings without SSH, copy the connection string on that Mac (with SSH, pipe it directly); install the app on the phone, scan and confirm on the Mac or paste the pairing code and reply with the check code; tap \"Received\" on the test question. With a browser or computer-use tool, the work in the console (creating the deployment, users and access rules, copying the host and token) is yours too.
 2. In your first question, tell the user in one go what they will have to do (including that a test question will pop up on the phone after pairing, to tap \"Received\"). After that, do not ask about what you can decide (Mac name, ports, keep-alive, how to pair) or look up with a command (connection state, pairing result); creating the account and saving the password are the setup itself, so do not ask for permission again.
 3. You generate and save the broker password; a flespi token is the same: pass it with `--password-stdin` (see step 1), do not write it to a file, and do not repeat it when you reply to the user. A connection string contains the broker password too: only pipe it into the command, and do not show or repeat it. A Mac invite code (`ahmac1.…`) is also a secret: `AskHuman channel ios mac invite` writes its banner to `stderr` and only the raw invite code to `stdout` — always pipe it directly (`| ssh …` or `| pbcopy`), **never** run `mac invite` or `mac invite --json` unpiped into tool output, and never put it in command arguments, files, or chat replies.
 4. In a console, only add: do not change or delete existing deployments, users or access rules. On a page about payment, top-ups, raising a spending limit or adding a bank card, stop and ask the user; do not click.
 5. Before the user chooses EMQX, relay EMQX's note from the \"Providers\" section verbatim.
 6. Without a browser or computer-use tool, the user works in the console: you generate the username and password, put the password on the clipboard (`printf '%s' '<password>' | pbcopy`), tell the user where to click and what to paste, one step at a time, and have them give you the host.
-7. When pairing, run `allow` only if the check code the user typed is the same digits as `pairing.sas` in `status --json`; otherwise run `deny`. When linking Macs, likewise run `channel ios mac approve <claimId>` only after verifying the 6-digit SAS matches on both Macs (`claims.<id>.sas` in `channel ios mac status --json`); otherwise pass `--deny`.
+7. When pairing by CLI, run `allow` only if the check code the user typed is the same digits as `pairing.sas` in `status --json`; otherwise run `deny`. When linking Macs, likewise run `channel ios mac approve <claimId>` only after verifying the 6-digit SAS matches on both Macs (`claims.<id>.sas` in `channel ios mac status --json`); otherwise pass `--deny`.
 8. Do not change `general.daemonLifecycle` (a global setting that starts the background service at login) unless the user asks.",
     state_title: "## Current state",
     steps_title: "## Steps",
@@ -414,19 +411,18 @@ If they chose \"This phone is already paired with another Mac\", skip lines 2 an
 When the phone is already paired with another Mac, the app is installed: go straight to step 3.
 
 - **iOS (iOS 17 or later)**: send the user the link {join} with AskHuman and ask them, on their iPhone or iPad, to install TestFlight → open the link in the phone's browser → accept the invitation in TestFlight and install AskHuman → open AskHuman and allow notifications.
-- **Android (Android 8.0 or later)**: ask the user to download and install the latest Android APK from GitHub Releases (or {join}) → open AskHuman, allow notifications, and allow background keepalive (Android stays connected directly over MQTT via a foreground service and does not use the iOS APNs push relay).
+- **Android (Android 8.0 or later)**: send the user the GitHub Releases link {android}. Once an Android release is published, download and install its attached APK. Allow installs from the browser if prompted. If no APK is attached, developers can build one locally and install it with ADB.
 
 They answer you in AskHuman once it is installed. This cannot be detected from the Mac; only the user can tell.",
         "\
-Start once the user has installed the app (the pairing code is valid for 5 minutes).
+Once the app is installed and the Mac is connected to the broker, choose one method and finish it there. Each code lasts 5 minutes. Starting another pairing cancels the current ticket. Tell the user that a test question will pop up on the phone after pairing and to tap \"Received\".
 
-1. Run `AskHuman channel ios pair --no-wait | pbcopy`: the pairing code goes to the Mac's clipboard and never appears in the output. When the Mac and an iPhone use the same Apple ID, the phone can paste it directly; for Android phones, prefer scanning the QR code in Settings (or transferring the pairing code to paste).
-2. Ask the user with AskHuman to do this on the phone: open AskHuman → Macs → Add a Mac (or Pair a Mac) → scan QR or Paste → Pair, then type the 6-digit check code that appears on the phone into their answer. In the same message, tell them that after they reply a test question will pop up on the phone, and to tap \"Received\".
-3. When they answer, run `AskHuman channel ios status --json`: `pairing.stage` should be `pending` (if not, check again in a few seconds), and `pairing.sas` is the Mac's check code. If the digits are the same (ignore spaces), run `AskHuman channel ios allow`; if not, run `AskHuman channel ios deny` and start again from line 1.
-4. Check with `AskHuman channel ios devices`: a device with state `active` appears. Then clear the clipboard: `printf '' | pbcopy`.",
+- **QR scan (recommended for Android)**: ask the user to open Mac Settings → Remote control → Multi-Device (`AskHuman --settings remote/ios`) and click \"Pair a new phone\". On the phone, tap \"Pair a Mac\" and scan the QR code. The user compares the six digits on both devices and clicks \"Allow\" in Mac Settings only if they match. Otherwise, click \"Deny\". Do not create or approve a ticket in the CLI.
+- **CLI code paste**: if the clipboard can reach the phone privately, run `AskHuman channel ios pair --no-wait | pbcopy`. The code contains the broker password. Never send it in chat. Ask the user to open \"Pair a Mac\" on the phone, paste the code, tap \"Pair\" and reply with only the six-digit check code. Run `AskHuman channel ios status --json`. When `pairing.stage` is `pending`, compare the reply with `pairing.sas` (ignore spaces). Run `AskHuman channel ios allow` only if they match. Otherwise run `AskHuman channel ios deny`. Clear the clipboard with `printf '' | pbcopy`.
+
+For either method, verify the target phone is `active` with `AskHuman channel ios devices --json`. Pairing the same `phoneId` again updates `createdAt`. After pairing on Android, allow notifications when prompted, check background keepalive in the Macs tab and disable manufacturer battery restrictions.",
     ],
     test_question: "Run `AskHuman channel ios test-question`: it sends a test question to the phone and returns only after the user taps \"Received\" there (it waits up to 120 seconds); what it returns is the result: the phone receives the question and sends the answer back. Tell the user beforehand to tap \"Received\" (the pairing message already did, so no need to repeat it); after that do not ask them with AskHuman whether they did, and if the command has not returned, keep waiting for it. If the user only wants to link another Mac, skip this step and go straight to \"Link another Mac\".",
-    pair_fallback: "Without a shared clipboard (Android phones, non-macOS, or an iPhone and Mac on different Apple IDs): ask the user to click \"Pair a new phone\" under Settings → Remote control → Multi-Device (`AskHuman --settings remote/ios` opens it), scan the QR code with the phone, compare the check codes and click \"Allow\"; you check with `AskHuman channel ios devices`.",
     keep_alive_hint: "At the end, tell the user that \"Keep this Mac reachable\" under Settings → Remote control → Multi-Device keeps the phone showing this Mac as online (the background service then keeps running and starts at login). Do not turn it on for them (rule 8).",
     mac_section: "\
 ## Link another Mac (Mac-only or alongside a phone)
@@ -509,11 +505,11 @@ The result of `AskHuman channel test ios`, or what happens on the phone → like
 - \"a test message did not come back\": logged in, but the access rules swallowed the test message. Check that the account may publish and subscribe to `ah/<username>/#`: for EMQX under the \"Username\" tab, for flespi in the token's ACL topic, for Cloudflare Workers isolation is built in (check that the deployed Worker matches the repository template), for Mosquitto in the ACL file.
 - \"Timed out\": wrong host or port (EMQX: the \"connection address\" from the deployment overview and 8883; flespi: `mqtt.flespi.io`, 8883, WSS 443; Cloudflare Workers: full `*.workers.dev` hostname without `https://`, TLS port `0`, WSS port `443`); a certificate that is not from a public CA (self-signed is not accepted); an EMQX deployment that may have stopped (the free allowance ran out, or 30 days without an active client; it has to be started by hand in the console); flespi sometimes times out from mainland China, so try once more; direct access to `*.workers.dev` from mainland China is generally unreachable, so retry on an overseas network or reliable international route.
 - Warning \"The broker let this account publish to and read from a topic outside its own\": it does not block saving or pairing and works for one person; on a broker shared by several people it must be fixed: limit each account to `ah/<username>/#` as in \"Providers\".
-- The pairing code expired (valid for 5 minutes): run line 1 of step 3 again.
+- If the code expires after 5 minutes or the check codes differ, start again with the same method.
 - The phone says \"This code belongs to a different broker account than the Macs you already paired\": the phone has already paired another Mac, on another broker account, and it can only use one at a time. Do what step 1 says for \"This phone is already paired with another Mac\": import that Mac's connection string (it replaces the broker settings on this Mac), then pair again. Do not have the user \"Forget all pairings\" on the phone: that disconnects every Mac already paired, and only the user decides whether to do that.
-- The \"Paste\" button on the phone cannot be tapped: the shared clipboard may not have synced yet, so wait a few seconds and try again; if the phone and the Mac do not use the same Apple ID, scan the QR code in Settings instead.
-- The check codes differ, or the user mistyped: run `deny`, then pair again.
-- The phone gets no notification: check that notifications are allowed on the phone and AskHuman has been opened; on iOS, check `push` in `AskHuman channel ios devices --json` is `ok` (`gone`: open the app on the phone again); on Android, APNs push relay is not used — AskHuman stays connected via a persistent foreground keepalive notification over MQTT (ensure battery optimization is not killing it and notifications are enabled); notifications are only sent once the Mac's keyboard and mouse have been idle for 15 minutes by default, and \"Push timing\" in Settings → Remote control → Multi-Device can be set to \"Immediately\".
+- **iOS only**: if Paste is unavailable, check Universal Clipboard and confirm both devices use the same Apple ID. If sync fails, cancel the ticket or let it expire before starting a QR scan in Settings.
+- **iOS only**: for missing APNs alerts, check notification permission and `push` in `AskHuman channel ios devices --json`. Expect `ok`. If it says `gone`, reopen the app. Regular questions wait for 15 minutes of Mac inactivity by default. Set \"Push timing\" to \"Immediately\" to skip the wait.
+- **Android**: if the APK is blocked, allow the browser that downloaded it to install apps. For missing alerts, check notification permission and background keepalive in the Macs tab. Disable OEM battery restrictions for AskHuman. Alerts arrive immediately over a live MQTT connection.
 - The phone shows this Mac as offline: turn on \"Keep this Mac reachable\".
 - Linking Macs reports a broker or account mismatch: both Macs must use the same broker host and username; sync the connection string via `export` / `import -`, then create a new invite.
 - A Mac invite enters `contested`: more than one Mac tried to join the same 24h invite while the inviter was offline; cancel it (`channel ios mac invite-cancel <ticketId>`) and create a new invite.
@@ -563,8 +559,8 @@ const AGENT_RUNS: [Command; 15] = [
     ),
     cmd(
         "AskHuman channel ios pair --no-wait",
-        "prints the pairing code (a broker credential) and returns; pipe it to the clipboard",
-        "打印配对码（Broker 凭据）后立即返回；用管道送进剪贴板",
+        "CLI paste only. Pipe the secret code directly to the clipboard",
+        "仅用于命令行粘贴配对。用管道将配对码直接送进剪贴板",
     ),
     cmd(
         "AskHuman channel ios allow",
@@ -829,9 +825,8 @@ fn step_lines(state: &GuideState, lang: Lang, done: &[bool; 3]) -> Vec<String> {
             lines.push(String::new());
             lines.push(words.step_bodies[index].to_string());
             if index == 2 {
-                lines.push(format!("5. {}", words.test_question));
                 lines.push(String::new());
-                lines.push(words.pair_fallback.to_string());
+                lines.push(words.test_question.to_string());
             }
         }
         lines.push(String::new());
@@ -884,6 +879,7 @@ pub fn render(state: &GuideState, lang: Lang) -> String {
     // is not filled.
     let fill = |text: &str| {
         text.replace("{join}", JOIN_URL)
+            .replace("{android}", ANDROID_DOWNLOAD_URL)
             .replace("{cf_deploy}", CLOUDFLARE_DEPLOY_URL)
             .replace("{cloudflare}", &wiki_link(lang, WIKI_CLOUDFLARE))
             .replace("{mosquitto}", &wiki_link(lang, WIKI_MOSQUITTO))
@@ -1329,9 +1325,18 @@ mod tests {
             assert!(rule(3).contains("--password-stdin"), "{lang:?}");
             assert!(words.step_bodies[0].contains("| AskHuman channel set ios"));
             assert!(words.step_bodies[0].contains("--password-stdin"));
-            // Pairing: the code goes to the clipboard, the person types the check code, the
-            // Agent compares it with the Mac's and decides.
-            let pairing = words.step_bodies[2];
+            let (qr, cli) = words.step_bodies[2].split_once("**CLI").unwrap();
+            let (button, allow, warning) = match lang {
+                Lang::Zh => ("配对新手机", "「允许」", "会取消"),
+                Lang::En => ("Pair a new phone", "\"Allow\"", "cancels"),
+            };
+            for part in ["AskHuman --settings remote/ios", button, allow, warning] {
+                assert!(qr.contains(part), "{lang:?}: {part}");
+            }
+            assert!(!qr.contains("channel ios pair"));
+            assert!(!qr.contains("channel ios allow"));
+            assert!(!cli.contains(button));
+            assert!(!cli.contains("--settings"));
             for part in [
                 "channel ios pair --no-wait | pbcopy",
                 "status --json",
@@ -1340,10 +1345,9 @@ mod tests {
                 "channel ios deny",
                 "channel ios devices",
             ] {
-                assert!(pairing.contains(part), "{lang:?}: {part}");
+                assert!(cli.contains(part), "{lang:?}: {part}");
             }
             assert!(words.test_question.contains("channel ios test-question"));
-            assert!(words.pair_fallback.contains("AskHuman --settings"));
         }
     }
 
@@ -1363,13 +1367,13 @@ mod tests {
                 Lang::Zh => (
                     "不用再征求同意",
                     "测试问题",
-                    "回复后手机上会弹出一条测试问题",
+                    "配对后手机上会弹出一条测试问题",
                     "不要再用 AskHuman 问他点了没有",
                 ),
                 Lang::En => (
                     "do not ask for permission again",
                     "test question",
-                    "after they reply a test question will pop up on the phone",
+                    "a test question will pop up on the phone after pairing",
                     "do not ask them with AskHuman whether they did",
                 ),
             };
@@ -1552,6 +1556,7 @@ mod tests {
                 code: SENTINEL_CODE.into(),
                 expires_at_ms: 0,
                 stage: "waiting".into(),
+                phone_id: None,
                 phone_name: None,
                 sas: None,
             }),
@@ -1647,6 +1652,7 @@ mod tests {
         // What the guide sends the phone to is what the card shows.
         let links = include_str!("../../../src/views/settings/iosLinks.ts");
         assert!(links.contains(JOIN_URL));
+        assert!(links.contains(ANDROID_DOWNLOAD_URL));
         let brokers = include_str!("../../../src/views/settings/iosBrokers.ts");
         assert!(brokers.contains(CLOUDFLARE_DEPLOY_URL));
         for anchor in [WIKI_CLOUDFLARE, WIKI_MOSQUITTO, WIKI_VERIFY] {
@@ -1661,7 +1667,16 @@ mod tests {
             DaemonView::Running(Some(gateway(true, 0, 0))),
         );
         for lang in [Lang::Zh, Lang::En] {
-            assert!(render(&installing, lang).contains(JOIN_URL), "{lang:?}");
+            let guide = render(&installing, lang);
+            let ios = guide.lines().find(|l| l.starts_with("- **iOS")).unwrap();
+            let android = guide
+                .lines()
+                .find(|l| l.starts_with("- **Android"))
+                .unwrap();
+            assert!(ios.contains(JOIN_URL) && ios.contains("TestFlight"));
+            assert!(!ios.contains(ANDROID_DOWNLOAD_URL));
+            assert!(android.contains(ANDROID_DOWNLOAD_URL) && android.contains("APK"));
+            assert!(!android.contains(JOIN_URL) && !android.contains("TestFlight"));
         }
         // The links to the wiki resolve to sections that exist.
         for (lang, text) in wiki {
@@ -1741,11 +1756,43 @@ mod tests {
     }
 
     #[test]
+    fn troubleshooting_keeps_apple_requirements_out_of_android_setup() {
+        for (lang, ios_label, android_checks) in [
+            (
+                Lang::Zh,
+                "**仅 iOS**",
+                ["浏览器", "后台保活", "厂商省电限制"],
+            ),
+            (
+                Lang::En,
+                "**iOS only**",
+                [
+                    "browser",
+                    "background keepalive",
+                    "OEM battery restrictions",
+                ],
+            ),
+        ] {
+            let help = words(lang).troubleshooting;
+            for term in ["Apple ID", "APNs", "15 "] {
+                let line = help.lines().find(|line| line.contains(term)).unwrap();
+                assert!(line.contains(ios_label), "{lang:?}: {term}");
+            }
+            let android = help.lines().find(|l| l.contains("**Android**")).unwrap();
+            assert!(android.contains("APK") && android.contains("MQTT"));
+            for check in android_checks {
+                assert!(android.contains(check), "{lang:?}: {check}");
+            }
+        }
+    }
+
+    #[test]
     fn every_link_placeholder_is_filled() {
         for lang in [Lang::Zh, Lang::En] {
             for (name, text) in all(lang) {
                 for placeholder in [
                     "{join}",
+                    "{android}",
                     "{cf_deploy}",
                     "{cloudflare}",
                     "{mosquitto}",
@@ -1789,12 +1836,13 @@ mod tests {
             setup_guide_url(Lang::En),
             "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.en.md"
         );
-        // Both pages exist, so the address resolves.
+        // Both guides use the same clock tolerance as the gateway.
+        let tolerance = format!("±{} ", crate::ios::wire::CLOCK_SKEW_MS / 60_000);
         for page in [
             include_str!("../../../docs/wiki/ios-setup.md"),
             include_str!("../../../docs/wiki/ios-setup.en.md"),
         ] {
-            assert!(!page.trim().is_empty());
+            assert!(page.contains(&tolerance));
         }
     }
 

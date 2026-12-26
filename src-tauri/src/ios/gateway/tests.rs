@@ -24,6 +24,76 @@ async fn pairing_activates_the_phone_after_the_user_allows() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_second_allow_preserves_the_accepted_pairing_until_pair_done() {
+    let fx = Fixture::new().await;
+    let mut phone = TestPhone::connect(&fx).await;
+    let info = fx.gateway.pair_start().await.unwrap();
+    phone.knock(&info.code).await;
+    phone.recv_pair(t::PAIR_PENDING).await;
+    let pending = fx.gateway.state().await.unwrap().pairing.unwrap();
+    assert_eq!(pending.phone_id.as_ref(), Some(&phone.phone_id));
+
+    fx.gateway.pair_decision(&info.ticket_id, true);
+    fx.gateway.pair_decision(&info.ticket_id, true);
+    let accepted = fx.gateway.state().await.unwrap().pairing.unwrap();
+    assert_eq!(accepted.stage, "accepted");
+    assert_eq!(accepted.phone_id, pending.phone_id);
+
+    phone.finish_pairing().await;
+    let state = fx.gateway.state().await.unwrap();
+    assert!(state.pairing.is_none());
+    assert_eq!(state.phones[0].state, "active");
+}
+
+#[tokio::test(start_paused = true)]
+async fn pairing_the_same_phone_keeps_only_the_mac_alias_and_icon_override() {
+    let fx = Fixture::new().await;
+    fx.host
+        .set_agents(vec![sample_agent("claude:s1", "working")]);
+    let mut phone = fx.live_phone().await;
+    phone.recv(t::FOLLOW_STATE).await;
+    phone
+        .send(&wire::FollowSet {
+            client_msg_id: crypto::new_msg_id(),
+            agent_key: "claude:s1".into(),
+            on: true,
+        })
+        .await;
+    let followed: wire::FollowState = phone.recv_body(t::FOLLOW_STATE).await;
+    assert_eq!(followed.keys, ["claude:s1"]);
+    fx.gateway.rename(&phone.phone_id, "Work phone");
+    fx.gateway.set_phone_icon(&phone.phone_id, "android");
+    let before = fx.gateway.state().await.unwrap();
+    assert_eq!(before.phones[0].push.as_deref(), Some("ok"));
+    let old_keys = phone.keys.clone().unwrap();
+
+    let info = fx.gateway.pair_start().await.unwrap();
+    phone.knock(&info.code).await;
+    phone.recv_pair(t::PAIR_PENDING).await;
+    fx.gateway.pair_decision(&info.ticket_id, true);
+    let pending = fx.gateway.state().await.unwrap();
+    assert_eq!(pending.phones[0].state, "pendingConfirm");
+    assert!(pending.phones[0].push.is_none());
+    assert_ne!(phone.keys.as_ref(), Some(&old_keys));
+
+    // Both directions must work with the new keys. Do not register another push handle.
+    phone.with_push = false;
+    phone.finish_pairing().await;
+    let after = fx.gateway.state().await.unwrap();
+    assert_eq!(after.phones.len(), 1);
+    let paired = &after.phones[0];
+    assert_eq!(paired.phone_id, phone.phone_id);
+    assert_eq!(paired.state, "active");
+    assert_ne!(paired.created_at, before.phones[0].created_at);
+    assert_eq!(paired.alias_name.as_deref(), Some("Work phone"));
+    assert_eq!(paired.icon_override.as_deref(), Some("android"));
+    assert!(paired.push.is_none());
+    phone.hello().await;
+    let followed: wire::FollowState = phone.recv_body(t::FOLLOW_STATE).await;
+    assert!(followed.keys.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn pairing_rejection_forgets_everything() {
     let fx = Fixture::new().await;
     let mut phone = TestPhone::connect(&fx).await;
@@ -239,6 +309,8 @@ async fn a_broker_outage_is_reported_and_the_gateway_recovers_by_itself() {
     fx.settle().await;
     let state = fx.gateway.state().await.unwrap();
     assert!(!state.connected);
+    assert!(fx.gateway.pair_start().await.is_err());
+    assert!(fx.gateway.state().await.unwrap().pairing.is_none());
     assert!(state.last_error.is_some());
     assert!(!fx.gateway.is_ready());
     assert!(

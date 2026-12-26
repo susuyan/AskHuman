@@ -52,6 +52,9 @@ impl Actor {
                 "iOS channel is not configured (broker host and username are required)".into(),
             );
         }
+        if !self.connected {
+            return Err("Connect this Mac to the broker before pairing a phone.".into());
+        }
         self.pair_cancel().await;
 
         let ticket_id = crypto::new_id();
@@ -78,13 +81,11 @@ impl Actor {
         }
         .encode();
 
-        if self.connected {
-            let topic = wire::topic_pair(&self.user, &ticket_id);
-            self.transport
-                .subscribe(&topic)
-                .await
-                .map_err(|e| format!("cannot listen for the phone: {e}"))?;
-        }
+        let topic = wire::topic_pair(&self.user, &ticket_id);
+        self.transport
+            .subscribe(&topic)
+            .await
+            .map_err(|e| format!("cannot listen for the phone: {e}"))?;
         self.pairing = Some(Pairing {
             ticket_id: ticket_id.clone(),
             ticket_secret,
@@ -133,11 +134,22 @@ impl Actor {
 
     pub(super) fn pairing_view(&self) -> Option<PairingView> {
         let pairing = self.pairing.as_ref()?;
-        let (stage, phone_name, sas) = match &pairing.stage {
-            Stage::Waiting => ("waiting", None, None),
-            Stage::Pending { name, sas, .. } => ("pending", Some(name.clone()), Some(sas.clone())),
+        let (stage, phone_id, phone_name, sas) = match &pairing.stage {
+            Stage::Waiting => ("waiting", None, None, None),
+            Stage::Pending {
+                phone_id,
+                name,
+                sas,
+                ..
+            } => (
+                "pending",
+                Some(phone_id.clone()),
+                Some(name.clone()),
+                Some(sas.clone()),
+            ),
             Stage::Accepted { phone_id, .. } => (
                 "accepted",
+                Some(phone_id.clone()),
                 self.store.state.phone(phone_id).map(|p| p.name.clone()),
                 None,
             ),
@@ -147,6 +159,7 @@ impl Actor {
             code: pairing.code.clone(),
             expires_at_ms: pairing.expires_ms,
             stage: stage.into(),
+            phone_id,
             phone_name,
             sas,
         })
@@ -248,6 +261,9 @@ impl Actor {
         if pairing.ticket_id != ticket_id {
             return;
         }
+        if !matches!(pairing.stage, Stage::Pending { .. }) {
+            return;
+        }
         let Stage::Pending {
             phone_id,
             name,
@@ -273,16 +289,23 @@ impl Actor {
         }
 
         let now = self.now();
-        // Re-pairing a known phone starts from scratch: old keys, follow set and push handle go.
+        // Only the Mac's display preferences survive a new pairing.
+        let (alias_name, icon_override) = self
+            .store
+            .state
+            .phone(&phone_id)
+            .filter(|p| p.state == PhoneState::Active)
+            .map(|p| (p.alias_name.clone(), p.icon_override.clone()))
+            .unwrap_or_default();
         self.store.remove_phone(&phone_id);
         self.store
             .put_keys(&phone_id, PhoneKeys::from_pair_keys(&keys));
         self.store.upsert_phone(PhoneRecord {
             phone_id: phone_id.clone(),
             name,
-            alias_name: None,
+            alias_name,
             icon: None,
-            icon_override: None,
+            icon_override,
             platform: None,
             created_at: now,
             last_seen_at: now,

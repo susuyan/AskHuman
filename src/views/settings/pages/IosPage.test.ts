@@ -436,14 +436,25 @@ describe("IosPage", () => {
       expect(iosPairQr).toHaveBeenLastCalledWith(ANDROID_DOWNLOAD_URL);
       expect(byId(wrapper, "ios-join-qr").get("svg").attributes("data-url")).toBe(ANDROID_DOWNLOAD_URL);
       const sideText = wrapper.get(".ios-side").text();
-      expect(sideText).toContain("APK");
-      expect(sideText).toContain("MQTT");
+      const steps = wrapper.findAll(".ios-side .ios-list li").map((item) => item.text());
+      expect(steps).toHaveLength(3);
+      expect(steps[0]).toMatch(/Android release.*APK.*browser/);
+      expect(steps[1]).toMatch(/Pair.*Mac.*allow notifications/);
+      expect(steps[2]).toMatch(/Macs.*Background keepalive.*battery restrictions.*MQTT/);
+      expect(sideText).not.toContain("TestFlight");
       expect(sideText).toContain("Requires Android 8.0 or later.");
       expect(byId(wrapper, "ios-join-adb").text()).toContain("adb install -r");
 
+      writeText.mockRejectedValueOnce(new Error("Access denied"));
+      await byId(wrapper, "ios-join-copy").trigger("click");
+      await flushPromises();
+      expect(byId(wrapper, "ios-join-copy").text()).toBe("Copy link");
+      expect(wrapper.get(".ios-join .result.err").text()).toContain("Open the link in your browser");
       await byId(wrapper, "ios-join-copy").trigger("click");
       await flushPromises();
       expect(writeText).toHaveBeenCalledWith(ANDROID_DOWNLOAD_URL);
+      expect(byId(wrapper, "ios-join-copy").text()).toBe("Copied");
+      expect(wrapper.find(".ios-join .result.err").exists()).toBe(false);
       await byId(wrapper, "ios-join-open").trigger("click");
       expect(openPath).toHaveBeenCalledWith(ANDROID_DOWNLOAD_URL);
 
@@ -612,6 +623,8 @@ describe("IosPage", () => {
       expect(byId(wrapper, "ios-ready").classes()).toContain("down");
       expect(wrapper.get(".ios-ready .ios-dot").classes()).not.toContain("on");
       expect(byId(wrapper, "ios-try").attributes("disabled")).toBeDefined();
+      expect(byId(wrapper, "ios-pair-ready").attributes("disabled")).toBeDefined();
+      expect(byId(wrapper, "ios-pair-offline").text()).toContain("Connect this Mac to the broker");
 
       // The way back to the steps opens the connection: the step that needs a look.
       await byId(wrapper, "ios-steps-toggle").trigger("click");
@@ -625,6 +638,8 @@ describe("IosPage", () => {
       expect(byId(wrapper, "ios-ready").classes()).not.toContain("down");
       expect(wrapper.get(".ios-ready .ios-dot").classes()).toContain("on");
       expect(byId(wrapper, "ios-try").attributes("disabled")).toBeUndefined();
+      expect(byId(wrapper, "ios-pair-ready").attributes("disabled")).toBeUndefined();
+      expect(wrapper.find('[data-testid="ios-pair-offline"]').exists()).toBe(false);
       wrapper.unmount();
     });
 
@@ -1010,6 +1025,108 @@ describe("IosPage", () => {
       live = undefined;
     });
 
+    async function startReadyPairing() {
+      vi.useFakeTimers();
+      pairingBackend([phone]);
+      const wrapper = mountPage();
+      await vi.advanceTimersByTimeAsync(0);
+      await byId(wrapper, "ios-pair-ready").trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      return wrapper;
+    }
+
+    it("keeps the confirmation through a failed poll and recovers on the next read", async () => {
+      const wrapper = await startReadyPairing();
+      live = { ...live, stage: "pending", phoneId: phone.phoneId, sas: "123456" };
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(wrapper.get(".ios-sas").text()).toBe("123 456");
+      iosOp.mockRejectedValueOnce(new Error("IPC unavailable"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wrapper.get(".ios-sas").text()).toBe("123 456");
+      expect(wrapper.find("#qr").exists()).toBe(false);
+      expect(byId(wrapper, "ios-status-error").text()).toContain("Could not read");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wrapper.find('[data-testid="ios-status-error"]').exists()).toBe(false);
+      expect(wrapper.get(".ios-sas").text()).toBe("123 456");
+      wrapper.unmount();
+    });
+
+    it("locks both decisions until the stage changes and allows a retry on failure", async () => {
+      const wrapper = await startReadyPairing();
+      live = { ...live, stage: "pending", phoneId: phone.phoneId, sas: "123456" };
+      await vi.advanceTimersByTimeAsync(1000);
+      iosOp.mockRejectedValueOnce(new Error("Decision failed"));
+      await button(wrapper, "Deny")!.trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wrapper.text()).toContain("Decision failed");
+      expect(button(wrapper, "Allow")!.attributes("disabled")).toBeUndefined();
+      expect(button(wrapper, "Deny")!.attributes("disabled")).toBeUndefined();
+
+      let finish!: () => void;
+      iosOp.mockReturnValueOnce(new Promise((resolve) => {
+        finish = () => resolve({ kind: "done", found: true });
+      }));
+      await button(wrapper, "Allow")!.trigger("click");
+      expect(button(wrapper, "Allow")!.attributes("disabled")).toBeDefined();
+      expect(button(wrapper, "Deny")!.attributes("disabled")).toBeDefined();
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wrapper.text()).not.toContain("Decision failed");
+      expect(button(wrapper, "Allow")!.attributes("disabled")).toBeDefined();
+      expect(button(wrapper, "Deny")!.attributes("disabled")).toBeDefined();
+      await button(wrapper, "Allow")!.trigger("click");
+      expect(iosOp.mock.calls.filter(([op]) => op.op === "pairDecision")).toHaveLength(2);
+      live = { ...live, stage: "accepted" };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wrapper.text()).toContain("Finishing the pairing");
+      wrapper.unmount();
+    });
+
+    it("reports success when the same phone becomes active under new keys", async () => {
+      const wrapper = await startReadyPairing();
+      live = { ...live, stage: "pending", phoneId: phone.phoneId, sas: "123456" };
+      await vi.advanceTimersByTimeAsync(1000);
+      await button(wrapper, "Allow")!.trigger("click");
+      const replacement = { ...phone, aliasName: "Work phone", iconOverride: "android", createdAt: 10 };
+      live = { ...live, stage: "accepted" };
+      pairingBackend([{ ...replacement, state: "pendingConfirm" }]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wrapper.text()).toContain("Finishing the pairing");
+      live = undefined;
+      pairingBackend([replacement]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wrapper.text()).toContain('Paired "Work phone".');
+      expect(wrapper.get(".ios-device-name").text()).toBe("Work phone");
+      expect(wrapper.get(".ios-device svg.device-icon").attributes("data-device-icon")).toBe("android");
+      wrapper.unmount();
+    });
+
+    it("does not count a heartbeat or another phone as a successful pairing", async () => {
+      const wrapper = await startReadyPairing();
+      live = { ...live, stage: "pending", phoneId: phone.phoneId, sas: "123456" };
+      await vi.advanceTimersByTimeAsync(1000);
+      live = undefined;
+      pairingBackend([{ ...phone, lastSeenAt: 20 }, { ...phone, phoneId: "p2" }]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wrapper.text()).toContain("Pairing ended");
+      wrapper.unmount();
+    });
+
+    it("only reports a copied pairing code after a successful clipboard write", async () => {
+      const wrapper = await startReadyPairing();
+      writeText.mockRejectedValueOnce(new Error("Access denied"));
+      await button(wrapper, "Copy pairing code")!.trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writeText).toHaveBeenCalledWith("ahpair1.x");
+      expect(wrapper.text()).not.toContain("Pairing code copied");
+      expect(wrapper.get(".ios-pair .result.err").text()).toContain("Scan the QR code");
+      await button(wrapper, "Copy pairing code")!.trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wrapper.text()).toContain("Pairing code copied");
+      expect(wrapper.find(".ios-pair .result.err").exists()).toBe(false);
+      wrapper.unmount();
+    });
+
     it("walks through pairing in step 3: QR code, confirmation code, allow, and the new phone makes it ready", async () => {
       vi.useFakeTimers();
       pairingBackend([]);
@@ -1051,12 +1168,7 @@ describe("IosPage", () => {
     });
 
     it("pairs another phone from the section of a finished setup", async () => {
-      vi.useFakeTimers();
-      pairingBackend([phone]);
-      const wrapper = mountPage();
-      await vi.advanceTimersByTimeAsync(0);
-      await byId(wrapper, "ios-pair-ready").trigger("click");
-      await vi.advanceTimersByTimeAsync(0);
+      const wrapper = await startReadyPairing();
       expect(wrapper.find("#qr").exists()).toBe(true);
       expect(byId(wrapper, "ios-pair-ready").attributes("disabled")).toBeDefined();
       await button(wrapper, "Cancel pairing")!.trigger("click");
@@ -1066,12 +1178,27 @@ describe("IosPage", () => {
       wrapper.unmount();
     });
 
-    it("cannot pair while the gateway is not running", async () => {
-      iosOp.mockResolvedValue({ kind: "state", state: null });
+    it.each([null, gateway({ connected: false, phones: [] })])("cannot pair without a broker connection (%j)", async (state) => {
+      iosOp.mockResolvedValue({ kind: "state", state });
       const wrapper = mountPage();
       await flushPromises();
       await byId(wrapper, "ios-step-3").get(".ios-step-head").trigger("click");
       expect(byId(wrapper, "ios-pair").attributes("disabled")).toBeDefined();
+      expect(byId(wrapper, "ios-pair-offline").text()).toContain("Connect this Mac to the broker");
+      await byId(wrapper, "ios-pair").trigger("click");
+      expect(iosOp).not.toHaveBeenCalledWith({ op: "pairStart" });
+      wrapper.unmount();
+    });
+
+    it("checks the broker again before requesting a ticket", async () => {
+      pairingBackend([phone]);
+      const wrapper = mountPage();
+      await flushPromises();
+      iosOp.mockResolvedValue({ kind: "state", state: gateway({ connected: false }) });
+      await byId(wrapper, "ios-pair-ready").trigger("click");
+      await flushPromises();
+      expect(iosOp).not.toHaveBeenCalledWith({ op: "pairStart" });
+      expect(byId(wrapper, "ios-pair-ready").attributes("disabled")).toBeDefined();
       wrapper.unmount();
     });
 

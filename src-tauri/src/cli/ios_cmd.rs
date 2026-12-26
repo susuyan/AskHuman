@@ -11,7 +11,7 @@ use crate::ios::multiplex::store::{InviteStage, JoinStage, PeerState};
 use crate::ipc::{IosOp, IosResult};
 use crate::onboarding::probe::{self, Outcome, ProbeTarget};
 use crate::onboarding::probe_run::ASK_TIMEOUT;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub fn dispatch(args: &[String], lang: Lang) -> Result<(), String> {
@@ -1036,8 +1036,7 @@ fn mac_help(lang: Lang) -> String {
 
 // ——— pairing ———
 
-fn start_pairing(lang: Lang) -> Result<(String, String, i64), String> {
-    running_state(lang)?;
+fn start_pairing() -> Result<(String, String, i64), String> {
     match cfgio::block_on(crate::client::ios_op(IosOp::PairStart))? {
         IosResult::Pairing {
             ticket_id,
@@ -1073,15 +1072,28 @@ fn pair_options(args: &[String], lang: Lang) -> Result<PairOptions, String> {
     Ok(options)
 }
 
+fn paired_phone<'a>(
+    phones: &'a [PhoneView],
+    known: &HashMap<String, i64>,
+    phone_id: Option<&str>,
+) -> Option<&'a PhoneView> {
+    // A normal heartbeat can change last_seen_at. Only a new pairing replaces created_at.
+    phones.iter().find(|phone| {
+        phone.state == "active"
+            && phone_id.is_none_or(|id| id == phone.phone_id)
+            && known.get(&phone.phone_id) != Some(&phone.created_at)
+    })
+}
+
 fn pair(args: &[String], lang: Lang) -> Result<(), String> {
     let options = pair_options(args, lang)?;
     crate::development::routing::require_config_writes()?;
-    let known: HashSet<String> = running_state(lang)?
+    let known: HashMap<_, _> = running_state(lang)?
         .phones
-        .iter()
-        .map(|p| p.phone_id.clone())
+        .into_iter()
+        .map(|p| (p.phone_id, p.created_at))
         .collect();
-    let (ticket_id, code, expires_at_ms) = start_pairing(lang)?;
+    let (ticket_id, code, expires_at_ms) = start_pairing()?;
     let remaining = ((expires_at_ms - chrono::Utc::now().timestamp_millis()) / 1000).max(0);
     if options.no_wait {
         // The code alone goes to stdout, so `| pbcopy` keeps it out of an Agent's output. The QR
@@ -1115,10 +1127,15 @@ fn pair(args: &[String], lang: Lang) -> Result<(), String> {
     let interactive = cfgio::stdin_is_tty();
     let hard_deadline = Instant::now() + Duration::from_secs(remaining as u64 + 150);
     let mut asked = false;
+    let mut phone_id = None;
     loop {
         std::thread::sleep(Duration::from_millis(800));
         let state = running_state(lang)?;
-        match state.pairing.as_ref().filter(|p| p.ticket_id == ticket_id) {
+        let current = state.pairing.as_ref().filter(|p| p.ticket_id == ticket_id);
+        if let Some(id) = current.and_then(|p| p.phone_id.as_ref()) {
+            phone_id = Some(id.clone());
+        }
+        match current {
             Some(pairing) if pairing.stage == "pending" && !asked => {
                 asked = true;
                 eprintln!(
@@ -1169,12 +1186,7 @@ fn pair(args: &[String], lang: Lang) -> Result<(), String> {
             }
             Some(_) => {}
             None => {
-                let added: Vec<&PhoneView> = state
-                    .phones
-                    .iter()
-                    .filter(|p| !known.contains(&p.phone_id))
-                    .collect();
-                return match added.first() {
+                return match paired_phone(&state.phones, &known, phone_id.as_deref()) {
                     Some(phone) => {
                         print_line(&cfgio::t(
                             lang,
@@ -1185,8 +1197,8 @@ fn pair(args: &[String], lang: Lang) -> Result<(), String> {
                     }
                     None => Err(cfgio::t(
                         lang,
-                        "pairing ended without a new device (expired, denied or cancelled)",
-                        "配对结束，没有新增设备（已过期、被拒绝或被取消）",
+                        "pairing ended (expired, denied or cancelled)",
+                        "配对已结束（已过期、被拒绝或已取消）",
                     )),
                 };
             }
@@ -1475,6 +1487,24 @@ mod tests {
     }
 
     #[test]
+    fn pairing_requires_a_new_active_record_for_the_requested_phone() {
+        let known = HashMap::from([("p1".to_string(), 10)]);
+        let mut phones = [
+            phone("p2", "Other", None),
+            phone("p1", "Phone", Some("Work")),
+        ];
+        phones[1].created_at = 10;
+        phones[1].last_seen_at = 20;
+        assert!(paired_phone(&phones, &known, Some("p1")).is_none());
+        phones[1].created_at = 30;
+        phones[1].state = "pendingConfirm".into();
+        assert!(paired_phone(&phones, &known, Some("p1")).is_none());
+        phones[1].state = "active".into();
+        assert_eq!(paired_phone(&phones, &known, Some("p1")), Some(&phones[1]));
+        assert_eq!(paired_phone(&phones, &known, None), Some(&phones[0]));
+    }
+
+    #[test]
     fn pair_takes_only_the_no_wait_option() {
         let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
         assert_eq!(
@@ -1708,6 +1738,7 @@ mod tests {
             ticket_id: "t1".into(),
             code: "SECRET-CODE".into(),
             stage: "waiting".into(),
+            phone_id: None,
             phone_name: None,
             sas: None,
             expires_at_ms: 0,

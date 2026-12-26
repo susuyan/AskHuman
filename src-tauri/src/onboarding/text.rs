@@ -988,9 +988,18 @@ impl Flow<'_> {
         }
         // Configuring was the first step; the phone needs the app before it can pair.
         let join = ios_guide::JOIN_URL;
+        let android = ios_guide::ANDROID_DOWNLOAD_URL;
         self.say(
-            &format!("Next: install AskHuman on your phone (open {join} for iOS TestFlight or Android APK), then pair."),
-            &format!("下一步：在手机上安装 AskHuman（打开 {join} 获取 iOS TestFlight 或 Android APK），再配对。"),
+            "Next: install AskHuman on your phone, then pair it with this Mac.",
+            "下一步，在手机上安装 AskHuman，然后与这台 Mac 配对。",
+        );
+        self.say(
+            &format!("  iOS (TestFlight) → {join}"),
+            &format!("  iOS（TestFlight）→ {join}"),
+        );
+        self.say(
+            &format!("  Android (APK attached when an Android release is published) → {android}"),
+            &format!("  Android（版本发布后可下载 APK 附件）→ {android}"),
         );
         if self.yes_no("Pair a phone now?", "现在配对手机？", false)? {
             // A pairing that does not finish, like a failed test, never stops the flow.

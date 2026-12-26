@@ -47,11 +47,13 @@ const {
   provider,
   passwordFilled,
   state,
+  statusUnavailable,
   polls,
   activePhones,
   activeMacs,
   activeMacInvites,
   activeMacJoins,
+  canStartPair,
   pairBusy,
   pairing,
   startPair,
@@ -82,7 +84,8 @@ const setup = computed(() =>
     passwordFilled: passwordFilled.value,
     gateway: state.value ? { connected: state.value.connected, lastError: state.value.lastError } : null,
     phones: activePhones.value.length,
-    appInstalled: appInstalled.value,
+    // A request proves the app is installed even while the only phone is pending confirmation.
+    appInstalled: appInstalled.value || !!pairing.value?.phoneId,
   }),
 );
 
@@ -211,7 +214,10 @@ function onSettingsAction(event: Event) {
     </template>
   </SPageHead>
 
-  <SCallout v-if="issueText" tone="warn" data-testid="ios-issue">{{ issueText }}</SCallout>
+  <SCallout v-if="statusUnavailable" tone="warn" data-testid="ios-status-error">
+    {{ t("settings.channels.ios.statusUnavailable") }}
+  </SCallout>
+  <SCallout v-else-if="issueText" tone="warn" data-testid="ios-issue">{{ issueText }}</SCallout>
 
   <SGroup id="channel-ios" data-testid="ios-card" @settings-action="onSettingsAction">
     <SRow :title="t('settings.ui.ios.enable')">
@@ -322,7 +328,7 @@ function onSettingsAction(event: Event) {
               </div>
             </template>
 
-            <!-- 2 · The app, through TestFlight -->
+            <!-- 2 · Install the mobile app -->
             <IosJoinApp v-else-if="step.n === 2" @done="installed" />
 
             <!-- 3 · Pairing -->
@@ -344,7 +350,7 @@ function onSettingsAction(event: Event) {
         <button
           class="btn"
           type="button"
-          :disabled="pairBusy || !!pairing || !state"
+          :disabled="!canStartPair"
           data-testid="ios-pair-ready"
           @click="startPair"
         >

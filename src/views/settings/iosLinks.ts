@@ -8,7 +8,7 @@ const REPO_WIKI = "https://github.com/Naituw/AskHuman/blob/main/docs/wiki";
  */
 export const IOS_JOIN_URL = "https://naituw.github.io/AskHuman/";
 
-/** GitHub Releases page where Android APK builds are distributed. */
+/** Android releases attach the APK here. Keep in sync with ANDROID_DOWNLOAD_URL in ios_guide.rs. */
 export const ANDROID_DOWNLOAD_URL = "https://github.com/Naituw/AskHuman/releases/latest";
 
 /** The setup guide of the Multi-Device channel in the reader's language. */

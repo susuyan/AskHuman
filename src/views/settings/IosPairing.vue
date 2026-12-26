@@ -15,11 +15,12 @@ const props = withDefaults(defineProps<{ help?: boolean; withButton?: boolean }>
 const { t } = useI18n();
 const {
   state,
+  statusUnavailable,
   activePhones,
   pairing,
+  canStartPair,
   pairBusy,
   pairNotice,
-  codeCopied,
   livePairing,
   pairSecondsLeft,
   sasText,
@@ -39,6 +40,7 @@ const {
 const showHelp = computed(
   () =>
     props.help &&
+    state.value?.connected &&
     !activePhones.value.length &&
     (!pairing.value || !livePairing.value || livePairing.value.stage === "waiting"),
 );
@@ -96,7 +98,7 @@ function pushWarning(phone: IosPhone): string {
       class="btn"
       :class="{ 'btn-primary': help && !activePhones.length }"
       type="button"
-      :disabled="pairBusy || !!pairing || !state"
+      :disabled="!canStartPair"
       data-testid="ios-pair"
       @click="startPair"
     >
@@ -104,6 +106,9 @@ function pushWarning(phone: IosPhone): string {
     </button>
     <span class="spacer"></span>
   </div>
+  <p v-if="!pairing && !statusUnavailable && !state?.connected" class="ios-subdesc" data-testid="ios-pair-offline">
+    {{ t("settings.channels.ios.pairOffline") }}
+  </p>
 
   <div v-if="pairing" class="ios-pair">
     <div v-if="showQr" class="ios-qr" v-html="pairing.qrSvg"></div>
@@ -115,12 +120,15 @@ function pushWarning(phone: IosPhone): string {
         </p>
         <div class="row">
           <button class="btn" type="button" @click="copyPairCode">
-            {{ codeCopied ? t("settings.channels.ios.pairCopied") : t("settings.channels.ios.pairCopy") }}
+            {{ pairing.copyStatus === "copied" ? t("settings.channels.ios.pairCopied") : t("settings.channels.ios.pairCopy") }}
           </button>
           <button class="btn" type="button" @click="cancelPair">
             {{ t("settings.channels.ios.pairCancel") }}
           </button>
         </div>
+        <p v-if="pairing.copyStatus === 'failed'" class="result err" role="alert">
+          {{ t("settings.channels.ios.pairCopyFailed") }}
+        </p>
       </template>
       <template v-else-if="livePairing.stage === 'pending'">
         <p class="ios-pair-title">
@@ -129,10 +137,10 @@ function pushWarning(phone: IosPhone): string {
         <p class="card-desc">{{ t("settings.channels.ios.pairConfirmDesc") }}</p>
         <p class="ios-sas">{{ sasText }}</p>
         <div class="row">
-          <button class="btn btn-primary" type="button" @click="decidePair(true)">
+          <button class="btn btn-primary" type="button" :disabled="pairing.deciding" @click="decidePair(true)">
             {{ t("settings.channels.ios.pairAllow") }}
           </button>
-          <button class="btn" type="button" @click="decidePair(false)">
+          <button class="btn" type="button" :disabled="pairing.deciding" @click="decidePair(false)">
             {{ t("settings.channels.ios.pairDeny") }}
           </button>
         </div>

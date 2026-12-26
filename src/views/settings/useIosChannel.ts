@@ -23,6 +23,9 @@ interface LocalPairing {
   code: string;
   expiresAtMs: number;
   qrSvg: string;
+  phoneId?: string;
+  deciding: boolean;
+  copyStatus: "idle" | "copied" | "failed";
 }
 
 export type PairNotice = { kind: "done"; name: string } | { kind: "ended" } | { kind: "error"; text: string };
@@ -77,9 +80,10 @@ export function useIosChannel() {
   }
 
   const state = ref<IosGatewayState | null>(null);
-  // How many times the gateway answered while the channel was on (a failed ask counts: it is an
-  // answer, "not running"). The card tells its first answer from the ones that follow.
+  const statusUnavailable = ref(false);
+  // Only a successful read tells us whether the gateway is running.
   const polls = ref(0);
+  let latestPoll = 0;
   const now = ref(Date.now());
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let clockTimer: ReturnType<typeof setInterval> | null = null;
@@ -101,18 +105,27 @@ export function useIosChannel() {
   // ——— state polling ———
 
   async function refresh() {
+    const poll = ++latestPoll;
     if (!ios.value.enabled) {
       state.value = null;
+      statusUnavailable.value = false;
       return;
     }
+    let next: IosGatewayState | null;
     try {
       const result = await iosOp({ op: "state" });
-      if (result.kind === "state") state.value = result.state;
+      if (result.kind !== "state") throw new Error("unexpected reply");
+      next = result.state;
     } catch {
-      state.value = null;
+      // A failed read says nothing about the current ticket or its confirmation code.
+      if (poll === latestPoll) statusUnavailable.value = true;
+      return;
     }
-    // Turned off while the question was on its way: the answer is of no use.
-    if (ios.value.enabled) polls.value++;
+    // A refresh after starting or deciding a pairing supersedes any earlier read.
+    if (poll !== latestPoll || disposed) return;
+    statusUnavailable.value = false;
+    state.value = next;
+    polls.value++;
     settlePairing();
   }
 
@@ -157,9 +170,9 @@ export function useIosChannel() {
   const pairing = ref<LocalPairing | null>(null);
   const pairBusy = ref(false);
   const pairNotice = ref<PairNotice | null>(null);
-  const codeCopied = ref(false);
-  let knownPhones = new Set<string>();
-  let pairStartedAt = 0;
+  const pairConnected = computed(() => !statusUnavailable.value && state.value?.connected === true);
+  const canStartPair = computed(() => pairConnected.value && !pairBusy.value && !pairing.value);
+  let knownPhones = new Map<string, number>();
 
   /** The gateway's view of the session this window started (stage, confirmation code). */
   const livePairing = computed(() => {
@@ -178,20 +191,23 @@ export function useIosChannel() {
   });
 
   async function startPair() {
+    if (!canStartPair.value) return;
     pairBusy.value = true;
     pairNotice.value = null;
     try {
       await refresh();
-      knownPhones = new Set((state.value?.phones ?? []).map((p) => p.phoneId));
+      if (!pairConnected.value || !state.value) return;
+      knownPhones = new Map(state.value.phones.map((p) => [p.phoneId, p.createdAt]));
       const result = await iosOp({ op: "pairStart" });
       if (result.kind !== "pairing") throw new Error("unexpected reply");
       const qrSvg = await iosPairQr(result.code);
-      pairStartedAt = Date.now();
       pairing.value = {
         ticketId: result.ticketId,
         code: result.code,
         expiresAtMs: result.expiresAtMs,
         qrSvg,
+        deciding: false,
+        copyStatus: "idle",
       };
     } catch (e) {
       pairNotice.value = { kind: "error", text: String(e) };
@@ -201,18 +217,22 @@ export function useIosChannel() {
     refreshSoon();
   }
 
-  /** The gateway dropped the session this window started: success when a new phone showed up. */
+  /** Only a new active record proves success. A heartbeat also changes lastSeenAt. */
   function settlePairing() {
     const local = pairing.value;
-    if (!local || state.value?.pairing?.ticketId === local.ticketId) return;
-    // A poll that was already in flight when the session started may predate it.
-    if (Date.now() - pairStartedAt < 2000) return;
-    const added = (state.value?.phones ?? []).find(
-      (p) => p.state === "active" && !knownPhones.has(p.phoneId),
+    if (!local) return;
+    const live = livePairing.value;
+    if (live) {
+      if (live.phoneId) local.phoneId = live.phoneId;
+      if (live.stage !== "pending") local.deciding = false;
+      return;
+    }
+    const paired = activePhones.value.find(
+      (p) => (!local.phoneId || p.phoneId === local.phoneId) && knownPhones.get(p.phoneId) !== p.createdAt,
     );
     pairing.value = null;
-    pairNotice.value = added
-      ? { kind: "done", name: added.aliasName || added.name }
+    pairNotice.value = paired
+      ? { kind: "done", name: paired.aliasName || paired.name }
       : { kind: "ended" };
   }
 
@@ -226,24 +246,32 @@ export function useIosChannel() {
 
   async function decidePair(allow: boolean) {
     const local = pairing.value;
-    if (!local) return;
+    if (!local || local.deciding || livePairing.value?.stage !== "pending") return;
+    local.deciding = true;
+    pairNotice.value = null;
     try {
-      await iosOp({ op: "pairDecision", ticketId: local.ticketId, allow });
+      const result = await iosOp({ op: "pairDecision", ticketId: local.ticketId, allow });
+      if (result.kind !== "done") throw new Error("unexpected reply");
     } catch (e) {
-      pairNotice.value = { kind: "error", text: String(e) };
+      local.deciding = false;
+      if (pairing.value === local) pairNotice.value = { kind: "error", text: String(e) };
     }
     refreshSoon();
   }
 
   async function copyPairCode() {
-    if (!pairing.value) return;
+    const local = pairing.value;
+    if (!local) return;
+    local.copyStatus = "idle";
     try {
-      await navigator.clipboard.writeText(pairing.value.code);
+      await navigator.clipboard.writeText(local.code);
+      local.copyStatus = "copied";
+      setTimeout(() => {
+        if (local.copyStatus === "copied") local.copyStatus = "idle";
+      }, 1500);
     } catch {
-      /* clipboard unavailable: the QR code still works */
+      local.copyStatus = "failed";
     }
-    codeCopied.value = true;
-    setTimeout(() => (codeCopied.value = false), 1500);
   }
 
   // ——— devices ———
@@ -529,6 +557,7 @@ export function useIosChannel() {
     relayMode,
     setRelayMode,
     state,
+    statusUnavailable,
     now,
     polls,
     refreshSoon,
@@ -557,9 +586,9 @@ export function useIosChannel() {
     setMacIcon,
     confirmMacRevoke,
     pairing,
+    canStartPair,
     pairBusy,
     pairNotice,
-    codeCopied,
     livePairing,
     pairSecondsLeft,
     sasText,

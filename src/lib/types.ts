@@ -2163,6 +2163,7 @@ export interface IosPairing {
   expiresAtMs: number;
   /** `waiting` | `pending`（手机已扫码，等待本机决定）| `accepted` */
   stage: string;
+  phoneId?: string;
   phoneName?: string;
   /** 6 位确认码，仅 `pending` 阶段有。 */
   sas?: string;
