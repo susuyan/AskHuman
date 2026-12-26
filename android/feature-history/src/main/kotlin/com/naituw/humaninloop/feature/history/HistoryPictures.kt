@@ -2,7 +2,7 @@ package com.naituw.humaninloop.feature.history
 
 import android.content.Context
 import android.content.Intent
-import android.util.Base64
+import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +69,11 @@ import com.naituw.humaninloop.webview.ImageGalleryDialog
 import com.naituw.humaninloop.webview.OriginalDownloadState
 import kotlinx.coroutines.launch
 import java.io.File
+import java.nio.file.Files
+import java.util.Base64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.feature.history.R as HistoryR
 import com.naituw.humaninloop.webview.ImageMark as WebImageMark
@@ -79,15 +84,14 @@ import com.naituw.humaninloop.webview.ImageMark as WebImageMark
  */
 internal fun decodeThumbnailBytes(rawThumb: String?): ByteArray? {
     val trimmed = rawThumb?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val base64Part = if (trimmed.startsWith("data:", ignoreCase = true)) {
-        trimmed.substringAfter("base64,", "")
-    } else {
-        trimmed
+    val dataUrl = trimmed.startsWith("data:", ignoreCase = true)
+    val payload = if (dataUrl) trimmed.substringAfter("base64,", "") else trimmed
+    val decoder = if (dataUrl) Base64.getDecoder() else Base64.getUrlDecoder()
+    return try {
+        decoder.decode(payload).takeIf { it.isNotEmpty() }
+    } catch (_: IllegalArgumentException) {
+        null
     }
-    if (base64Part.isEmpty()) return null
-    return runCatching { Base64.decode(base64Part, Base64.DEFAULT) }
-        .getOrNull()
-        ?.takeIf { it.isNotEmpty() }
 }
 
 /**
@@ -421,6 +425,7 @@ fun HistoryPictureGalleryHost(
     var unavailableAlertMessage by remember { mutableStateOf<String?>(null) }
     var unavailableAlertTitle by remember { mutableStateOf<String?>(null) }
 
+    val shareFailed = stringResource(HistoryR.string.history_share_failed)
     val goneTitle = stringResource(DesignR.string.no_longer_on_the_mac)
     val goneMessage = stringResource(DesignR.string.the_file_was_deleted_from_the_mac_often_because_the_03a8e4)
     val unavailableTitle = stringResource(HistoryR.string.history_image_unavailable_title)
@@ -436,7 +441,6 @@ fun HistoryPictureGalleryHost(
         if (unavailableAssetIds[current.assetId] == true) {
             unavailableAlertTitle = unavailableTitle
             unavailableAlertMessage = goneMessage
-            onDismiss()
             return@LaunchedEffect
         }
 
@@ -459,23 +463,24 @@ fun HistoryPictureGalleryHost(
                     OriginalDownloadState.NotNeeded
                 }
                 onHydratedFile(asset.assetId, loaded.file)
-            } catch (err: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
                 val isPruned = isPrunedImageError(err)
                 if (isPruned) {
                     unavailableAssetIds[asset.assetId] = true
                 }
+                val message = when {
+                    isPruned -> goneMessage
+                    err is BackendException.MacOffline -> macOfflineMsg
+                    else -> err.message?.takeIf { it.isNotBlank() } ?: unavailableFallback
+                }
                 if (asset.assetId == current.assetId && decodeThumbnailBytes(asset.thumb) == null) {
                     unavailableAlertTitle = if (isPruned) goneTitle else unavailableTitle
-                    unavailableAlertMessage = when {
-                        isPruned -> goneMessage
-                        err is BackendException.MacOffline -> macOfflineMsg
-                        else -> err.message?.takeIf { it.isNotBlank() } ?: unavailableFallback
-                    }
-                    onDismiss()
+                    unavailableAlertMessage = message
                     return@LaunchedEffect
-                } else if (isPruned) {
-                    downloadStates[asset.assetId] = OriginalDownloadState.Failed(goneMessage)
                 }
+                downloadStates[asset.assetId] = OriginalDownloadState.Failed(message)
             }
         }
     }
@@ -563,7 +568,9 @@ fun HistoryPictureGalleryHost(
                     previewFlags[asset.assetId] = false
                     downloadStates[asset.assetId] = OriginalDownloadState.NotNeeded
                     onHydratedFile(asset.assetId, fullFile)
-                } catch (err: Throwable) {
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
                     val msg = if (isPrunedImageError(err)) {
                         goneMessage
                     } else if (err is BackendException.MacOffline) {
@@ -581,20 +588,21 @@ fun HistoryPictureGalleryHost(
         onShare = { item ->
             val asset = viewablePictures.firstOrNull { it.assetId == item.id } ?: return@ImageGalleryDialog
             scope.launch {
-                val existingFull = viewableFiles[asset.assetId]?.takeIf { previewFlags[asset.assetId] != true }
-                val fileToShare = existingFull ?: runCatching {
-                    downloadStates[asset.assetId] = OriginalDownloadState.Downloading(0.05f)
-                    val downloaded = backend.downloadForExport(macId, asset) { progress ->
-                        downloadStates[asset.assetId] = OriginalDownloadState.Downloading(progress.toFloat())
-                    }
-                    viewableFiles[asset.assetId] = downloaded
+                try {
+                    val full = viewableFiles[asset.assetId]?.takeIf { previewFlags[asset.assetId] != true }
+                        ?: backend.downloadForExport(macId, asset) { progress ->
+                            downloadStates[asset.assetId] = OriginalDownloadState.Downloading(progress.toFloat())
+                        }
+                    viewableFiles[asset.assetId] = full
                     previewFlags[asset.assetId] = false
                     downloadStates[asset.assetId] = OriginalDownloadState.NotNeeded
-                    downloaded
-                }.getOrNull() ?: viewableFiles[asset.assetId]
-
-                if (fileToShare != null && fileToShare.isFile) {
-                    shareLocalFile(context, fileToShare, asset.mime.ifBlank { "image/*" }, asset.name)
+                    exportHistoryFile(context, full, asset.name, asset.mime.ifBlank { "image/*" }, share = true)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    downloadStates[asset.assetId] = OriginalDownloadState.Failed(shareFailed)
+                    unavailableAlertTitle = asset.name
+                    unavailableAlertMessage = if (isPrunedImageError(error)) goneMessage else shareFailed
                 }
             }
         },
@@ -617,25 +625,28 @@ internal fun isPrunedImageError(err: Throwable): Boolean {
     }
 }
 
-internal fun shareLocalFile(context: Context, file: File, mimeType: String, title: String) {
-    runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
+internal fun historyExportName(name: String): String =
+    name.substringAfterLast('/').substringAfterLast('\\')
+        .replace(Regex("""[^\p{L}\p{N}._ -]"""), "_")
+        .takeLast(60).trim('.', ' ').ifBlank { "attachment" }
+
+internal suspend fun exportHistoryFile(context: Context, file: File, name: String, mimeType: String, share: Boolean) {
+    val uri = withContext(Dispatchers.IO) {
+        // A unique directory keeps an earlier read grant from exposing a later export of the same name.
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "history-").toFile()
+        val copy = file.copyTo(File(directory, historyExportName(name)))
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", copy)
+    }
+    val intent = if (share) {
+        Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newRawUri(name, uri)
         }
-        context.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } else {
+        Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeType.ifBlank { "*/*" })
     }
-}
-
-internal fun openLocalFileExternally(context: Context, file: File, mimeType: String) {
-    runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType.ifBlank { "*/*" })
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val launch = if (share) Intent.createChooser(intent, name) else intent
+    context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

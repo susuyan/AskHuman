@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import com.naituw.humaninloop.webview.LineRange as WebLineRange
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,12 +87,15 @@ import com.naituw.humaninloop.webview.WebMarkdownCallbacks
 import com.naituw.humaninloop.webview.WebMarkdownView
 import com.naituw.humaninloop.webview.WideBlockItem
 import com.naituw.humaninloop.webview.WideBlockViewerDialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.File
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.feature.history.R as HistoryR
 
 private const val FOLDED_QUESTION_LIMIT = 2
+
+private enum class Hydration { LOADING, LOADED, FAILED }
 
 /**
  * Modal bottom sheet presenting [SessionHistoryView] to browse all past exchanges in the same
@@ -194,7 +199,8 @@ fun SessionHistoryView(
 
     var pageState by remember(macId, agentKey) { mutableStateOf(SessionHistoryPageState()) }
     val expandedIds = remember(macId, agentKey) { mutableStateMapOf<String, Boolean>() }
-    val hydratedIds = remember(macId, agentKey) { mutableStateMapOf<String, Boolean>() }
+    val hydration = remember(macId, agentKey) { mutableStateMapOf<String, Hydration>() }
+    var attachment by remember(macId, agentKey) { mutableStateOf<Pair<AssetRef, WebLineRange?>?>(null) }
     val hydratedPictures = remember(macId, agentKey) { mutableStateMapOf<String, File>() }
 
     var activeGalleryExchange by remember { mutableStateOf<SessionExchange?>(null) }
@@ -221,7 +227,9 @@ fun SessionHistoryView(
                 if (page.titleHistory.isNotEmpty()) {
                     store?.reloadHistoryAndTimelines()
                 }
-            } catch (err: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
                 val msg = when (err) {
                     is BackendException.MacOffline,
                     is BackendException.TimedOut,
@@ -238,12 +246,20 @@ fun SessionHistoryView(
     }
 
     fun hydrateExchangeIfNeeded(exchange: SessionExchange) {
-        if (hydratedIds[exchange.id] == true) return
-        hydratedIds[exchange.id] = true
+        val id = exchange.id
+        if (hydration[id] == Hydration.LOADING || hydration[id] == Hydration.LOADED) return
+        hydration[id] = Hydration.LOADING
         scope.launch {
-            val detailed = runCatching { backend.sessionExchange(macId, exchange.id) }.getOrNull()
-            if (detailed != null) {
-                pageState = pageState.replaceExchange(detailed)
+            try {
+                val detail = backend.sessionExchange(macId, id)
+                if (detail == null) {
+                    hydration[id] = Hydration.FAILED
+                } else {
+                    pageState = pageState.replaceExchange(detail)
+                    hydration[id] = Hydration.LOADED
+                }
+            } catch (error: BackendException) {
+                hydration[id] = Hydration.FAILED
             }
         }
     }
@@ -330,6 +346,11 @@ fun SessionHistoryView(
                                 exchange = exchange,
                                 macId = macId,
                                 expanded = isExpanded,
+                                loading = hydration[exchange.id] == Hydration.LOADING,
+                                onRetry = if (hydration[exchange.id] == Hydration.FAILED) {
+                                    { hydrateExchangeIfNeeded(exchange) }
+                                } else null,
+                                onFileClick = { file, range -> attachment = file to range },
                                 hydratedFilesByAssetId = hydratedPictures,
                                 onToggleExpand = {
                                     val next = !isExpanded
@@ -365,6 +386,18 @@ fun SessionHistoryView(
         }
     }
 
+    attachment?.let { (file, range) ->
+        HistoryAttachmentViewerDialog(
+            macId = macId,
+            asset = file,
+            backend = backend,
+            highlightedLines = range,
+            onDismiss = { attachment = null },
+            onOpenTodoRef = onOpenTodoRef,
+            onOpenLink = onOpenLink,
+        )
+    }
+
     val galleryExchange = activeGalleryExchange
     if (galleryExchange != null && tappedPicture != null) {
         val pictures = remember(galleryExchange) { HistoryPictures(galleryExchange) }
@@ -373,7 +406,7 @@ fun SessionHistoryView(
         }
         HistoryPictureGalleryHost(
             macId = macId,
-            pictures = pictures.all,
+            pictures = (pictures.all + listOfNotNull(tappedPicture)).distinctBy { it.assetId },
             tapped = tappedPicture,
             backend = backend,
             readonlyMarksByAssetId = readonlyMarks,
@@ -528,6 +561,9 @@ fun SessionExchangeCard(
     modifier: Modifier = Modifier,
     hydratedFilesByAssetId: Map<String, File> = emptyMap(),
     onOpenWideBlock: (WideBlockItem) -> Unit = {},
+    onFileClick: (AssetRef, WebLineRange?) -> Unit,
+    loading: Boolean = false,
+    onRetry: (() -> Unit)? = null,
     onOpenTodoRef: (macId: String, todoId: String) -> Unit = { _, _ -> },
     onOpenLink: (url: String) -> Unit = { _ -> },
 ) {
@@ -594,6 +630,14 @@ fun SessionExchangeCard(
                 )
             }
 
+            if (expanded && loading) CircularProgressIndicator(modifier = Modifier.size(20.dp))
+            if (expanded && onRetry != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(HistoryR.string.history_expand_failed), modifier = Modifier.weight(1f))
+                    TextButton(onClick = onRetry) { Text(stringResource(DesignR.string.try_again)) }
+                }
+            }
+
             // Message body (collapsed 4-line gradient fade vs expanded rich render)
             val trimmedMessage = exchange.message.trim()
             if (trimmedMessage.isNotEmpty()) {
@@ -608,6 +652,11 @@ fun SessionExchangeCard(
                                 darkTheme = colors.isDark,
                                 annotatable = false,
                                 todoRefs = todoRefs,
+                                inlineFiles = remember(exchange, hydratedFilesByAssetId) {
+                                    historyInlineFiles(exchange.inlineAssets, pictures, hydratedFilesByAssetId) { asset, range ->
+                                        if (asset.isImage) onPictureClick(asset) else onFileClick(asset, range)
+                                    }
+                                },
                                 callbacks = WebMarkdownCallbacks(
                                     onLinkClick = { url, target ->
                                         when (target) {
@@ -822,7 +871,7 @@ private fun SessionQuestionBlock(
         }
 
         val written = question.input?.takeIf { it.isNotBlank() }
-        if (question.selected.isEmpty() && written == null) {
+        if (!question.hasAnswer) {
             Text(
                 text = stringResource(DesignR.string.not_answered),
                 color = colors.marker,
@@ -843,10 +892,10 @@ private fun SessionQuestionBlock(
                     style = AskHumanTextStyles.subheadline,
                 )
             }
-        } else {
-            val combined = (question.selected + listOfNotNull(written)).joinToString(" \u00b7 ")
+        } else if (question.selected.isNotEmpty() || written != null) {
+            val combined = (question.selected.map { "\u2713 $it" } + listOfNotNull(written)).joinToString(" \u00b7 ")
             Text(
-                text = "\u2713 $combined",
+                text = combined,
                 color = colors.secondaryForeground,
                 style = AskHumanTextStyles.subheadline,
                 maxLines = 2,
@@ -865,8 +914,9 @@ private fun SessionQuestionBlock(
             )
         }
 
-        if (expanded) {
-            val unshownImages = (question.images - question.pictures.size.toLong()).coerceAtLeast(0L).toInt()
+        if (expanded || (question.selected.isEmpty() && written == null)) {
+            val images = maxOf(question.images, question.pictures.size.toLong())
+            val unshownImages = if (expanded) (images - question.pictures.size).toInt() else images.toInt()
             val fileCount = question.files.toInt()
             val countLine = buildList {
                 if (unshownImages > 0) add(pluralStringResource(DesignR.plurals.arg_images, unshownImages, unshownImages))
@@ -1018,7 +1068,7 @@ internal fun localizedChannelLabel(rawChannel: String, kind: SessionChannelKind)
     SessionChannelKind.FEISHU -> stringResource(DesignR.string.feishu)
     SessionChannelKind.TELEGRAM -> "Telegram"
     SessionChannelKind.SLACK -> "Slack"
-    SessionChannelKind.IPHONE -> "iPhone"
+    SessionChannelKind.MOBILE -> stringResource(DesignR.string.mobile_device)
     SessionChannelKind.AWAY_MODE -> stringResource(DesignR.string.away_mode)
     SessionChannelKind.MUTE_MODE -> stringResource(DesignR.string.mute_mode)
     SessionChannelKind.CUSTOM -> rawChannel

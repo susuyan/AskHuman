@@ -10,6 +10,11 @@ import com.naituw.humaninloop.engine.SessionTitleTimeline
 import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.AgentRef
 import com.naituw.humaninloop.protocol.AskView
+import com.naituw.humaninloop.protocol.AnswerItem
+import com.naituw.humaninloop.protocol.AnnotationItem
+import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
+import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
+import com.naituw.humaninloop.protocol.TextAttachmentEntry
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.Caps
 import com.naituw.humaninloop.protocol.ConfirmChoiceView
@@ -18,6 +23,8 @@ import com.naituw.humaninloop.protocol.ConfirmView
 import com.naituw.humaninloop.protocol.ImageMark
 import com.naituw.humaninloop.protocol.ImageMarkGeometry
 import com.naituw.humaninloop.protocol.InlineAssetRef
+import com.naituw.humaninloop.webview.InlineAssetClickEvent
+import com.naituw.humaninloop.webview.LineRange
 import com.naituw.humaninloop.protocol.InlineAssetStatus
 import com.naituw.humaninloop.protocol.MessageView
 import com.naituw.humaninloop.protocol.OptionView
@@ -39,6 +46,17 @@ import java.time.ZonedDateTime
 import java.util.Locale
 
 class HistoryLogicTest {
+
+    @Test
+    fun thumbnailsUseTheEncodingOfTheirSource() {
+        val expected = byteArrayOf(0xfb.toByte(), 0xff.toByte())
+        org.junit.Assert.assertArrayEquals(expected, decodeThumbnailBytes("-_8"))
+        org.junit.Assert.assertArrayEquals(expected, decodeThumbnailBytes("data:image/png;base64,+/8="))
+        assertNull(decodeThumbnailBytes("data:image/png;base64,-_8"))
+        assertNull(decodeThumbnailBytes("***"))
+        assertEquals("photo.png", historyExportName("../../photo.png"))
+        assertEquals("attachment", historyExportName(".."))
+    }
 
     private val utc: ZoneId = ZoneId.of("UTC")
     private val nowMs: Long = ZonedDateTime.of(2026, 6, 15, 14, 30, 0, 0, utc).toInstant().toEpochMilli()
@@ -141,6 +159,53 @@ class HistoryLogicTest {
         answeredAtMs = answeredAtMs,
         answerSummary = answerSummary,
     )
+
+    @Test
+    fun confirmationUsesWireIndexAndKeepsFreeTextSeparate() {
+        val legacy = sampleConfirmEntry("1", answerSummary = "Do not Approve")
+        assertNull(legacy.confirmReplay().wireIndex)
+        val replay = legacy.copy(confirmWireIndex = 1, confirmChoice = "Deny", confirmInput = "Do not Approve").confirmReplay()
+        assertEquals(1, replay.wireIndex)
+        assertEquals("Deny", replay.label)
+        assertEquals("Do not Approve", replay.note)
+        assertEquals(0, legacy.copy(confirmChoice = "Approve").confirmReplay().wireIndex)
+    }
+
+    @Test
+    fun structuredAnswersPreserveSelectionsTextAndAttachmentOnlyReplies() {
+        val legacy = sampleAskEntry("1", answerSummary = "Strict")
+        assertTrue(legacy.replyAt(0, null).selected.isEmpty())
+        val entry = legacy.copy(answers = listOf(AnswerItem(q = 0, sel = listOf(1), text = "Strict")))
+        val reply = entry.replyAt(0, null)
+        assertEquals(listOf("Lenient"), reply.selected)
+        assertEquals("Strict", reply.input)
+        assertTrue(legacy.copy(answers = listOf(AnswerItem(q = 0, files = listOf("f")))).replyAt(0, null).hasAnswer)
+        assertTrue(SessionQuestion("q", images = 1).hasAnswer)
+        assertTrue(SessionQuestion("q", files = 1).hasAnswer)
+        assertFalse(SessionQuestion("q", input = "  ").hasAnswer)
+        assertEquals(SessionChannelKind.MOBILE, SessionChannelKind.fromWire("ios"))
+    }
+
+    @Test
+    fun fileAnnotationsRequireTheirOwnTargetEvenWhenTheQuoteMatchesTheMessage() {
+        val entry = sampleAskEntry("1", messageText = "shared").copy(
+            annotations = listOf(AnnotationItem("shared", "prompt")),
+            attachmentAnnotations = listOf(
+                AttachmentAnnotationGroup.Text(
+                    AttachmentAnnotationTarget.Attachment(assetId = "a"),
+                    listOf(TextAttachmentEntry("shared", "file")),
+                ),
+                AttachmentAnnotationGroup.Text(
+                    AttachmentAnnotationTarget.LinkedFile("a"),
+                    listOf(TextAttachmentEntry("shared", "linked")),
+                ),
+            ),
+        )
+        assertEquals(listOf("prompt"), entry.promptNotes().map { it.second })
+        assertTrue(entry.copy(annotations = emptyList()).promptNotes().isEmpty())
+        assertEquals(listOf("file"), entry.fileNotes("a").map { it.note })
+        assertTrue(entry.fileNotes("b").isEmpty())
+    }
 
     // ---- 1. Chronological grouping tests ----
 
@@ -368,6 +433,18 @@ class HistoryLogicTest {
     }
 
     @Test
+    fun inlineFilesOpenTheSelectedAssetAndPreserveItsLineRange() {
+        val file = AssetRef("a", "sample.txt", 50, "text/plain", isImage = false)
+        val ref = InlineAssetRef(listOf("file"), InlineAssetStatus.FILE, file)
+        var opened: Pair<AssetRef, LineRange?>? = null
+        val config = historyInlineFiles(listOf(ref), HistoryPictures(null), emptyMap()) { asset, lines ->
+            opened = asset to lines
+        }
+        config.onOpenInlineAsset!!(InlineAssetClickEvent("file", "sample.txt#L2-L4"))
+        assertEquals(file to LineRange(2, 4), opened)
+    }
+
+    @Test
     fun historyPicturesAndNamesLeft_preserveOrderAndHideShownImages() {
         val img1 = AssetRef("p1", "one.png", 1000, "image/png", isImage = true)
         val pdf1 = AssetRef("f1", "spec.pdf", 2000, "application/pdf", isImage = false)
@@ -397,9 +474,9 @@ class HistoryLogicTest {
         assertEquals(listOf("r1"), pictures.repliesOf(0).map { it.assetId })
         assertTrue(pictures.repliesOf(1).isEmpty())
 
-        // After 1 picture is shown in HistoryPictureGrid, only the first image is removed from FileRow list.
-        val remaining = HistoryListLogic.namesLeftAfterPictures(listOf(img1, pdf1, img2Gone), shownPictureCount = 1)
-        assertEquals(listOf("f1", "p2"), remaining.map { it.assetId })
+        // A thumbnail can be available only for the second image.
+        val remaining = HistoryListLogic.namesLeftAfterPictures(listOf(img1, pdf1, img2Gone), shown = listOf(img2Gone))
+        assertEquals(listOf("p1", "f1"), remaining.map { it.assetId })
 
         val webMarks = HistoryListLogic.readonlyWebImageMarksByAssetId(exchange.attachmentAnnotations)
         assertEquals(1, webMarks["p1"]?.size)

@@ -19,6 +19,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import com.naituw.humaninloop.engine.MacLink
+import com.naituw.humaninloop.engine.EngineEvent
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +63,7 @@ fun TodoRefPresenterSheet(
     onOpenAgent: ((macId: String, agentKey: String) -> Unit)? = null,
     onOpenLink: ((String) -> Unit)? = null,
     onOpenTodoRef: ((macId: String?, todoId: String) -> Unit)? = null,
+    onOpenRequest: ((macId: String, requestId: String) -> Unit)? = null,
 ) {
     if (todoRef == null) return
 
@@ -70,7 +75,23 @@ fun TodoRefPresenterSheet(
     var resolution by remember(activeRef) { mutableStateOf<TodoRefResolution>(TodoRefResolution.Loading) }
     var reloadNonce by remember(activeRef) { mutableIntStateOf(0) }
 
-    LaunchedEffect(activeRef, reloadNonce) {
+    val scope = rememberCoroutineScope()
+    val store = todosStore ?: remember(backend) { TodosStore(backend, scope) }
+    val engine by backend.state.collectAsState()
+    val online = engine.macs.filter { it.link == MacLink.ONLINE && it.caps.messageRefs }.map { it.id }
+    if (resolution !is TodoRefResolution.Found) {
+        for (id in online) {
+            LaunchedEffect(store, id) {
+                store.withWatch(id) {
+                    backend.events.collect { event ->
+                        if (event is EngineEvent.TodoChangedEvent && event.macId == id) reloadNonce++
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(activeRef, reloadNonce, online) {
+        if (resolution is TodoRefResolution.Found) return@LaunchedEffect
         resolution = TodoRefResolution.Loading
         resolution = TodoRefResolver.resolve(
             backend = backend,
@@ -133,7 +154,13 @@ fun TodoRefPresenterSheet(
                             macId = state.macId,
                             todoId = state.detail.todoId,
                             backend = backend,
-                            todosStore = todosStore,
+                            todosStore = store,
+                            onOpenRequest = onOpenRequest?.let { open ->
+                                { macId, requestId ->
+                                    onDismiss()
+                                    open(macId, requestId)
+                                }
+                            },
                             initialDetail = state.detail,
                             onDismiss = onDismiss,
                             onDeleted = onDismiss,
@@ -231,6 +258,7 @@ fun TodoRefPresenterSheet(
     onOpenAgent: ((macId: String, agentKey: String) -> Unit)? = null,
     onOpenLink: ((String) -> Unit)? = null,
     onOpenTodoRef: ((macId: String?, todoId: String) -> Unit)? = null,
+    onOpenRequest: ((macId: String, requestId: String) -> Unit)? = null,
 ) {
     TodoRefPresenterSheet(
         todoRef = target?.todoRef,
@@ -242,5 +270,6 @@ fun TodoRefPresenterSheet(
         onOpenAgent = onOpenAgent,
         onOpenLink = onOpenLink,
         onOpenTodoRef = onOpenTodoRef,
+        onOpenRequest = onOpenRequest,
     )
 }

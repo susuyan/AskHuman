@@ -30,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -43,6 +44,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import com.naituw.humaninloop.engine.TodoNotice
+import com.naituw.humaninloop.feature.todos.R as TodoR
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,23 +88,30 @@ fun TodoEditSheet(
     canWrite: Boolean = true,
     canOpenThread: Boolean = false,
     onDismiss: () -> Unit,
-    onSave: (project: OpenedTodoProject, text: String, reminderOnly: Boolean) -> Unit,
+    supportsReminder: (OpenedTodoProject) -> Boolean,
+    onSave: suspend (project: OpenedTodoProject, text: String, reminderOnly: Boolean) -> TodoNotice?,
     onDelete: (() -> Unit)? = null,
     onOpenThread: (() -> Unit)? = null,
 ) {
     if (!visible) return
 
     val colors = AskHumanTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isEditing = initialItem != null
 
-    var selectedProject by remember(initialProject?.key, availableProjects) {
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || !saving },
+    )
+    var error by remember { mutableStateOf<TodoNotice?>(null) }
+    var selectedProject by remember {
         mutableStateOf(initialProject ?: availableProjects.firstOrNull())
     }
-    var text by remember(initialItem?.id, initialItem?.text) {
+    var text by remember(initialItem?.id) {
         mutableStateOf(initialItem?.text.orEmpty())
     }
-    var reminderOnly by remember(initialItem?.id, initialItem?.reminderOnly) {
+    var reminderOnly by remember(initialItem?.id, selectedProject?.key) {
         mutableStateOf(initialItem?.reminderOnly ?: false)
     }
     var previewMarkdown by remember(initialItem?.id) { mutableStateOf(false) }
@@ -113,10 +125,12 @@ fun TodoEditSheet(
     } else {
         trimmedText.isNotEmpty()
     }
-    val canSave = canWrite && selectedProject != null && validation.isValid && hasChanges
+    val canRemind = selectedProject?.let(supportsReminder) == true
+    val validTarget = availableProjects.isEmpty() || availableProjects.any { it.key == selectedProject?.key }
+    val canSave = canWrite && validTarget && !saving && selectedProject != null && validation.isValid && hasChanges
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         containerColor = colors.groupedBackground,
     ) {
@@ -137,6 +151,7 @@ fun TodoEditSheet(
             ) {
                 TextButton(
                     onClick = onDismiss,
+                    enabled = !saving,
                     modifier = Modifier.semantics { testTag = "todo-edit-cancel" },
                 ) {
                     Text(
@@ -158,7 +173,16 @@ fun TodoEditSheet(
                     onClick = {
                         val project = selectedProject ?: return@TextButton
                         if (canSave) {
-                            onSave(project, trimmedText, reminderOnly)
+                            saving = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    error = onSave(project, trimmedText, canRemind && reminderOnly)
+                                    if (error == null) onDismiss()
+                                } finally {
+                                    saving = false
+                                }
+                            }
                         }
                     },
                     enabled = canSave,
@@ -172,9 +196,11 @@ fun TodoEditSheet(
                 }
             }
 
+            error?.let { TodoWriteError(it) }
+
             // Project selector (interactive on create when multiple projects exist, read-only on edit)
             if (selectedProject != null || availableProjects.isNotEmpty()) {
-                val selectable = !isEditing && availableProjects.size > 1
+                val selectable = !saving && !isEditing && (availableProjects.size > 1 || !validTarget)
                 AHCard(padding = 12.dp) {
                     Box(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -261,6 +287,7 @@ fun TodoEditSheet(
                                             }
                                         },
                                         onClick = {
+                                            error = null
                                             selectedProject = project
                                             projectMenuExpanded = false
                                         },
@@ -344,7 +371,7 @@ fun TodoEditSheet(
                         },
                         minLines = 3,
                         maxLines = 12,
-                        enabled = canWrite,
+                        enabled = !saving,
                         isError = validation.isOverLimit,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -387,9 +414,9 @@ fun TodoEditSheet(
                         )
                     }
                     Switch(
-                        checked = reminderOnly,
+                        checked = reminderOnly && (canRemind || isEditing),
                         onCheckedChange = { reminderOnly = it },
-                        enabled = canWrite,
+                        enabled = canWrite && canRemind && !saving,
                         modifier = Modifier.semantics { testTag = "todo-edit-reminder" },
                     )
                 }
@@ -401,7 +428,7 @@ fun TodoEditSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onOpenThread)
+                            .clickable(enabled = !saving, onClick = onOpenThread)
                             .padding(horizontal = AskHumanSpacing.cardPadding, vertical = 14.dp)
                             .semantics { testTag = "todo-edit-thread" },
                         verticalAlignment = Alignment.CenterVertically,
@@ -442,7 +469,7 @@ fun TodoEditSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = canWrite) { confirmDelete = true }
+                            .clickable(enabled = canWrite && !saving) { confirmDelete = true }
                             .padding(horizontal = AskHumanSpacing.cardPadding, vertical = 14.dp)
                             .semantics { testTag = "todo-edit-delete" },
                         verticalAlignment = Alignment.CenterVertically,
@@ -485,5 +512,16 @@ fun TodoEditSheet(
             onDismiss()
         },
         onDismiss = { confirmDelete = false },
+    )
+}
+
+@Composable
+internal fun TodoWriteError(notice: TodoNotice) {
+    Text(
+        text = if (notice == TodoNotice.Unconfirmed) {
+            stringResource(TodoR.string.todo_pending_confirmation)
+        } else todoNoticeMessage(notice),
+        color = AskHumanTheme.colors.danger,
+        style = AskHumanTextStyles.footnote,
     )
 }

@@ -1,6 +1,15 @@
 package com.naituw.humaninloop.feature.history
 
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -163,52 +172,40 @@ internal fun FindableText(
 ) {
     val colors = AskHumanTheme.colors
     val effectiveStyle = if (fontWeight != null) style.copy(fontWeight = fontWeight) else style
-    val annotated = remember(text, findState.query, findState.caseSensitive, findState.activeNativeIndex, matchStartOffset, colors) {
+    val requester = remember { BringIntoViewRequester() }
+    val margin = with(LocalDensity.current) { 16.dp.toPx() }
+    val ranges = remember(text, findState.query, findState.caseSensitive) {
+        if (findState.query.isEmpty() || text.isEmpty()) emptyList()
+        else FindMatcher.utf16Ranges(findState.query, text, findState.caseSensitive, collapsesWhitespace = true)
+    }
+    val active = findState.activeNativeIndex?.let { ranges.getOrNull(it - matchStartOffset) }
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    LaunchedEffect(layout, active) {
+        val index = active?.first ?: return@LaunchedEffect
+        val result = layout ?: return@LaunchedEffect
+        val bounds = result.getBoundingBox(index)
+        requester.bringIntoView(bounds.inflate(margin))
+    }
+    val annotated = remember(text, ranges, active, colors) {
         buildAnnotatedString {
             append(text)
-            if (findState.query.isNotEmpty() && text.isNotEmpty()) {
-                val ranges = FindMatcher.utf16Ranges(
-                    query = findState.query,
-                    text = text,
-                    caseSensitive = findState.caseSensitive,
-                    collapsesWhitespace = true,
-                )
-                ranges.forEachIndexed { localIdx, range ->
-                    val globalNativeIdx = matchStartOffset + localIdx
-                    val bg = if (findState.activeNativeIndex == globalNativeIdx) {
-                        colors.findActive
-                    } else {
-                        colors.findMatch
-                    }
-                    val safeStart = range.first.coerceIn(0, length)
-                    val safeEnd = (range.last + 1).coerceIn(safeStart, length)
-                    if (safeEnd > safeStart) {
-                        addStyle(SpanStyle(background = bg, color = Color.Black), safeStart, safeEnd)
-                    }
-                }
+            ranges.forEach { range ->
+                val bg = if (range == active) colors.findActive else colors.findMatch
+                addStyle(SpanStyle(background = bg, color = Color.Black), range.first, range.last + 1)
             }
         }
     }
 
-    if (selectable) {
-        SelectionContainer {
-            Text(
-                text = annotated,
-                color = color,
-                style = effectiveStyle,
-                maxLines = maxLines,
-                overflow = overflow,
-                modifier = modifier,
-            )
-        }
-    } else {
+    val content: @Composable () -> Unit = {
         Text(
             text = annotated,
             color = color,
             style = effectiveStyle,
             maxLines = maxLines,
             overflow = overflow,
-            modifier = modifier,
+            modifier = modifier.bringIntoViewRequester(requester),
+            onTextLayout = { layout = it },
         )
     }
+    if (selectable) SelectionContainer(content = content) else content()
 }

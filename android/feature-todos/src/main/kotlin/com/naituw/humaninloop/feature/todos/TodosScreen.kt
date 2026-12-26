@@ -1,6 +1,6 @@
 package com.naituw.humaninloop.feature.todos
 
-import androidx.activity.compose.BackHandler
+import com.naituw.humaninloop.design.backPreview
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,7 +48,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,7 +68,7 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.naituw.humaninloop.crypto.Bytes
+import com.naituw.humaninloop.feature.todos.R as TodoR
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHGlassActionPill
 import com.naituw.humaninloop.design.AHGlassIconButton
@@ -92,7 +92,8 @@ import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.TodoFailure
 import com.naituw.humaninloop.engine.TodoListedProject
 import com.naituw.humaninloop.engine.TodoLoadState
-import com.naituw.humaninloop.engine.TodoMutation
+import com.naituw.humaninloop.engine.EngineEvent
+import com.naituw.humaninloop.engine.TodoMode
 import com.naituw.humaninloop.engine.TodoSection
 import com.naituw.humaninloop.engine.TodoSource
 import com.naituw.humaninloop.engine.TodosStore
@@ -102,7 +103,7 @@ import kotlinx.coroutines.launch
 /**
  * Root Todos tab (`ios/AskHuman/Views/Todos/TodosScreen.swift`) backed by [TodosStore]:
  * - Top bar with iCloud / per-Mac source switcher menu ([TodoSource]) and Add Todo CTA
- * - Search bar filtering projects and loaded todo items
+ * - Search bar filtering project metadata
  * - Collapsible empty-projects section (`setEmptyExpanded`)
  * - Project cards showing open count, scope icon, and live Agent activity dot
  * - Adaptive split-pane layout on wide screens (`AdaptiveSplitLayout`) and compact navigation stack
@@ -123,6 +124,7 @@ fun TodosScreen(
     showSidebarOverlay: Boolean = false,
     onDismissSidebarOverlay: () -> Unit = {},
     onProjectOpenChanged: ((Boolean) -> Unit)? = null,
+    onOpenRequest: ((macId: String, requestId: String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val uiState by todosStore.uiState.collectAsState()
@@ -133,29 +135,29 @@ fun TodosScreen(
         TodoActivityIndex.fromAgents(engineState.agents)
     }
 
-    var internalOpened by remember { mutableStateOf<OpenedTodoProject?>(null) }
-    var showCreateSheet by remember { mutableStateOf(false) }
+    var openedKey by androidx.compose.runtime.saveable.rememberSaveable(uiState.source?.stored) { mutableStateOf<String?>(null) }
+    fun closeProject() {
+        openedKey = null
+    }
+    var showCreateSheet by remember(uiState.source) { mutableStateOf(false) }
 
     val availableProjects = remember(uiState.listedProjects) {
         uiState.listedProjects.map(OpenedTodoProject::fromListed)
     }
 
-    val openedProject: OpenedTodoProject? = remember(selectedProjectKey, internalOpened, availableProjects, engineState.macs) {
-        val external = selectedProjectKey?.let { key -> availableProjects.firstOrNull { it.key == key } }
-        val candidate = external ?: internalOpened
-        if (candidate != null && engineState.macs.any { it.id == candidate.macId }) {
-            // Refresh row metadata (such as pending counts) when the project list reloads.
-            availableProjects.firstOrNull { it.key == candidate.key } ?: candidate
-        } else {
-            null
-        }
+    val openedProject = availableProjects.firstOrNull { it.key == (selectedProjectKey ?: openedKey) }
+
+    fun selectSource(source: TodoSource) {
+        closeProject()
+        showCreateSheet = false
+        scope.launch { todosStore.selectSource(source) }
     }
 
     val macIdsKey = remember(engineState.macs) {
         engineState.macs.joinToString(",") { "${it.id}:${it.link.name}:${it.caps.todos}" }
     }
 
-    LaunchedEffect(macIdsKey) {
+    LaunchedEffect(macIdsKey, engineState.uiForeground) {
         todosStore.refresh()
     }
 
@@ -163,26 +165,41 @@ fun TodosScreen(
         onProjectOpenChanged?.invoke(openedProject != null)
     }
 
-    DisposableEffect(todosStore) {
-        onDispose {
-            scope.launch { todosStore.stopWatching() }
+    val watchedIds = engineState.macs.filter {
+        it.link == MacLink.ONLINE && it.caps.todos && when (val source = uiState.source) {
+            is TodoSource.Mac -> it.id == source.macId
+            TodoSource.ICloud -> uiState.modes[it.id] != TodoMode.LOCAL
+            null -> false
+        }
+    }.map { it.id }
+    for (id in watchedIds) {
+        key(id) {
+            LaunchedEffect(todosStore, id) {
+                todosStore.withWatch(id) {
+                    backend.events.collect { event ->
+                        if (event is EngineEvent.TodoChangedEvent && event.macId == id) todosStore.refresh()
+                    }
+                }
+            }
         }
     }
 
     fun openProject(project: TodoListedProject) {
         val opened = OpenedTodoProject.fromListed(project)
-        internalOpened = opened
+        openedKey = opened.key
         onSelectProject?.invoke(opened)
         onDismissSidebarOverlay()
     }
 
     val hasPairedMacs = engineState.macs.isNotEmpty()
-    val hasActiveAway = engineState.awayOverview.isGlobal || engineState.awayOverview.sessionAway > 0
-    val writableProjects = remember(availableProjects, engineState.macs) {
+    val hasActiveAway = engineState.awayOverview.isGlobal
+    val writableProjects = remember(availableProjects, engineState.macs, uiState.servedByMacId, uiState.listsByKey) {
         val onlineTodoMacIds = engineState.macs
             .filter { it.link == MacLink.ONLINE && it.caps.todos }
             .mapTo(HashSet()) { it.id }
-        availableProjects.filter { it.macId in onlineTodoMacIds }
+        availableProjects.filter {
+            uiState.servedByMacId != null && it.macId in onlineTodoMacIds && uiState.listsByKey[it.key]?.found != false
+        }
     }
     val canAddTodo = writableProjects.isNotEmpty()
 
@@ -191,7 +208,7 @@ fun TodosScreen(
         hasSelection = openedProject != null,
         showOverlayList = showSidebarOverlay,
         onDismissOverlayList = onDismissSidebarOverlay,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().then(backPreview(openedProject != null) { closeProject() }),
         listPane = {
             TodosListPane(
                 uiState = uiState,
@@ -202,7 +219,7 @@ fun TodosScreen(
                 canAddTodo = canAddTodo,
                 hasActiveAway = hasActiveAway,
                 snackbarHostState = snackbarHostState,
-                onSelectSource = { src -> scope.launch { todosStore.selectSource(src) } },
+                onSelectSource = ::selectSource,
                 onSearchChange = { todosStore.setSearchQuery(it) },
                 onToggleEmptyExpanded = { todosStore.setEmptyExpanded(!uiState.emptyExpanded) },
                 onRefresh = { scope.launch { todosStore.refresh() } },
@@ -216,15 +233,17 @@ fun TodosScreen(
                 !hasPairedMacs -> {
                     TodosUnpairedEmptyState(onPairMac = onPairMac)
                 }
-                openedProject != null -> {
+                openedProject != null -> key(openedProject.macId, openedProject.id) {
                     TodoProjectScreen(
                         target = openedProject,
                         todosStore = todosStore,
                         backend = backend,
+                        onBack = if (com.naituw.humaninloop.design.LocalIsSidebarOverlay.current) ::closeProject else null,
                         onStartTaskFromTodo = onStartTaskFromTodo,
                         onOpenAgent = onOpenAgent,
                         onOpenLink = onOpenLink,
                         onOpenTodoRef = onOpenTodoRef,
+                        onOpenRequest = onOpenRequest,
                     )
                 }
                 else -> {
@@ -248,17 +267,17 @@ fun TodosScreen(
                 !hasPairedMacs -> {
                     TodosUnpairedEmptyState(onPairMac = onPairMac)
                 }
-                openedProject != null -> {
-                    BackHandler { internalOpened = null }
+                openedProject != null -> key(openedProject.macId, openedProject.id) {
                     TodoProjectScreen(
                         target = openedProject,
                         todosStore = todosStore,
                         backend = backend,
-                        onBack = { internalOpened = null },
+                        onBack = ::closeProject,
                         onStartTaskFromTodo = onStartTaskFromTodo,
                         onOpenAgent = onOpenAgent,
                         onOpenLink = onOpenLink,
                         onOpenTodoRef = onOpenTodoRef,
+                        onOpenRequest = onOpenRequest,
                     )
                 }
                 else -> {
@@ -271,7 +290,7 @@ fun TodosScreen(
                         canAddTodo = canAddTodo,
                         hasActiveAway = hasActiveAway,
                         snackbarHostState = snackbarHostState,
-                        onSelectSource = { src -> scope.launch { todosStore.selectSource(src) } },
+                        onSelectSource = ::selectSource,
                         onSearchChange = { todosStore.setSearchQuery(it) },
                         onToggleEmptyExpanded = { todosStore.setEmptyExpanded(!uiState.emptyExpanded) },
                         onRefresh = { scope.launch { todosStore.refresh() } },
@@ -284,6 +303,7 @@ fun TodosScreen(
         },
     )
 
+    val reminderError = stringResource(TodoR.string.todo_reminder_failed)
     val addedMessageTemplate = stringResource(R.string.added_to_arg, "%s")
     TodoEditSheet(
         visible = showCreateSheet,
@@ -293,32 +313,12 @@ fun TodosScreen(
         canWrite = canAddTodo,
         canOpenThread = false,
         onDismiss = { showCreateSheet = false },
+        supportsReminder = { project -> engineState.macs.any { it.id == project.macId && it.caps.messageRefs } },
         onSave = { project, text, reminderOnly ->
-            showCreateSheet = false
-            scope.launch {
-                val localId = "local-${Bytes.newMsgId()}"
-                val ok = todosStore.applyMutation(
-                    project.macId,
-                    project.id,
-                    TodoMutation.Add(localId = localId, text = text),
-                )
-                if (ok) {
-                    if (reminderOnly) {
-                        val listKey = TodosStore.key(project.macId, project.id)
-                        val addedId = todosStore.uiState.value.listsByKey[listKey]
-                            ?.pending?.lastOrNull { it.text == text }?.id
-                        if (addedId != null) {
-                            todosStore.sendCollabOp(
-                                macId = project.macId,
-                                projectId = project.id,
-                                op = "remind",
-                                todoId = addedId,
-                                on = true,
-                            )
-                        }
-                    }
-                    todosStore.refresh()
-                    snackbarHostState.showSnackbar(addedMessageTemplate.format(project.row.name))
+            todosStore.addTodo(project, text, reminderOnly) { reminderFailed ->
+                scope.launch { todosStore.refresh() }
+                scope.launch {
+                    snackbarHostState.showSnackbar(if (reminderFailed) reminderError else addedMessageTemplate.format(project.row.name))
                 }
             }
         },
@@ -348,26 +348,7 @@ private fun TodosListPane(
     val floatingBarInset = LocalFloatingTabBarInset.current
     val listState = rememberLazyListState()
     val isScrolled = rememberIsHeaderScrolled(listState)
-    val currentSource = uiState.source
-    val filteredSections = remember(
-        uiState.listedProjects,
-        currentSource,
-        uiState.searchQuery,
-        uiState.emptyExpanded,
-        uiState.listsByKey,
-    ) {
-        if (currentSource == null) {
-            uiState.sections
-        } else {
-            TodoProjectFilter.filterSections(
-                listedProjects = uiState.listedProjects,
-                source = currentSource,
-                query = uiState.searchQuery,
-                emptyExpanded = uiState.emptyExpanded,
-                listsByKey = uiState.listsByKey,
-            )
-        }
-    }
+    val filteredSections = uiState.sections
 
     val searchEnabled = uiState.projects != null || !uiState.loadState.isFailed
     val isRefreshing = uiState.loadState == TodoLoadState.Loading && uiState.projects != null
@@ -387,7 +368,7 @@ private fun TodosListPane(
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.padding(bottom = floatingBarInset),
+                modifier = Modifier.padding(bottom = computeContentBottomClearanceDp(floatingBarInset.value, hasActiveAway, 0f).dp),
             )
         },
         topBar = {
@@ -432,6 +413,21 @@ private fun TodosListPane(
                     )
                 }
 
+                uiState.syncLine?.let { line ->
+                    TodoSyncLineCard(
+                        line = line,
+                        viaMacName = if (uiState.source == TodoSource.ICloud) servedMacName else null,
+                        modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin, vertical = 4.dp),
+                    )
+                }
+                if (uiState.partialFailure != null) {
+                    NoticeBanner(
+                        id = "todo-partial",
+                        text = stringResource(TodoR.string.todo_partial_failure),
+                        icon = Icons.Rounded.CloudOff,
+                        tint = colors.attentionOrange,
+                    )
+                }
                 val showFullFailure = uiState.projects == null && uiState.loadState is TodoLoadState.Failed
                 val showLoadedEmpty = uiState.loadState == TodoLoadState.Loaded && filteredSections.isEmpty()
 
@@ -498,22 +494,6 @@ private fun TodosListPane(
                             ),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            // iCloud sync line card
-                            val syncLine = uiState.syncLine
-                            if (syncLine != null) {
-                                item(key = "todo-sync-line") {
-                                    TodoSyncLineCard(
-                                        line = syncLine,
-                                        viaMacName = if (uiState.source == TodoSource.ICloud) servedMacName else null,
-                                        modifier = if (isSidebarColumn) {
-                                            Modifier.padding(horizontal = 12.dp)
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                }
-                            }
-
                             // Stale notice when cached projects remain after a Mac disconnects
                             if (uiState.projects != null && uiState.loadState is TodoLoadState.Failed) {
                                 val failure = (uiState.loadState as TodoLoadState.Failed).failure

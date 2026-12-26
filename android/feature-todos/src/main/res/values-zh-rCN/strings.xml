@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="todo_reminder_failed">待办已添加，但 Mac 未确认仅提醒设置。请在智能体认领前检查。</string>
+    <string name="todo_pending_confirmation">待确认，请先检查列表再决定是否重新添加。</string>
+    <string name="todo_view_on_mac">在 Mac 上查看</string>
+    <string name="todo_answer_hint">请前往收件箱回答问题。在线程中添加备注不会提交答案。</string>
+    <string name="todo_answer">前往收件箱回答</string>
+    <string name="todo_pick_session">选择会话</string>
+    <string name="todo_partial_failure">部分项目未能刷新，请下拉重试。</string>
+</resources>

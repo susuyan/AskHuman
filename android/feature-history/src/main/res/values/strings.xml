@@ -12,4 +12,7 @@
     <string name="history_image_unavailable_title">Image no longer available</string>
     <string name="history_image_unavailable_fallback">This image could not be loaded from your Mac.</string>
     <string name="history_back">Back</string>
+    <string name="history_share_failed">Could not share the full image. Check the Mac connection and try again.</string>
+    <string name="history_external_failed">Could not open this file. Check that a compatible app is installed.</string>
+    <string name="history_expand_failed">Could not load the full exchange.</string>
 </resources>

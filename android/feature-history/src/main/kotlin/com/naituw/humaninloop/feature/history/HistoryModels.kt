@@ -8,6 +8,10 @@ import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.previewLine
 import com.naituw.humaninloop.markdown.PreviewLine
 import com.naituw.humaninloop.protocol.AssetRef
+import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
+import com.naituw.humaninloop.protocol.AttachmentAnnotationTarget
+import com.naituw.humaninloop.protocol.SessionQuestion
+import com.naituw.humaninloop.protocol.TextAttachmentEntry
 import com.naituw.humaninloop.protocol.HtmlAnnotationEntry
 import com.naituw.humaninloop.protocol.HtmlAnnotationKind
 import com.naituw.humaninloop.protocol.ImageMark
@@ -116,7 +120,7 @@ enum class SessionChannelKind {
     FEISHU,
     TELEGRAM,
     SLACK,
-    IPHONE,
+    MOBILE,
     AWAY_MODE,
     MUTE_MODE,
     CUSTOM;
@@ -130,7 +134,7 @@ enum class SessionChannelKind {
             "feishu" -> FEISHU
             "telegram" -> TELEGRAM
             "slack" -> SLACK
-            "ios" -> IPHONE
+            "ios", "mobile" -> MOBILE
             "away" -> AWAY_MODE
             "mute" -> MUTE_MODE
             else -> CUSTOM
@@ -172,6 +176,7 @@ data class HistoryPictures(
             val fallbackImages = request.ask?.message?.files
                 .orEmpty()
                 .filter { it.isImage && (it.thumb != null || it.gone) }
+                .distinctBy { it.assetId }
             return HistoryPictures(message = fallbackImages, replies = emptyList())
         }
     }
@@ -473,23 +478,19 @@ object HistoryListLogic {
         return target.format(DateTimeFormatter.ofPattern(pattern, locale))
     }
 
-    /**
-     * Exact parity with iOS `HistoryDetailScreen.namesLeft(of:after:)`: skips the first
-     * [shownPictureCount] image entries (already shown in [HistoryPictureGrid]) while leaving all
-     * non-image files and any remaining images in original order.
-     */
     fun namesLeftAfterPictures(
         files: List<AssetRef>,
-        shownPictureCount: Int,
+        shown: List<AssetRef>,
+        hydrated: Boolean = false,
     ): List<AssetRef> {
-        var skip = shownPictureCount.coerceAtLeast(0)
+        val visible = shown.mapTo(mutableSetOf()) { it.assetId }
+        // The Mac assigns different IDs to history pictures, in original image order.
+        var remaining = if (hydrated) shown.size else 0
         return files.filter { file ->
-            if (file.isImage && skip > 0) {
-                skip -= 1
+            if (file.isImage && remaining > 0) {
+                remaining--
                 false
-            } else {
-                true
-            }
+            } else visible.add(file.assetId)
         }
     }
 
@@ -545,7 +546,7 @@ object HistoryListLogic {
     ): Map<String, List<WebImageMark>> {
         val map = LinkedHashMap<String, List<WebImageMark>>()
         for (group in groups) {
-            if (group.kind != "image") continue
+            if (group.kind != "image" || group.blockIndex != null) continue
             val pictureId = group.pictureId?.takeIf { it.isNotBlank() } ?: continue
             if (group.marks.isEmpty()) continue
             map[pictureId] = group.marks.map { it.toWebImageMark() }
@@ -562,7 +563,7 @@ object HistoryListLogic {
     ): Map<Int, List<WebHtmlAnnotationEntry>> {
         val map = LinkedHashMap<Int, List<WebHtmlAnnotationEntry>>()
         for (group in groups) {
-            if (group.kind != "html") continue
+            if (group.kind != "html" || group.pictureId != null) continue
             val blockIdx = group.blockIndex ?: continue
             if (group.htmlEntries.isEmpty()) continue
             val vp = group.viewport?.let { WebHtmlViewport(it.width, it.height) }
@@ -683,3 +684,51 @@ data class SessionHistoryPageState(
         const val PAGE_SIZE: Int = Wire.SESSION_HISTORY_PAGE
     }
 }
+
+internal data class ConfirmReplay(val wireIndex: Int?, val label: String?, val note: String?)
+
+internal fun HistoryEntry.confirmReplay(): ConfirmReplay {
+    val choices = request.confirm?.choices.orEmpty()
+    val choice = if (confirmWireIndex != null) {
+        choices.singleOrNull { it.wireIndex == confirmWireIndex }
+    } else {
+        choices.singleOrNull { it.label == confirmChoice }
+    }
+    // Legacy summaries have no reliable boundary between the decision and the user's note.
+    val label = choice?.label ?: confirmChoice ?: confirmWireIndex?.let { "#$it" }
+    val note = confirmInput ?: answerSummary?.takeIf { label == null }
+    return ConfirmReplay(confirmWireIndex ?: choice?.wireIndex, label, note?.takeIf { it.isNotBlank() })
+}
+
+internal val SessionQuestion.hasAnswer: Boolean
+    get() = selected.isNotEmpty() || !input.isNullOrBlank() || pictures.isNotEmpty() || files > 0 || images > 0
+
+internal fun HistoryEntry.replyAt(index: Int, exchange: SessionExchange?): SessionQuestion {
+    val remote = exchange?.qs?.getOrNull(index)
+    val question = requireNotNull(request.ask).questions[index]
+    val answer = answers.firstOrNull { it.q == index }
+    val selected = answer?.sel?.mapNotNull { question.options.getOrNull(it)?.text }
+        ?: remote?.selected.orEmpty()
+    val legacy = if (exchange == null && answers.isEmpty() && request.ask?.questions?.size == 1) answerSummary else null
+    return SessionQuestion(
+        text = question.text,
+        selected = selected,
+        input = answer?.text ?: remote?.input ?: legacy,
+        images = maxOf(remote?.images ?: 0L, answer?.images.orEmpty().size.toLong()),
+        files = maxOf(remote?.files ?: 0L, answer?.files.orEmpty().size.toLong()),
+        pictures = remote?.pictures.orEmpty(),
+    )
+}
+
+internal fun HistoryEntry.fileNotes(assetId: String): List<TextAttachmentEntry> =
+    attachmentAnnotations.filterIsInstance<AttachmentAnnotationGroup.Text>()
+        .filter { (it.target as? AttachmentAnnotationTarget.Attachment)?.assetId == assetId && assetId.isNotBlank() }
+        .flatMap { it.entries }
+
+internal fun HistoryEntry.fileHtmlNotes(assetId: String): List<WebHtmlAnnotationEntry> =
+    attachmentAnnotations.filterIsInstance<AttachmentAnnotationGroup.Html>()
+        .filter { (it.target as? AttachmentAnnotationTarget.Attachment)?.assetId == assetId && assetId.isNotBlank() }
+        .flatMap { group ->
+            val viewport = group.viewport?.let { WebHtmlViewport(it.width, it.height) }
+            group.entries.map { with(HistoryListLogic) { it.toWebHtmlAnnotationEntry(viewport) } }
+        }

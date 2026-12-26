@@ -94,18 +94,16 @@ import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.SkeletonRows
 import com.naituw.humaninloop.design.markdown.NativeMarkdownView
-import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.TodoFailure
-import com.naituw.humaninloop.engine.TodoMutation
 import com.naituw.humaninloop.engine.TodoNotice
 import com.naituw.humaninloop.engine.TodosStore
 import com.naituw.humaninloop.protocol.DeviceIcon
-import com.naituw.humaninloop.protocol.TodoAck
+import com.naituw.humaninloop.feature.todos.R as TodoR
 import com.naituw.humaninloop.protocol.TodoDetail
 import com.naituw.humaninloop.protocol.TodoItem
 import com.naituw.humaninloop.protocol.TodoOperation
@@ -138,6 +136,7 @@ fun TodoDetailView(
     onOpenAgent: ((macId: String, agentKey: String) -> Unit)? = null,
     onOpenLink: ((String) -> Unit)? = null,
     onOpenTodoRef: ((macId: String?, todoId: String) -> Unit)? = null,
+    onOpenRequest: ((macId: String, requestId: String) -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
@@ -148,10 +147,13 @@ fun TodoDetailView(
     val mac = remember(engineState.macs, macId) { engineState.macs.firstOrNull { it.id == macId } }
     val defaultMacName = stringResource(R.string.the_mac)
     val macName = mac?.name ?: defaultMacName
-    val canWrite = mac != null && mac.link == MacLink.ONLINE && mac.caps.todos
-    val canCollabWrite = canWrite && mac.caps.messageRefs
+    val store = todosStore ?: remember(backend) { TodosStore(backend, scope) }
+    val storeState by store.uiState.collectAsState()
 
     var detail by remember(macId, todoId) { mutableStateOf(initialDetail) }
+    val removed = detail?.project?.id?.let { storeState.listsByKey[TodosStore.key(macId, it)]?.found == false } == true
+    val canWrite = !removed && detail?.found == true && mac?.link == MacLink.ONLINE && mac.caps.todos
+    val canCollabWrite = canWrite && mac?.caps?.messageRefs == true
     var loading by remember(macId, todoId) { mutableStateOf(initialDetail == null) }
     var refreshing by remember(macId, todoId) { mutableStateOf(false) }
     var loadFailure by remember(macId, todoId) { mutableStateOf<TodoFailure?>(null) }
@@ -161,17 +163,17 @@ fun TodoDetailView(
     var showDeleteConfirm by remember(macId, todoId) { mutableStateOf(false) }
     var lastSentNoteId by remember(macId, todoId) { mutableStateOf<String?>(null) }
 
+    var latestRead by remember(macId, todoId) { mutableStateOf(0L) }
     suspend fun reload(isPullRefresh: Boolean = false) {
+        val ticket = ++latestRead
         if (isPullRefresh) refreshing = true else if (detail == null) loading = true
         try {
-            val loaded = if (todosStore != null) {
-                todosStore.loadTodoDetail(macId, todoId)
-            } else {
-                backend.todoDetail(macId, todoId)
-            }
-            detail = loaded
+            val response = store.loadTodoDetail(macId, todoId)
+            if (ticket != latestRead) return
+            detail = response
             loadFailure = null
-        } catch (e: Throwable) {
+        } catch (e: BackendException) {
+            if (ticket != latestRead) return
             if (detail == null) {
                 loadFailure = TodoFailure.of(e)
             } else {
@@ -181,8 +183,10 @@ fun TodoDetailView(
                 }
             }
         } finally {
-            loading = false
-            refreshing = false
+            if (ticket == latestRead) {
+                loading = false
+                refreshing = false
+            }
         }
     }
 
@@ -194,91 +198,29 @@ fun TodoDetailView(
         val projectId = detail?.project?.id ?: return false
         if (writing) return false
         writing = true
-        var succeeded = false
         try {
-            if (todosStore != null) {
-                succeeded = when (op) {
-                    "complete" -> todosStore.applyMutation(macId, projectId, TodoMutation.Complete(todoId))
-                    "restore" -> todosStore.applyMutation(macId, projectId, TodoMutation.Restore(todoId))
-                    "remove" -> todosStore.applyMutation(macId, projectId, TodoMutation.Remove(todoId))
-                    "edit" -> {
-                        val edited = text ?: return false
-                        todosStore.applyMutation(macId, projectId, TodoMutation.Edit(todoId, edited))
-                    }
-                    else -> {
-                        val ok = todosStore.sendCollabOp(
-                            macId = macId,
-                            projectId = projectId,
-                            op = op,
-                            todoId = todoId,
-                            text = text,
-                            on = on,
-                        )
-                        if (!ok) {
-                            pendingNotice = TodoNotice.NotSaved
-                        }
-                        ok
-                    }
-                }
-                if (!succeeded && todosStore.uiState.value.notice != null) {
-                    pendingNotice = todosStore.uiState.value.notice
-                }
-            } else {
-                val operation = TodoOperation(
-                    clientMsgId = Bytes.newMsgId(),
-                    id = projectId,
-                    op = op,
-                    todoId = todoId,
-                    text = text,
-                    on = on,
-                )
-                var ack: TodoAck? = null
-                var failure: Throwable? = null
-                // Retry once on timeout; clientMsgId makes the replay idempotent on Mac.
-                for (attempt in 0 until 2) {
-                    try {
-                        ack = backend.todoApply(macId, operation)
-                        break
-                    } catch (e: BackendException.TimedOut) {
-                        failure = e
-                    } catch (e: Throwable) {
-                        failure = e
-                        break
-                    }
-                }
-                if (ack != null) {
-                    when (ack.status) {
-                        "ok" -> succeeded = true
-                        "notFound" -> pendingNotice = TodoNotice.ChangedElsewhere
-                        "rejected" -> pendingNotice = TodoNotice.Refused(ack.reason.orEmpty())
-                        else -> pendingNotice = TodoNotice.NotSaved
-                    }
-                } else if (failure != null) {
-                    pendingNotice = when (failure) {
-                        is BackendException.MacOffline, is BackendException.UnknownMac -> TodoNotice.Offline
-                        else -> TodoNotice.Unconfirmed
-                    }
-                }
-            }
-            if (op != "remove" || !succeeded) {
-                reload()
-            }
+            val result = store.writeDetail(
+                macId,
+                TodoOperation(Bytes.newMsgId(), projectId, op, todoId, text, on = on),
+            )
+            pendingNotice = result.notice
+            if (op != "remove" || !result.accepted) reload()
+            return result.accepted
         } finally {
             writing = false
         }
-        return succeeded
     }
 
-    LaunchedEffect(macId, todoId) {
-        if (initialDetail == null) {
-            reload()
+    LaunchedEffect(store, macId, todoId, mac?.link, engineState.uiForeground) {
+        if (mac?.link != MacLink.ONLINE) {
+            if (detail == null) loadFailure = TodoFailure.Offline
+            loading = false
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(macId, todoId) {
-        backend.events.collect { event ->
-            if (event is EngineEvent.TodoChangedEvent && event.macId == macId) {
-                reload()
+        store.withWatch(macId) {
+            launch { reload() }
+            backend.events.collect { event ->
+                if (event is EngineEvent.TodoChangedEvent && event.macId == macId) reload()
             }
         }
     }
@@ -297,23 +239,35 @@ fun TodoDetailView(
     val acceptsNotes = remember(detail) { TodoThreadFilter.acceptsNotes(detail) }
     val releasableClaim = remember(detail) { TodoThreadFilter.releasableClaim(detail) }
 
-    val matchingAgent: AgentItem? = remember(engineState.agents, macId, detail) {
-        val claimed = detail?.claimedBy?.let(TodoAgentNames::badgeKind)
-        val projectId = detail?.project?.id
-        if (claimed == null) {
-            null
-        } else {
-            engineState.agents.firstOrNull { agent ->
-                agent.macId == macId &&
-                    !agent.isEnded &&
-                    agent.view.kind.equals(claimed, ignoreCase = true) &&
-                    (projectId == null || TodoProjectId.of(agent.view.project.key) == projectId)
-            } ?: engineState.agents.firstOrNull { agent ->
-                agent.macId == macId &&
-                    !agent.isEnded &&
-                    agent.view.kind.equals(claimed, ignoreCase = true)
-            }
+    val candidates = remember(engineState.agents, macId, detail) {
+        claimerCandidates(engineState.agents, macId, detail)
+    }
+    var picking by remember(macId, todoId) { mutableStateOf(false) }
+    val jump: (() -> Unit)? = if (onOpenAgent != null && candidates.isNotEmpty()) {
+        {
+            val only = candidates.singleOrNull()
+            if (only != null) onOpenAgent(macId, only.agentKey) else picking = true
         }
+    } else null
+    if (picking && onOpenAgent != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { picking = false },
+            title = { Text(stringResource(TodoR.string.todo_pick_session)) },
+            text = {
+                LazyColumn {
+                    items(candidates.size) { index ->
+                        val agent = candidates[index]
+                        TextButton(onClick = {
+                            picking = false
+                            onOpenAgent(macId, agent.agentKey)
+                        }) {
+                            Text("${agent.view.project.name} · ${agent.view.title}\n${agent.view.sessionId}")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { picking = false }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 
     LaunchedEffect(lastSentNoteId, entries.size) {
@@ -345,6 +299,7 @@ fun TodoDetailView(
         bottomBar = {
             if (acceptsNotes) {
                 TodoNoteBar(
+                    draftKey = "$macId|$todoId",
                     canWrite = canCollabWrite,
                     writing = writing,
                     onSend = { draft ->
@@ -407,11 +362,24 @@ fun TodoDetailView(
                                     detail = current,
                                     mac = mac,
                                     macName = macName,
-                                    matchingAgent = matchingAgent,
-                                    onOpenAgent = onOpenAgent,
+                                    onJump = jump,
                                     onOpenLink = onOpenLink,
                                     onOpenTodoRef = nestedTodoClick,
                                 )
+                            }
+
+                            if (current.state == "waiting") {
+                                item(key = "todo-answer") {
+                                    AHCard {
+                                        Text(stringResource(TodoR.string.todo_answer_hint), color = colors.attentionOrange)
+                                        val request = pendingQuestion(engineState.inbox, macId, current)
+                                        if (request != null && onOpenRequest != null) {
+                                            TextButton(onClick = { onOpenRequest(macId, request.requestId) }) {
+                                                Text(stringResource(TodoR.string.todo_answer))
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // 2. Primary actions: Complete/Restore, Start Agent Task, Edit & Delete
@@ -452,7 +420,7 @@ fun TodoDetailView(
                                         detail = current,
                                         releasableClaim = releasableClaim,
                                         remindable = acceptsNotes,
-                                        matchingAgent = matchingAgent,
+                                        onJump = jump,
                                         canWrite = canCollabWrite,
                                         writing = writing,
                                         onReleaseClaim = {
@@ -461,7 +429,6 @@ fun TodoDetailView(
                                         onToggleReminder = { checked ->
                                             scope.launch { applyCollabWrite(op = "remind", on = checked) }
                                         },
-                                        onOpenAgent = onOpenAgent,
                                     )
                                 }
                             }
@@ -547,16 +514,12 @@ fun TodoDetailView(
             canWrite = canWrite,
             canOpenThread = false,
             onDismiss = { showEditSheet = false },
+            supportsReminder = { canCollabWrite },
             onSave = { _, updatedText, updatedReminder ->
-                showEditSheet = false
-                scope.launch {
-                    if (updatedText != currentDetail.text) {
-                        applyCollabWrite(op = "edit", text = updatedText)
-                    }
-                    if (updatedReminder != currentDetail.reminderOnly && canCollabWrite) {
-                        applyCollabWrite(op = "remind", on = updatedReminder)
-                    }
-                }
+                val saved = (updatedText == currentDetail.text || applyCollabWrite(op = "edit", text = updatedText)) &&
+                    (!canCollabWrite || updatedReminder == currentDetail.reminderOnly ||
+                        applyCollabWrite(op = "remind", on = updatedReminder))
+                if (saved) null else pendingNotice ?: TodoNotice.NotSaved
             },
             onDelete = {
                 showEditSheet = false
@@ -593,8 +556,7 @@ private fun TodoStandingCard(
     detail: TodoDetail,
     mac: MacState?,
     macName: String,
-    matchingAgent: AgentItem?,
-    onOpenAgent: ((macId: String, agentKey: String) -> Unit)?,
+    onJump: (() -> Unit)?,
     onOpenLink: ((String) -> Unit)?,
     onOpenTodoRef: ((String) -> Unit)?,
 ) {
@@ -602,11 +564,7 @@ private fun TodoStandingCard(
     AHCard {
         TodoStandingBadge(
             detail = detail,
-            onClick = if (matchingAgent != null && onOpenAgent != null) {
-                { onOpenAgent(matchingAgent.macId, matchingAgent.agentKey) }
-            } else {
-                null
-            },
+            onClick = onJump,
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -645,7 +603,7 @@ private fun TodoStandingCard(
             Spacer(modifier = Modifier.height(8.dp))
             FlowChipRow {
                 if (detail.att > 0L) {
-                    AHChip(text = detail.att.toString(), icon = Icons.Rounded.AttachFile)
+                    AHChip(text = "${detail.att} · ${stringResource(TodoR.string.todo_view_on_mac)}", icon = Icons.Rounded.AttachFile)
                 }
                 if (detail.reminderOnly) {
                     AHChip(
@@ -901,12 +859,11 @@ private fun TodoCollaborationCard(
     detail: TodoDetail,
     releasableClaim: String?,
     remindable: Boolean,
-    matchingAgent: AgentItem?,
+    onJump: (() -> Unit)?,
     canWrite: Boolean,
     writing: Boolean,
     onReleaseClaim: () -> Unit,
     onToggleReminder: (Boolean) -> Unit,
-    onOpenAgent: ((macId: String, agentKey: String) -> Unit)?,
 ) {
     val colors = AskHumanTheme.colors
     AHCard {
@@ -940,10 +897,10 @@ private fun TodoCollaborationCard(
                 }
             }
 
-            if (matchingAgent != null && onOpenAgent != null) {
+            if (onJump != null) {
                 Spacer(modifier = Modifier.height(6.dp))
                 TextButton(
-                    onClick = { onOpenAgent(matchingAgent.macId, matchingAgent.agentKey) },
+                    onClick = onJump,
                     modifier = Modifier.semantics { testTag = "todo-detail-open-agent" },
                 ) {
                     Icon(
@@ -1055,7 +1012,10 @@ private fun TodoThreadEntryCard(
             Spacer(modifier = Modifier.height(6.dp))
             FlowChipRow {
                 for (file in entry.files) {
-                    AHChip(text = file.name, icon = Icons.Rounded.AttachFile)
+                    AHChip(
+                        text = "${file.name} · ${file.size} B · ${stringResource(TodoR.string.todo_view_on_mac)}",
+                        icon = Icons.Rounded.AttachFile,
+                    )
                 }
             }
         }
@@ -1168,13 +1128,14 @@ private fun TodoDetailFailureCard(
 
 @Composable
 private fun TodoNoteBar(
+    draftKey: String,
     canWrite: Boolean,
     writing: Boolean,
     onSend: suspend (String) -> Boolean,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
+    var text by androidx.compose.runtime.saveable.rememberSaveable(draftKey) { mutableStateOf("") }
     val validation = remember(text) { TodoTextValidation.evaluate(text) }
 
     AHFrostedBottomBar {

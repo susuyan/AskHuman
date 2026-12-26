@@ -41,6 +41,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,18 +82,16 @@ import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.DeviceIconRegistry
 import com.naituw.humaninloop.design.FindBar
-import com.naituw.humaninloop.design.LinkPromptDialog
-import com.naituw.humaninloop.design.LinkPromptTarget
 import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.SessionMarkDisplay
-import com.naituw.humaninloop.design.linkPromptTargetFor
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.design.markdown.NativeMarkdownFindState
-import com.naituw.humaninloop.design.markdown.NativeMarkdownView
+import com.naituw.humaninloop.design.markdown.NativeMarkdownBlocks
 import com.naituw.humaninloop.design.markdown.countNativeMarkdownMatches
 import com.naituw.humaninloop.engine.AppStore
 import com.naituw.humaninloop.engine.AppUiSnapshot
+import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.HistoryEntry
 import com.naituw.humaninloop.engine.HistoryOutcome
 import com.naituw.humaninloop.engine.RemoteBackend
@@ -173,11 +177,12 @@ fun HistoryDetailScreen(
     onOpenLink: (url: String) -> Unit = { _ -> },
 ) {
     val colors = AskHumanTheme.colors
-    val scrollState = rememberScrollState()
+    val scrollState = androidx.compose.runtime.key(entry.id) { rememberScrollState() }
     val isScrolled = rememberIsHeaderScrolled(scrollState)
 
     // Hydrated Mac-side exchange (pictures, full Q&A selections, attachment annotations, inline assets).
     var exchange by remember(entry.id) { mutableStateOf<SessionExchange?>(null) }
+    var hydrationFailed by remember(entry.id) { mutableStateOf(false) }
     val hydratedPictures = remember(entry.id) { mutableStateMapOf<String, File>() }
     val prunedPictureIds = remember(entry.id) { mutableStateMapOf<String, Boolean>() }
 
@@ -187,7 +192,6 @@ fun HistoryDetailScreen(
     var wideBlockItem by remember(entry.id) { mutableStateOf<WideBlockItem?>(null) }
     var showSessionInfo by remember(entry.id) { mutableStateOf(false) }
     var showSessionHistory by remember(entry.id) { mutableStateOf(false) }
-    var pendingLinkPrompt by remember { mutableStateOf<LinkPromptTarget?>(null) }
     var inspectedNotePopup by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // Unified Find-in-Page state (WebMarkdownView + native Compose text).
@@ -198,7 +202,11 @@ fun HistoryDetailScreen(
 
     // Hydrate full exchange from the Mac when opening the detail page.
     LaunchedEffect(entry.id) {
-        exchange = runCatching { backend.sessionExchange(entry.macId, entry.request.id) }.getOrNull()
+        try {
+            exchange = backend.sessionExchange(entry.macId, entry.request.id)
+        } catch (error: BackendException) {
+            hydrationFailed = true
+        }
     }
 
     val rawPictures = remember(exchange, entry.request) {
@@ -228,10 +236,8 @@ fun HistoryDetailScreen(
             try {
                 val loaded = backend.downloadForViewing(entry.macId, pic)
                 hydratedPictures[pic.assetId] = loaded.file
-            } catch (err: Throwable) {
-                if (isPrunedImageError(err)) {
-                    prunedPictureIds[pic.assetId] = true
-                }
+            } catch (err: BackendException) {
+                if (isPrunedImageError(err)) prunedPictureIds[pic.assetId] = true else hydrationFailed = true
             }
         }
     }
@@ -253,29 +259,7 @@ fun HistoryDetailScreen(
         refs.associate { it.id to it.state }
     }
 
-    // Read-only message text annotations extracted from message-targeted text annotation groups (if any).
-    val promptMarkdownText = remember(entry.request) {
-        entry.request.ask?.takeIf { it.isMarkdown }?.message?.text?.trim()
-            ?: entry.request.confirm?.detail?.bodyMd?.trim()?.takeIf { it.isNotEmpty() }
-    }
-    val readonlyMessageTextNotes = remember(promptMarkdownText, exchange?.attachmentAnnotations) {
-        val md = promptMarkdownText ?: return@remember emptyList<Pair<WebNoteItem, String>>()
-        val textEntries = exchange?.attachmentAnnotations
-            .orEmpty()
-            .filter { it.kind == "text" && it.pictureId == null && it.blockIndex == null }
-            .flatMap { it.entries }
-        if (textEntries.isEmpty()) return@remember emptyList<Pair<WebNoteItem, String>>()
-        val plainDoc = MarkdownParser.plainText(md)
-        val anchors = textEntries.mapIndexed { idx, ann ->
-            NoteAnchor(id = idx + 1, start = 0, end = 0, quote = ann.quote)
-        }
-        val relocated = MarkdownNotes.relocateNotes(plainDoc, anchors)
-        relocated.mapIndexedNotNull { idx, rel ->
-            if (!rel.located) null
-            else WebNoteItem(id = rel.id, start = rel.start, end = rel.end, quote = textEntries[idx].quote) to
-                textEntries[idx].note
-        }
-    }
+    val readonlyMessageTextNotes = remember(entry) { entry.promptNotes() }
     val webNotes = remember(readonlyMessageTextNotes) { readonlyMessageTextNotes.map { it.first } }
 
     // Count all native text regions for unified FindBar totals.
@@ -298,8 +282,8 @@ fun HistoryDetailScreen(
             nativeCount = nativeFindCount,
         )
     }
-    LaunchedEffect(findState.activeWebIndex, findState.isOpen) {
-        if (findState.isOpen && findState.query.isNotEmpty()) {
+    LaunchedEffect(findState.activeWebIndex, findState.isOpen, webFindState.totalMatches) {
+        if (findState.isOpen && findState.query.isNotEmpty() && webFindState.totalMatches > 0) {
             markdownController.findController.select(findState.activeWebIndex, navigate = true)
         }
     }
@@ -309,70 +293,18 @@ fun HistoryDetailScreen(
             when (target) {
                 is WebLinkTarget.Todo -> onOpenTodoRef(entry.macId, target.todoId)
                 WebLinkTarget.Ignored -> Unit
-                is WebLinkTarget.System -> onOpenLink(url)
+                is WebLinkTarget.System,
                 is WebLinkTarget.ExternalBrowser,
                 is WebLinkTarget.ExternalApp,
-                -> {
-                    val prompt = linkPromptTargetFor(url)
-                    if (prompt != null) pendingLinkPrompt = prompt else onOpenLink(url)
-                }
+                -> onOpenLink(url)
             }
         }
     }
 
-    val inlineFilesConfig = remember(effectiveInlineAssets, entry.macId, pictures) {
-        val inlineMap = LinkedHashMap<String, InlineAssetWebEntry>()
-        val assetByRefKey = HashMap<String, AssetRef>()
-        for (ref in effectiveInlineAssets) {
-            val statusStr = when (ref.status) {
-                InlineAssetStatus.FILE -> "file"
-                InlineAssetStatus.DIRECTORY -> "directory"
-                InlineAssetStatus.MISSING -> "missing"
-                InlineAssetStatus.TOO_LARGE -> "too_large"
-            }
-            val asset = ref.asset
-            val webEntry = InlineAssetWebEntry(
-                status = statusStr,
-                assetId = asset?.assetId,
-                thumbnailBase64 = asset?.thumb,
-                hasThumb = !asset?.thumb.isNullOrBlank(),
-            )
-            for (key in ref.refKeys) {
-                inlineMap[key] = webEntry
-                if (asset != null) assetByRefKey[key] = asset
-            }
+    val inlineFilesConfig = remember(effectiveInlineAssets, entry.id, pictures) {
+        historyInlineFiles(effectiveInlineAssets, pictures, hydratedPictures) { asset, lines ->
+            if (asset.isImage) tappedPicture = asset else viewingAttachment = asset to lines
         }
-        WebInlineFilesConfig(
-            inlineMap = inlineMap,
-            attachmentLinks = effectiveInlineAssets.isNotEmpty(),
-            projectFileLinks = effectiveInlineAssets.any { it.asset?.projectFileLinks == true },
-            onOpenInlineAsset = { clickEvent ->
-                val normalized = InlineRef.normalize(clickEvent.href)
-                val resolvedAsset = assetByRefKey[clickEvent.refKey]
-                    ?: normalized?.let { assetByRefKey[it.refKey] }
-                if (resolvedAsset != null) {
-                    if (resolvedAsset.isImage) {
-                        tappedPicture = resolvedAsset
-                    } else {
-                        val lineRange = normalized?.lineRange?.let { WebLineRange(it.start, it.end) }
-                        viewingAttachment = resolvedAsset to lineRange
-                    }
-                }
-            },
-            resolveInlineImageBytes = { assetId ->
-                val asset = effectiveInlineAssets.firstNotNullOfOrNull {
-                    it.asset?.takeIf { a -> a.assetId == assetId }
-                } ?: pictures.all.firstOrNull { it.assetId == assetId }
-                val cached = hydratedPictures[assetId]?.takeIf { it.isFile }
-                when {
-                    cached != null -> (asset?.mime?.ifBlank { "image/jpeg" } ?: "image/jpeg") to cached.readBytes()
-                    asset != null -> decodeThumbnailBytes(asset.thumb)?.let { bytes ->
-                        (asset.mime.ifBlank { "image/jpeg" }) to bytes
-                    }
-                    else -> null
-                }
-            },
-        )
     }
 
     val markDisplay = remember(snapshot.engine.marks, entry.macId, entry.request.agentKey) {
@@ -488,6 +420,10 @@ fun HistoryDetailScreen(
                         },
                     )
 
+                    if (hydrationFailed) {
+                        Text(stringResource(HistoryR.string.history_expand_failed), color = colors.secondaryForeground)
+                    }
+
                     // 2. Ask OR Confirm body + submitted answers.
                     val ask = entry.request.ask
                     val confirm = entry.request.confirm
@@ -536,8 +472,8 @@ fun HistoryDetailScreen(
 
                     // 3. Annotations summary card (when any message or attachment annotations were recorded).
                     val remoteGroups = exchange?.attachmentAnnotations.orEmpty()
-                    val messageNoteCount = exchange?.notes?.toInt() ?: 0
-                    val totalNotes = HistoryListLogic.totalAnnotationCount(exchange)
+                    val messageNoteCount = exchange?.notes?.toInt() ?: entry.annotations.size
+                    val totalNotes = if (exchange != null) HistoryListLogic.totalAnnotationCount(exchange) else messageNoteCount
                     if (totalNotes > 0) {
                         HistoryAnnotationsCard(
                             totalCount = totalNotes,
@@ -589,12 +525,11 @@ fun HistoryDetailScreen(
             asset = asset,
             backend = backend,
             highlightedLines = lineRange,
+            fileNotes = entry.fileNotes(asset.assetId),
+            readonlyHtmlEntries = entry.fileHtmlNotes(asset.assetId),
             onDismiss = { viewingAttachment = null },
             onOpenTodoRef = onOpenTodoRef,
-            onOpenLink = { url ->
-                val prompt = linkPromptTargetFor(url)
-                if (prompt != null) pendingLinkPrompt = prompt else onOpenLink(url)
-            },
+            onOpenLink = onOpenLink,
         )
     }
 
@@ -617,6 +552,8 @@ fun HistoryDetailScreen(
     // Session info half-sheet.
     if (showSessionInfo) {
         HistorySessionInfoSheet(
+            backend = backend,
+            store = store,
             entry = entry,
             snapshot = snapshot,
             onDismiss = { showSessionInfo = false },
@@ -639,10 +576,7 @@ fun HistoryDetailScreen(
             store = store,
             onDismiss = { showSessionHistory = false },
             onOpenTodoRef = onOpenTodoRef,
-            onOpenLink = { url ->
-                val prompt = linkPromptTargetFor(url)
-                if (prompt != null) pendingLinkPrompt = prompt else onOpenLink(url)
-            },
+            onOpenLink = onOpenLink,
         )
     }
 
@@ -675,15 +609,6 @@ fun HistoryDetailScreen(
         )
     }
 
-    // External link confirmation prompt matching iOS LinkPrompt.
-    LinkPromptDialog(
-        target = pendingLinkPrompt,
-        onConfirm = { target ->
-            pendingLinkPrompt = null
-            onOpenLink(target.url)
-        },
-        onDismiss = { pendingLinkPrompt = null },
-    )
 }
 
 @Composable
@@ -933,9 +858,10 @@ private fun HistoryAskReplaySection(
     onOpenLink: (String) -> Unit,
 ) {
     val colors = AskHumanTheme.colors
+    val webTarget = rememberHistoryWebTarget()
     val trimmedMessage = ask.message.text.trim()
-    val remainingFiles = remember(ask.message.files, pictures.message.size) {
-        HistoryListLogic.namesLeftAfterPictures(ask.message.files, pictures.message.size)
+    val remainingFiles = remember(ask.message.files, pictures.message, exchange) {
+        HistoryListLogic.namesLeftAfterPictures(ask.message.files, pictures.message, hydrated = exchange != null)
     }
     val markCounts = remember(readonlyImageMarks) {
         readonlyImageMarks.mapValues { (_, list) -> list.size }
@@ -974,8 +900,9 @@ private fun HistoryAskReplaySection(
                                 onLinkClick = onLinkClick,
                                 onOpenWideBlock = onOpenWideBlock,
                                 onEditAnnotation = onInspectWebNote,
+                                onRevealRect = webTarget.reveal,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(webTarget.requester),
                         )
                     } else {
                         val (offset, _) = nativeCursor.allocate(trimmedMessage, findState.query, findState.caseSensitive)
@@ -1059,10 +986,8 @@ private fun HistoryAskReplaySection(
         }
     } else {
         ask.questions.forEachIndexed { index, question ->
-            val hydratedQ = exchange?.qs?.getOrNull(index)
-            val chosenTexts = hydratedQ?.selected.orEmpty()
-            val replyText = hydratedQ?.input?.takeIf { it.isNotBlank() }
-                ?: if (exchange == null && ask.questions.size == 1) entry.answerSummary?.takeIf { it.isNotBlank() } else null
+            val reply = entry.replyAt(index, exchange)
+            val replyText = reply.input?.takeIf { it.isNotBlank() }
             val replyPics = pictures.repliesOf(index)
 
             AHCard {
@@ -1077,28 +1002,31 @@ private fun HistoryAskReplaySection(
 
                     if (ask.isMarkdown) {
                         val blocks = remember(question.text) { MarkdownParser.parse(question.text) }
-                        val blockCount = if (findState.query.isNotEmpty()) {
-                            countNativeMarkdownMatches(blocks, findState.query, findState.caseSensitive)
-                        } else {
-                            0
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (block in blocks) {
+                                val part = listOf(block)
+                                val count = countNativeMarkdownMatches(part, findState.query, findState.caseSensitive)
+                                val start = nativeCursor.cursor
+                                nativeCursor.cursor += count
+                                val localActive = findState.activeNativeIndex?.minus(start)?.takeIf { it in 0 until count }
+                                val target = remember { BringIntoViewRequester() }
+                                LaunchedEffect(localActive, findState.query) {
+                                    if (localActive != null) target.bringIntoView()
+                                }
+                                NativeMarkdownBlocks(
+                                    blocks = part,
+                                    baseStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    findState = NativeMarkdownFindState(
+                                        query = findState.query,
+                                        caseSensitive = findState.caseSensitive,
+                                        activeMatchIndex = localActive,
+                                    ),
+                                    onTodoClick = { todoId -> onOpenTodoRef(entry.macId, todoId) },
+                                    onLinkClick = onOpenLink,
+                                    modifier = Modifier.fillMaxWidth().bringIntoViewRequester(target),
+                                )
+                            }
                         }
-                        val startOffset = nativeCursor.cursor
-                        nativeCursor.cursor += blockCount
-                        val localActive = findState.activeNativeIndex
-                            ?.takeIf { it in startOffset until (startOffset + blockCount) }
-                            ?.minus(startOffset)
-                        NativeMarkdownView(
-                            markdown = question.text,
-                            baseStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            findState = NativeMarkdownFindState(
-                                query = findState.query,
-                                caseSensitive = findState.caseSensitive,
-                                activeMatchIndex = localActive,
-                            ),
-                            onTodoClick = { todoId -> onOpenTodoRef(entry.macId, todoId) },
-                            onLinkClick = onOpenLink,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     } else {
                         val (qOffset, _) = nativeCursor.allocate(question.text, findState.query, findState.caseSensitive)
                         FindableText(
@@ -1112,10 +1040,9 @@ private fun HistoryAskReplaySection(
                     }
 
                     // Option rows
-                    question.options.forEach { option ->
-                        val isChosen = chosenTexts.any { it == option.text } ||
-                            (exchange == null && entry.answerSummary != null &&
-                                entry.answerSummary!!.split(" \u00b7 ").any { it.trim() == option.text.trim() })
+                    val indices = entry.answers.firstOrNull { it.q == index }?.sel
+                    question.options.forEachIndexed { optionIndex, option ->
+                        val isChosen = indices?.contains(optionIndex) ?: (option.text in reply.selected)
                         val (optOffset, _) = nativeCursor.allocate(option.text, findState.query, findState.caseSensitive)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1170,8 +1097,8 @@ private fun HistoryAskReplaySection(
                         )
                     }
 
-                    val unshownImages = hydratedQ?.let { (it.images - replyPics.size.toLong()).coerceAtLeast(0L).toInt() } ?: 0
-                    val replyFiles = hydratedQ?.files?.toInt() ?: 0
+                    val unshownImages = (reply.images - replyPics.size).coerceAtLeast(0L).toInt()
+                    val replyFiles = reply.files.toInt()
                     if (unshownImages > 0 || replyFiles > 0) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1202,9 +1129,8 @@ private fun HistoryAskReplaySection(
                         }
                     }
 
-                    val hasAnswer = chosenTexts.isNotEmpty() || !replyText.isNullOrBlank() || replyPics.isNotEmpty() ||
-                        (exchange == null && !entry.answerSummary.isNullOrBlank())
-                    if (!hasAnswer && entry.outcome == HistoryOutcome.ANSWERED) {
+                    val hasLegacySummary = exchange == null && entry.answers.isEmpty() && !entry.answerSummary.isNullOrBlank()
+                    if (!reply.hasAnswer && !hasLegacySummary && entry.outcome == HistoryOutcome.ANSWERED) {
                         Text(
                             text = stringResource(DesignR.string.not_answered),
                             color = colors.marker,
@@ -1216,7 +1142,7 @@ private fun HistoryAskReplaySection(
         }
 
         // Multi-question fallback summary when Mac exchange has not been hydrated yet.
-        if (exchange == null && ask.questions.size > 1 && !entry.answerSummary.isNullOrBlank()) {
+        if (exchange == null && entry.answers.isEmpty() && ask.questions.size > 1 && !entry.answerSummary.isNullOrBlank()) {
             AHCard {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -1252,6 +1178,8 @@ private fun HistoryConfirmReplaySection(
     onLinkClick: (String, WebLinkTarget) -> Unit,
 ) {
     val colors = AskHumanTheme.colors
+
+    val webTarget = rememberHistoryWebTarget()
 
     // Confirm details card
     AHCard {
@@ -1312,8 +1240,9 @@ private fun HistoryConfirmReplaySection(
                     callbacks = WebMarkdownCallbacks(
                         onLinkClick = onLinkClick,
                         onOpenWideBlock = onOpenWideBlock,
+                        onRevealRect = webTarget.reveal,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().bringIntoViewRequester(webTarget.requester),
                 )
             } else if (confirm.detail.summary.isNotBlank()) {
                 val (sOffset, _) = nativeCursor.allocate(confirm.detail.summary, findState.query, findState.caseSensitive)
@@ -1330,8 +1259,8 @@ private fun HistoryConfirmReplaySection(
     }
 
     // Submitted response / choice card
-    val summary = entry.answerSummary?.takeIf { it.isNotBlank() }
-    if (summary != null || confirm.choices.isNotEmpty()) {
+    val replay = entry.confirmReplay()
+    if (replay.label != null || replay.note != null || confirm.choices.isNotEmpty()) {
         AHCard {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -1339,10 +1268,10 @@ private fun HistoryConfirmReplaySection(
                     color = colors.secondaryForeground,
                     style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
                 )
-                if (summary != null) {
-                    val (rOffset, _) = nativeCursor.allocate(summary, findState.query, findState.caseSensitive)
+                for (value in listOfNotNull(replay.label, replay.note)) {
+                    val (rOffset, _) = nativeCursor.allocate(value, findState.query, findState.caseSensitive)
                     FindableText(
-                        text = summary,
+                        text = value,
                         findState = findState,
                         matchStartOffset = rOffset,
                         color = colors.heading,
@@ -1354,7 +1283,7 @@ private fun HistoryConfirmReplaySection(
                 if (confirm.choices.isNotEmpty()) {
                     AHInsetDivider(startIndent = 0.dp)
                     confirm.choices.forEach { choice ->
-                        val matched = summary != null && summary.contains(choice.label, ignoreCase = true)
+                        val matched = replay.wireIndex == choice.wireIndex
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1412,7 +1341,7 @@ private fun HistoryAnnotationsCard(
                 style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
             )
 
-            if (messageNoteCount > 0 && groups.none { it.kind == "text" && it.pictureId == null && it.blockIndex == null }) {
+            if (messageNoteCount > 0) {
                 Text(
                     text = pluralStringResource(DesignR.plurals.arg_annotations, messageNoteCount, messageNoteCount),
                     color = colors.secondaryForeground,
@@ -1750,6 +1679,7 @@ private fun countAllDetailNativeMatches(
     caseSensitive: Boolean,
 ): Int {
     val texts = mutableListOf<String>()
+    var markdownMatches = 0
     val ask = entry.request.ask
     val confirm = entry.request.confirm
     if (ask != null) {
@@ -1764,19 +1694,15 @@ private fun countAllDetailNativeMatches(
             ask.questions.forEachIndexed { index, question ->
                 if (ask.isMarkdown) {
                     val blocks = MarkdownParser.parse(question.text)
-                    val count = countNativeMarkdownMatches(blocks, query, caseSensitive)
-                    // Fold markdown counts directly via sentinel loop below.
-                    repeat(count) { texts.add(query) }
+                    markdownMatches += countNativeMarkdownMatches(blocks, query, caseSensitive)
                 } else {
                     texts.add(question.text)
                 }
                 question.options.forEach { texts.add(it.text) }
-                val hydratedQ = exchange?.qs?.getOrNull(index)
-                val replyText = hydratedQ?.input?.takeIf { it.isNotBlank() }
-                    ?: if (exchange == null && ask.questions.size == 1) entry.answerSummary?.takeIf { it.isNotBlank() } else null
+                val replyText = entry.replyAt(index, exchange).input
                 if (!replyText.isNullOrBlank()) texts.add(replyText)
             }
-            if (exchange == null && ask.questions.size > 1 && !entry.answerSummary.isNullOrBlank()) {
+            if (exchange == null && entry.answers.isEmpty() && ask.questions.size > 1 && !entry.answerSummary.isNullOrBlank()) {
                 texts.add(entry.answerSummary!!)
             }
         }
@@ -1785,7 +1711,8 @@ private fun countAllDetailNativeMatches(
         if (confirm.detail.bodyMd.trim().isEmpty() && confirm.detail.summary.isNotBlank()) {
             texts.add(confirm.detail.summary)
         }
-        entry.answerSummary?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+        val replay = entry.confirmReplay()
+        texts.addAll(listOfNotNull(replay.label, replay.note))
     }
 
     exchange?.attachmentAnnotations.orEmpty().forEach { group ->
@@ -1812,5 +1739,93 @@ private fun countAllDetailNativeMatches(
         }
     }
 
-    return countHistoryNativeMatches(texts, query, caseSensitive)
+    return markdownMatches + countHistoryNativeMatches(texts, query, caseSensitive)
+}
+
+// The Scaffold places the scroll viewport below the header and Find bar. Rects are local pixels.
+private class HistoryWebTarget(
+    val requester: BringIntoViewRequester,
+    val reveal: (Float, Float) -> Unit,
+)
+
+@Composable
+private fun rememberHistoryWebTarget(): HistoryWebTarget {
+    val scope = rememberCoroutineScope()
+    val margin = with(LocalDensity.current) { 16.dp.toPx() }
+    return remember(scope, margin) {
+        val requester = BringIntoViewRequester()
+        HistoryWebTarget(requester) { top, bottom ->
+            scope.launch { requester.bringIntoView(Rect(0f, top - margin, 1f, bottom + margin)) }
+        }
+    }
+}
+
+internal fun historyInlineFiles(
+    effectiveInlineAssets: List<InlineAssetRef>,
+    pictures: HistoryPictures,
+    hydratedPictures: Map<String, File>,
+    onOpen: (AssetRef, WebLineRange?) -> Unit,
+): WebInlineFilesConfig {
+    val inlineMap = LinkedHashMap<String, InlineAssetWebEntry>()
+    val assetByRefKey = HashMap<String, AssetRef>()
+    for (ref in effectiveInlineAssets) {
+        val statusStr = when (ref.status) {
+            InlineAssetStatus.FILE -> "file"
+            InlineAssetStatus.DIRECTORY -> "directory"
+            InlineAssetStatus.MISSING -> "missing"
+            InlineAssetStatus.TOO_LARGE -> "too_large"
+        }
+        val asset = ref.asset
+        val webEntry = InlineAssetWebEntry(
+            status = statusStr,
+            assetId = asset?.assetId,
+            thumbnailBase64 = asset?.thumb,
+            hasThumb = !asset?.thumb.isNullOrBlank(),
+        )
+        for (key in ref.refKeys) {
+            inlineMap[key] = webEntry
+            if (asset != null) assetByRefKey[key] = asset
+        }
+    }
+    return WebInlineFilesConfig(
+        inlineMap = inlineMap,
+        attachmentLinks = effectiveInlineAssets.isNotEmpty(),
+        projectFileLinks = effectiveInlineAssets.any { it.asset?.projectFileLinks == true },
+        onOpenInlineAsset = { clickEvent ->
+            val normalized = InlineRef.normalize(clickEvent.href)
+            val resolvedAsset = assetByRefKey[clickEvent.refKey]
+                ?: normalized?.let { assetByRefKey[it.refKey] }
+            if (resolvedAsset != null) {
+                val range = normalized?.lineRange?.let { WebLineRange(it.start, it.end) }
+                onOpen(resolvedAsset, range)
+            }
+        },
+        resolveInlineImageBytes = { assetId ->
+            val asset = effectiveInlineAssets.firstNotNullOfOrNull {
+                it.asset?.takeIf { a -> a.assetId == assetId }
+            } ?: pictures.all.firstOrNull { it.assetId == assetId }
+            val cached = hydratedPictures[assetId]?.takeIf { it.isFile }
+            when {
+                cached != null -> (asset?.mime?.ifBlank { "image/jpeg" } ?: "image/jpeg") to cached.readBytes()
+                asset != null -> decodeThumbnailBytes(asset.thumb)?.let { bytes ->
+                    (asset.mime.ifBlank { "image/jpeg" }) to bytes
+                }
+                else -> null
+            }
+        },
+    )
+}
+
+internal fun HistoryEntry.promptNotes(): List<Pair<WebNoteItem, String>> {
+    // File quotes can also occur in the prompt. Only the message has these coordinates.
+    val markdown = request.ask?.takeIf { it.isMarkdown }?.message?.text?.trim() ?: return emptyList()
+    if (annotations.isEmpty()) return emptyList()
+    val anchors = annotations.mapIndexed { index, note ->
+        NoteAnchor(id = index + 1, start = 0, end = 0, quote = note.quote)
+    }
+    return MarkdownNotes.relocateNotes(MarkdownParser.plainText(markdown), anchors).mapNotNull { match ->
+        if (!match.located) return@mapNotNull null
+        val annotation = annotations[match.id - 1]
+        WebNoteItem(match.id, match.start, match.end, annotation.quote) to annotation.note
+    }
 }

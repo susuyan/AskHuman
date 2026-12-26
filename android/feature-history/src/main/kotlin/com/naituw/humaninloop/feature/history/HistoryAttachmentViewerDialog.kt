@@ -16,6 +16,8 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +54,7 @@ import com.naituw.humaninloop.design.FindBar
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.protocol.AssetRef
+import com.naituw.humaninloop.protocol.TextAttachmentEntry
 import com.naituw.humaninloop.protocol.PreviewLimits
 import com.naituw.humaninloop.protocol.PreviewText
 import com.naituw.humaninloop.webview.HtmlPageLook
@@ -67,6 +70,7 @@ import com.naituw.humaninloop.webview.WebMarkdownController
 import com.naituw.humaninloop.webview.WebMarkdownView
 import com.naituw.humaninloop.webview.WideBlockItem
 import com.naituw.humaninloop.webview.WideBlockViewerDialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,6 +110,7 @@ fun HistoryAttachmentViewerDialog(
     backend: RemoteBackend,
     onDismiss: () -> Unit,
     highlightedLines: WebLineRange? = null,
+    fileNotes: List<TextAttachmentEntry> = emptyList(),
     readonlyHtmlEntries: List<WebHtmlAnnotationEntry> = emptyList(),
     onOpenTodoRef: (macId: String, todoId: String) -> Unit = { _, _ -> },
     onOpenLink: (url: String) -> Unit = { _ -> },
@@ -116,7 +121,8 @@ fun HistoryAttachmentViewerDialog(
 
     val kind = remember(asset) { HistoryAttachmentKind.detect(asset) }
     var loadState by remember(macId, asset.assetId) { mutableStateOf<AttachmentLoadState>(AttachmentLoadState.Loading) }
-    var showSource by remember(asset.assetId) { mutableStateOf(false) }
+    var showFileNotes by remember(asset.assetId) { mutableStateOf(false) }
+    var showSource by remember(asset.assetId, highlightedLines) { mutableStateOf(highlightedLines != null) }
     var wideBlock by remember { mutableStateOf<WideBlockItem?>(null) }
 
     // Unified Find bar state inside the attachment dialog.
@@ -139,6 +145,19 @@ fun HistoryAttachmentViewerDialog(
     val macOfflineMsg = stringResource(DesignR.string.the_mac_is_offline_try_again_when_it_is_back)
     val couldNotOpenTitle = stringResource(DesignR.string.could_not_open_the_file)
     val degradedNotice = stringResource(DesignR.string.too_large_to_render_the_complete_source_is_shown)
+
+    val externalFailed = stringResource(HistoryR.string.history_external_failed)
+    fun openExternal(file: File, mime: String) {
+        scope.launch {
+            try {
+                exportHistoryFile(context, file, asset.name, mime, share = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                loadState = AttachmentLoadState.Error(couldNotOpenTitle, externalFailed)
+            }
+        }
+    }
 
     LaunchedEffect(macId, asset.assetId) {
         if (asset.gone) {
@@ -181,7 +200,9 @@ fun HistoryAttachmentViewerDialog(
                     -> AttachmentLoadState.ExternalOnly(file = file, reason = asset.mime)
                 }
             }
-        } catch (err: Throwable) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
             loadState = when {
                 isPrunedImageError(err) -> AttachmentLoadState.Error(goneTitle, goneMessage)
                 err is BackendException.TooLarge -> AttachmentLoadState.ExternalOnly(null, tooLargeMessage)
@@ -262,6 +283,11 @@ fun HistoryAttachmentViewerDialog(
                             }
                         },
                         actions = {
+                            if (fileNotes.isNotEmpty()) {
+                                TextButton(onClick = { showFileNotes = true }) {
+                                    Text(stringResource(DesignR.string.annotations_arg, fileNotes.size))
+                                }
+                            }
                             if (supportsFind) {
                                 IconButton(
                                     onClick = {
@@ -365,7 +391,7 @@ fun HistoryAttachmentViewerDialog(
                             file = state.file,
                             controller = pdfController,
                             onFallbackExternal = { f ->
-                                openLocalFileExternally(context, f, asset.mime.ifBlank { "application/pdf" })
+                                openExternal(f, asset.mime.ifBlank { "application/pdf" })
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -439,6 +465,10 @@ fun HistoryAttachmentViewerDialog(
                                     language = state.language,
                                     darkTheme = colors.isDark,
                                     highlightedLines = highlightedLines,
+                                    annotatedRanges = fileNotes.mapNotNull { note ->
+                                        val start = note.lineStart?.takeIf { it > 0 } ?: return@mapNotNull null
+                                        WebLineRange(start, (note.lineEnd ?: start).coerceAtLeast(start))
+                                    },
                                     degradationNotice = if (isDegraded) degradedNotice else null,
                                     findController = webFindController,
                                     modifier = Modifier.fillMaxSize(),
@@ -457,9 +487,7 @@ fun HistoryAttachmentViewerDialog(
                                 {
                                     Button(
                                         onClick = {
-                                            scope.launch {
-                                                openLocalFileExternally(context, localFile, asset.mime)
-                                            }
+                                            openExternal(localFile, asset.mime)
                                         },
                                     ) {
                                         Icon(
@@ -488,6 +516,24 @@ fun HistoryAttachmentViewerDialog(
                 }
             }
         }
+    }
+
+    if (showFileNotes) {
+        AlertDialog(
+            onDismissRequest = { showFileNotes = false },
+            title = { Text(asset.name) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    fileNotes.forEach { note ->
+                        Text(note.quote, color = colors.secondaryForeground)
+                        Text(note.note)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFileNotes = false }) { Text(stringResource(DesignR.string.ok)) }
+            },
+        )
     }
 
     wideBlock?.let { item ->

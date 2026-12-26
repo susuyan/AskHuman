@@ -5,6 +5,7 @@ import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.HistoryEntry
+import com.naituw.humaninloop.engine.InboxItem
 import com.naituw.humaninloop.engine.InterjectInfo
 import com.naituw.humaninloop.engine.InterjectOutcome
 import com.naituw.humaninloop.engine.MacLink
@@ -14,21 +15,31 @@ import com.naituw.humaninloop.engine.RequestState
 import com.naituw.humaninloop.engine.TaskDraft
 import com.naituw.humaninloop.engine.TodoFailure
 import com.naituw.humaninloop.engine.TodoListedProject
+import com.naituw.humaninloop.engine.TodoWriteResult
+import com.naituw.humaninloop.engine.TodoNotice
 import com.naituw.humaninloop.engine.TodoMutation
+import com.naituw.humaninloop.engine.TodoRows
+import com.naituw.humaninloop.engine.TodosUiState
 import com.naituw.humaninloop.engine.TodoSection
 import com.naituw.humaninloop.engine.TodoSource
 import com.naituw.humaninloop.engine.TodosStore
 import com.naituw.humaninloop.engine.UploadSource
 import com.naituw.humaninloop.protocol.AgentView
+import com.naituw.humaninloop.protocol.AgentRef
 import com.naituw.humaninloop.protocol.AnnotationItem
 import com.naituw.humaninloop.protocol.AnswerDirective
 import com.naituw.humaninloop.protocol.AnswerItem
+import com.naituw.humaninloop.protocol.AskView
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.AwaySessionSetting
 import com.naituw.humaninloop.protocol.Caps
+import com.naituw.humaninloop.protocol.MessageView
 import com.naituw.humaninloop.protocol.ProjectRef
 import com.naituw.humaninloop.protocol.ProjectTodos
+import com.naituw.humaninloop.protocol.QuestionView
+import com.naituw.humaninloop.protocol.RequestSummary
+import com.naituw.humaninloop.protocol.RequestView
 import com.naituw.humaninloop.protocol.SessionExchange
 import com.naituw.humaninloop.protocol.SessionHistory
 import com.naituw.humaninloop.protocol.SessionTitleChange
@@ -69,8 +80,8 @@ class TodosFeatureTest {
         )
 
         // Single-Mac source hides cloudOnly rows and keeps empty section collapsed until expanded.
-        val collapsed = TodoProjectFilter.filterSections(
-            listedProjects = projects,
+        val collapsed = TodoRows.sections(
+            listed = projects,
             source = TodoSource.Mac("mac-1"),
             query = "",
             emptyExpanded = false,
@@ -82,8 +93,8 @@ class TodosFeatureTest {
         assertEquals(1, emptyCollapsed.total)
 
         // Expanding empty projects reveals its rows.
-        val expanded = TodoProjectFilter.filterSections(
-            listedProjects = projects,
+        val expanded = TodoRows.sections(
+            listed = projects,
             source = TodoSource.Mac("mac-1"),
             query = "",
             emptyExpanded = true,
@@ -93,8 +104,8 @@ class TodosFeatureTest {
         assertEquals(listOf("p3"), emptyExpanded.rows.map { it.id })
 
         // iCloud source includes cloudOnly rows.
-        val icloud = TodoProjectFilter.filterSections(
-            listedProjects = projects,
+        val icloud = TodoRows.sections(
+            listed = projects,
             source = TodoSource.ICloud,
             query = "",
             emptyExpanded = false,
@@ -106,7 +117,7 @@ class TodosFeatureTest {
     }
 
     @Test
-    fun filterSections_matchesProjectMetadataAndLoadedTodoItems() {
+    fun projectSearchIsIndependentOfPreviouslyOpenedLists() {
         val alpha = listed(
             "mac-1",
             "MacBook Pro",
@@ -122,43 +133,25 @@ class TodosFeatureTest {
             "MacBook Pro",
             TodoProjectRow(id = "p3", name = "GammaDocs", hint = "docs", pending = 0, section = "empty"),
         )
-        val listsByKey = mapOf(
-            TodosStore.key("mac-1", "p2") to ProjectTodos(
-                id = "p2",
-                name = "BetaClient",
-                pending = listOf(TodoItem(id = "t1", text = "Add OAuth PKCE token refresh")),
-                history = listOf(TodoDoneItem(id = "t2", text = "Migrate Gradle catalog")),
-            ),
-        )
-
-        // Query matches loaded pending todo item inside BetaClient.
-        val itemHit = TodoProjectFilter.filterSections(
-            listedProjects = listOf(alpha, beta, empty),
+        val projects = listOf(alpha, beta, empty)
+        val state = TodosUiState(
+            listedProjects = projects,
             source = TodoSource.ICloud,
-            query = "pkce refresh",
-            emptyExpanded = false,
-            listsByKey = listsByKey,
         )
-        assertEquals(1, itemHit.size)
-        assertEquals(listOf("p2"), itemHit[0].rows.map { it.id })
-
-        // Query matches loaded history todo item inside BetaClient.
-        val historyHit = TodoProjectFilter.filterSections(
-            listedProjects = listOf(alpha, beta, empty),
-            source = TodoSource.ICloud,
-            query = "gradle catalog",
-            emptyExpanded = false,
-            listsByKey = listsByKey,
-        )
-        assertEquals(listOf("p2"), historyHit.flatMap { it.rows }.map { it.id })
+        val visited = state.copy(listsByKey = mapOf(
+            beta.key to ProjectTodos("p2", name = "BetaClient", pending = listOf(TodoItem("1", "PKCE refresh"))),
+        ))
+        for (snapshot in listOf(state, visited)) {
+            assertTrue(snapshot.copy(searchQuery = "PKCE").filteredSections().isEmpty())
+            assertEquals(listOf(beta), snapshot.copy(searchQuery = "beta client").filteredSections().single().rows)
+        }
 
         // Query matching an empty project auto-expands the EMPTY section even when emptyExpanded=false.
-        val emptyHit = TodoProjectFilter.filterSections(
-            listedProjects = listOf(alpha, beta, empty),
+        val emptyHit = TodoRows.sections(
+            listed = listOf(alpha, beta, empty),
             source = TodoSource.ICloud,
             query = "gamma docs",
             emptyExpanded = false,
-            listsByKey = listsByKey,
         )
         assertEquals(1, emptyHit.size)
         assertEquals(TodoSection.Kind.EMPTY, emptyHit[0].kind)
@@ -324,6 +317,12 @@ class TodosFeatureTest {
         val missing = TodoRefResolver.resolve(backend, "askhuman://todo/missing_99", preferredMacId = "mac-1")
         assertTrue(missing is TodoRefResolution.NotFound)
 
+        assertEquals(
+            TodoRefResolution.Offline("Mac Mini"),
+            TodoRefResolver.resolve(backend, "missing_99", preferredMacId = "mac-3"),
+        )
+        assertTrue(TodoRefResolver.resolve(backend, "todo_42", "mac-3") is TodoRefResolution.Found)
+
         val offlineBackend = FakeTodoBackend(initialState = EngineState(macs = listOf(mac3)))
         val offlineRes = TodoRefResolver.resolve(offlineBackend, "todo_42", preferredMacId = "mac-3")
         assertTrue(offlineRes is TodoRefResolution.Offline)
@@ -375,6 +374,81 @@ class TodosFeatureTest {
         assertTrue(overState.isOverLimit)
         assertNotNull(TodoAgentNames.badgeKind("Claude Code"))
         assertEquals("DeepSeek Harness", TodoAgentNames.label("dsh"))
+    }
+
+    @Test
+    fun completionUndoRequiresHistoryForThatExactId() {
+        val list = ProjectTodos("p", name = "P", history = listOf(TodoDoneItem("a", "same")))
+        val ack = TodoAck("m", "ok", list = list)
+        assertTrue(TodoWriteResult(ack).canRestore("a"))
+        assertFalse(TodoWriteResult(ack).canRestore("b"))
+        assertFalse(TodoWriteResult(ack.copy(list = null)).canRestore("a"))
+        assertFalse(TodoWriteResult(ack.copy(list = list.copy(history = emptyList()))).canRestore("a"))
+    }
+
+    @Test
+    fun claimerCandidatesRequireTheSameMacProjectAndKind() {
+        val project = ProjectRef(key = "sample", name = "Sample")
+        val agents = listOf(
+            agentItem("m", "a", "working", project), agentItem("m", "b", "idle", project),
+            agentItem("other", "c", "working", project), agentItem("m", "d", "working", project.copy(key = "other")),
+        )
+        val detail = TodoDetail("t", state = "claimed", text = "x", claimedBy = "claude",
+            project = TodoDetailProject(TodoProjectId.of("sample"), "Sample"))
+        assertEquals(listOf("a", "b"), claimerCandidates(agents, "m", detail).map { it.agentKey })
+        assertTrue(claimerCandidates(agents, "m", detail.copy(project = null)).isEmpty())
+    }
+
+    @Test
+    fun reminderUsesOnlyTheAcknowledgedIdAndReportsPartialSuccess() = runTest {
+        val mac = macState("a", "A", MacLink.ONLINE, todos = true, messageRefs = true)
+        val backend = FakeTodoBackend(EngineState(macs = listOf(mac)))
+        val store = TodosStore(backend, backgroundScope)
+        val target = OpenedTodoProject("a", "A", TodoProjectRow("p", "Project"))
+        val list = ProjectTodos("p", name = "Project", pending = listOf(TodoItem("other", "same")))
+        backend.apply = { op ->
+            if (op.op == "add") TodoAck(op.clientMsgId, "ok", todoId = "added", list = list)
+            else TodoAck(op.clientMsgId, "rejected")
+        }
+        val created = mutableListOf<Boolean>()
+        assertNull(store.addTodo(target, "same", true) { created.add(it) })
+        assertEquals(listOf(true), created)
+        assertEquals("added", backend.writes.last().todoId)
+        backend.apply = { throw BackendException.TimedOut() }
+        repeat(2) {
+            val error = store.addTodo(target, "same", false) { created.add(it) }
+            assertEquals(TodoNotice.Unconfirmed, error)
+        }
+        assertEquals(listOf(true), created)
+    }
+
+    @Test
+    fun waitingQuestionRequiresOneActiveCardForThisTodoOnThisMac() {
+        val project = ProjectRef("sample", "Sample")
+        val agent = AgentRef("agent", "Agent")
+        val detail = TodoDetail(
+            "t1", state = "waiting", text = "Review  draft",
+            project = TodoDetailProject(TodoProjectId.of(project.key), project.name),
+            thread = listOf(TodoThreadEntry("q1", 0, kind = "question", text = "Proceed?")),
+        )
+        fun card(id: String, text: String): InboxItem {
+            val view = RequestView(
+                id, kind = "ask", createdAt = 0, agent = agent, project = project,
+                source = "Todo question", contentHash = "hash",
+                ask = AskView(false, MessageView("Todo: $text", emptyList()),
+                    listOf(QuestionView("Proceed?", emptyList())), false, true),
+            )
+            return InboxItem("a", "Mac", id, RequestSummary(id, "ask", project, agent,
+                createdAt = 0, preview = "", contentHash = "hash", size = 0), view, 0, false, RequestState.Pending)
+        }
+        val match = card("r1", "Review draft")
+        val other = card("r2", "Review release")
+        assertEquals(match, pendingQuestion(listOf(other, match), "a", detail))
+        assertNull(pendingQuestion(listOf(other), "a", detail))
+        assertNull(pendingQuestion(listOf(match), "b", detail))
+        assertNull(pendingQuestion(listOf(match, card("r3", "Review draft")), "a", detail))
+        val exact = card("todo-question/t1/q1", "Earlier text")
+        assertEquals(exact, pendingQuestion(listOf(match, exact), "a", detail))
     }
 
     // MARK: Test fixtures
@@ -506,8 +580,12 @@ class TodosFeatureTest {
         override suspend fun endAllAway() = Unit
         override suspend fun todoProjects(macId: String): TodoProjects = TodoProjects(rev = 1L, mode = "local", projects = emptyList())
         override suspend fun todoList(macId: String, projectId: String): ProjectTodos = ProjectTodos(id = projectId, name = projectId)
-        override suspend fun todoApply(macId: String, operation: TodoOperation): TodoAck =
-            TodoAck(clientMsgId = operation.clientMsgId, status = "ok")
+        val writes = mutableListOf<TodoOperation>()
+        var apply: suspend (TodoOperation) -> TodoAck = { TodoAck(it.clientMsgId, "ok") }
+        override suspend fun todoApply(macId: String, operation: TodoOperation): TodoAck {
+            writes.add(operation)
+            return apply(operation)
+        }
         override suspend fun todoWatch(macId: String, on: Boolean) = Unit
         override suspend fun sessionHistory(
             macId: String,

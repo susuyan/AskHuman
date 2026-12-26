@@ -8,9 +8,11 @@ import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.TodoFailure
 import com.naituw.humaninloop.engine.TodoListedProject
-import com.naituw.humaninloop.engine.TodoRows
-import com.naituw.humaninloop.engine.TodoSection
-import com.naituw.humaninloop.engine.TodoSource
+import com.naituw.humaninloop.engine.InboxItem
+import com.naituw.humaninloop.engine.RequestState
+import com.naituw.humaninloop.engine.TodoMutation
+import com.naituw.humaninloop.engine.TodoNotice
+import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.engine.TodoSourceChoice
 import com.naituw.humaninloop.engine.TodoText
 import com.naituw.humaninloop.engine.TodosStore
@@ -303,73 +305,50 @@ fun partitionProjectTodos(
     )
 }
 
-/**
- * Project + loaded-item search filtering for [TodosScreen].
- * Extends [TodoRows.sections] so searching matches both project metadata and loaded todo item text.
- */
-object TodoProjectFilter {
-    fun matchesProjectOrItems(
-        project: TodoListedProject,
-        query: String,
-        listsByKey: Map<String, ProjectTodos>,
-    ): Boolean {
-        if (TodoRows.matches(project, query)) return true
-        val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return true
-        val list = listsByKey[project.key] ?: return false
-        return list.pending.any { item ->
-            val lower = item.text.lowercase()
-            words.all { lower.contains(it) }
-        } || list.history.any { done ->
-            val lower = done.text.lowercase()
-            words.all { lower.contains(it) }
-        }
+internal fun claimerCandidates(agents: List<AgentItem>, macId: String, detail: TodoDetail?): List<AgentItem> {
+    val kind = detail?.claimedBy?.let(TodoAgentNames::badgeKind) ?: return emptyList()
+    val projectId = detail.project?.id ?: return emptyList()
+    return agents.filter {
+        it.macId == macId && !it.isEnded && it.view.kind.equals(kind, ignoreCase = true) &&
+            TodoProjectId.of(it.view.project.key) == projectId
     }
+}
 
-    fun filterSections(
-        listedProjects: List<TodoListedProject>,
-        source: TodoSource,
-        query: String,
-        emptyExpanded: Boolean,
-        listsByKey: Map<String, ProjectTodos> = emptyMap(),
-    ): List<TodoSection> {
-        val searching = query.trim().isNotEmpty()
-        if (!searching || listsByKey.isEmpty()) {
-            return TodoRows.sections(listedProjects, source, query, emptyExpanded)
-        }
-        val visible = listedProjects.filter { item ->
-            !(source is TodoSource.Mac && item.row.scope == "cloudOnly")
-        }
-        val out = mutableListOf<TodoSection>()
-        fun add(kind: TodoSection.Kind, macId: String? = null, inKind: List<TodoListedProject>) {
-            val matched = inKind.filter { matchesProjectOrItems(it, query, listsByKey) }
-            if (matched.isEmpty()) return
-            out.add(
-                TodoSection(
-                    kind = kind,
-                    macId = macId,
-                    rows = matched,
-                    total = inKind.size,
-                    collapsed = false,
-                ),
-            )
-        }
-        for (kind in listOf(
-            TodoSection.Kind.WITH_TODOS,
-            TodoSection.Kind.SYNCED,
-            TodoSection.Kind.RECENT,
-            TodoSection.Kind.EMPTY,
-        )) {
-            add(kind, inKind = visible.filter { it.row.section == kind.wireValue })
-        }
-        val local = visible.filter { it.row.section == TodoSection.Kind.LOCAL_ONLY.wireValue }
-        val macIds = LinkedHashSet<String>()
-        for (item in local) macIds.add(item.macId)
-        for (macId in macIds) {
-            add(TodoSection.Kind.LOCAL_ONLY, macId = macId, inKind = local.filter { it.macId == macId })
-        }
-        return out
+internal fun pendingQuestion(inbox: List<InboxItem>, macId: String, detail: TodoDetail): InboxItem? {
+    if (detail.state != "waiting") return null
+    val question = detail.thread.singleOrNull { it.kind == "question" && it.answer == null } ?: return null
+    val cardId = "todo-question/${detail.todoId}/${question.id}"
+    // The Mac can replace the native card ID with a request ID. Its context uses 300 Unicode scalars.
+    val flat = detail.text.trim().replace(Regex("[\\s\\p{Z}]+"), " ")
+    val context = if (flat.codePointCount(0, flat.length) > 300) flat.take(flat.offsetByCodePoints(0, 300)) + "…" else flat
+    val active = inbox.filter { it.macId == macId && it.state !is RequestState.Sending && it.view?.ask != null }
+    val exact = active.filter { it.requestId == cardId || it.view?.id == cardId }
+    if (exact.isNotEmpty()) return exact.singleOrNull()
+    return active.singleOrNull { item ->
+        val view = item.view ?: return@singleOrNull false
+        val ask = view.ask ?: return@singleOrNull false
+        val prompt = ask.questions.singleOrNull() ?: return@singleOrNull false
+        val refersToTodo = view.refs.any { it.kind == "todo" && it.id == detail.todoId && it.state == "waiting" }
+        val matchesContext = view.source in setOf("Todo question", "待办提问") &&
+            ask.message.text.substringAfter(": ", "") == context
+        (refersToTodo || matchesContext) && TodoProjectId.of(view.project.key) == detail.project?.id &&
+            prompt.text == question.text && prompt.options.map { it.text } == question.options.map { it.text }
     }
+}
+
+internal suspend fun TodosStore.addTodo(
+    project: OpenedTodoProject,
+    text: String,
+    reminderOnly: Boolean,
+    onCreated: (reminderFailed: Boolean) -> Unit,
+): TodoNotice? {
+    val result = mutate(project.macId, project.id, TodoMutation.Add("local-${Bytes.newMsgId()}", text))
+    if (!result.accepted) return result.notice ?: TodoNotice.NotSaved
+    val id = result.ack?.todoId
+    val reminderFailed = reminderOnly && (id.isNullOrBlank() ||
+        !sendCollabOp(project.macId, project.id, "remind", id, on = true))
+    onCreated(reminderFailed)
+    return null
 }
 
 /**
@@ -472,11 +451,13 @@ object TodoRefResolver {
         var lastNotFoundMacId: String? = null
         var lastNotFoundMacName: String? = null
         var sawOfflineName: String? = null
+        var preferredOffline: String? = null
         var lastFailure: Pair<String?, TodoFailure>? = null
 
         for (macId in candidates) {
             val mac = macs.firstOrNull { it.id == macId }
             if (mac != null && mac.link != MacLink.ONLINE) {
+                if (macId == preferredMacId) preferredOffline = mac?.name
                 if (sawOfflineName == null) sawOfflineName = mac.name
                 continue
             }
@@ -488,14 +469,17 @@ object TodoRefResolver {
                 lastNotFoundMacId = macId
                 lastNotFoundMacName = mac?.name
             } catch (e: BackendException.MacOffline) {
+                if (macId == preferredMacId) preferredOffline = mac?.name
                 if (sawOfflineName == null) sawOfflineName = mac?.name
             } catch (e: BackendException.UnknownMac) {
+                if (macId == preferredMacId) preferredOffline = mac?.name
                 if (sawOfflineName == null) sawOfflineName = mac?.name
-            } catch (e: Throwable) {
+            } catch (e: BackendException) {
                 lastFailure = mac?.name to TodoFailure.of(e)
             }
         }
 
+        if (preferredOffline != null) return TodoRefResolution.Offline(preferredOffline)
         if (lastNotFoundMacId != null) {
             return TodoRefResolution.NotFound(macId = lastNotFoundMacId, macName = lastNotFoundMacName)
         }

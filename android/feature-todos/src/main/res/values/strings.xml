@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="todo_reminder_failed">Todo added, but the Mac did not confirm the reminder setting. Check it before an agent claims the todo.</string>
+    <string name="todo_pending_confirmation">Waiting for confirmation. Check the list before adding again.</string>
+    <string name="todo_view_on_mac">View on Mac</string>
+    <string name="todo_answer_hint">Answer this question in the Inbox. Thread notes do not submit an answer.</string>
+    <string name="todo_answer">Answer in Inbox</string>
+    <string name="todo_pick_session">Choose a session</string>
+    <string name="todo_partial_failure">Some projects could not be refreshed. Pull down to try again.</string>
+</resources>

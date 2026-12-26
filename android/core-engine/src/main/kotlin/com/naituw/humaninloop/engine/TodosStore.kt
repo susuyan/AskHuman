@@ -2,14 +2,20 @@ package com.naituw.humaninloop.engine
 
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.protocol.ProjectTodos
+import com.naituw.humaninloop.protocol.TodoAck
 import com.naituw.humaninloop.protocol.TodoDetail
 import com.naituw.humaninloop.protocol.TodoOperation
 import com.naituw.humaninloop.protocol.TodoProjects
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * UI-ready snapshot for the Todos tab (`TodosStore`).
@@ -29,7 +35,11 @@ data class TodosUiState(
     val listsByKey: Map<String, ProjectTodos> = emptyMap(),
     val activeDetail: TodoDetail? = null,
     val notice: TodoNotice? = null,
-)
+    val partialFailure: TodoFailure? = null,
+) {
+    fun filteredSections(): List<TodoSection> =
+        source?.let { TodoRows.sections(listedProjects, it, searchQuery, emptyExpanded) }.orEmpty()
+}
 
 /**
  * Multi-Mac / iCloud todo projection controller driving [RemoteBackend] todo endpoints.
@@ -43,247 +53,300 @@ class TodosStore(
     private val _uiState = MutableStateFlow(TodosUiState())
     val uiState: StateFlow<TodosUiState> = _uiState.asStateFlow()
 
-    private val otherMacProjects = HashMap<String, TodoProjects>()
+    // Publish only the newest refresh. A source change also invalidates in-flight list reads and writes.
+    private var refreshId = 0L
+    private var sourceId = 0L
+    private var detailId = 0L
     private var lastICloudMacId: String? = null
-    private var watchingMacId: String? = null
+    private val projectsByMac = mutableMapOf<String, TodoProjects>()
+    private val listVersions = mutableMapOf<String, Long>()
+    private val watchLock = Mutex()
+    private val readers = mutableMapOf<String, Int>()
 
-    init {
-        scope.launch {
-            backend.events.collect { event ->
-                if (event is EngineEvent.TodoChangedEvent) {
-                    val current = _uiState.value
-                    if (event.macId == current.servedByMacId || current.source == TodoSource.ICloud) {
-                        refresh()
+    suspend fun withWatch(macId: String, read: suspend () -> Unit) {
+        var entered = false
+        try {
+            watchLock.withLock {
+                val count = readers[macId] ?: 0
+                readers[macId] = count + 1
+                entered = true
+                if (count == 0) backend.todoWatch(macId, true)
+            }
+            read()
+        } finally {
+            if (entered) {
+                withContext(NonCancellable) {
+                    watchLock.withLock {
+                        val count = (readers[macId] ?: 1) - 1
+                        if (count <= 0) {
+                            readers.remove(macId)
+                            backend.todoWatch(macId, false)
+                        } else {
+                            readers[macId] = count
+                        }
                     }
                 }
             }
         }
     }
 
-    suspend fun selectSource(source: TodoSource) {
-        updateWatch(null)
-        _uiState.value = _uiState.value.copy(source = source, notice = null)
-        refresh()
-    }
-
+    @Synchronized
     fun setSearchQuery(query: String) {
-        val s = _uiState.value
-        val src = s.source ?: return
-        _uiState.value = s.copy(
-            searchQuery = query,
-            sections = TodoRows.sections(s.listedProjects, src, query, s.emptyExpanded),
-        )
+        _uiState.value = _uiState.value.copy(searchQuery = query).withSections()
     }
 
+    @Synchronized
     fun setEmptyExpanded(expanded: Boolean) {
-        val s = _uiState.value
-        val src = s.source ?: return
-        _uiState.value = s.copy(
-            emptyExpanded = expanded,
-            sections = TodoRows.sections(s.listedProjects, src, s.searchQuery, expanded),
-        )
+        _uiState.value = _uiState.value.copy(emptyExpanded = expanded).withSections()
     }
 
-    suspend fun refresh() {
-        val macs = backend.state.value.macs
-        if (macs.isEmpty()) {
-            _uiState.value = _uiState.value.copy(
-                source = null,
-                loadState = TodoLoadState.Failed(TodoFailure.NoMacs),
-                choices = emptyList(),
-                listedProjects = emptyList(),
-                sections = emptyList(),
-            )
-            return
-        }
-        val modes = _uiState.value.modes.toMutableMap()
-        val chosen = _uiState.value.source ?: TodoSources.initial(null, macs, modes) ?: return
-        _uiState.value = _uiState.value.copy(
-            source = chosen,
-            loadState = TodoLoadState.Loading,
-            choices = TodoSources.choices(macs, modes),
-        )
+    private fun TodosUiState.withSections() = copy(
+        sections = filteredSections(),
+    )
 
-        when (chosen) {
-            is TodoSource.Mac -> loadFromSingleMac(chosen.macId, macs, modes)
-            TodoSource.ICloud -> loadFromICloud(macs, modes)
+    private fun switchTo(source: TodoSource?, macs: List<MacState>, modes: Map<String, TodoMode>) {
+        sourceId++
+        detailId++
+        listVersions.clear()
+        val cachedId = when (source) {
+            is TodoSource.Mac -> source.macId
+            TodoSource.ICloud -> lastICloudMacId?.takeIf { modes[it] == TodoMode.ICLOUD }
+            null -> null
         }
+        val cached = cachedId?.let(projectsByMac::get)
+        val rows = if (source != null && cachedId != null && cached != null) {
+            TodoRows.listed(cached, source, cachedId, macs, projectsByMac)
+        } else emptyList()
+        _uiState.value = TodosUiState(
+            source = source,
+            projects = cached,
+            listedProjects = rows,
+            loadState = if (source != null) TodoLoadState.Loading else TodoLoadState.Failed(TodoFailure.NoMacs),
+            syncLine = cached?.sync?.let(TodoSyncLine::derive),
+            modes = modes,
+            choices = if (source == null) emptyList() else TodoSources.choices(macs, modes),
+        ).withSections()
+    }
+
+    suspend fun selectSource(source: TodoSource) = refreshProjects(source)
+
+    suspend fun refresh() = refreshProjects(null)
+
+    private suspend fun refreshProjects(requested: TodoSource?) {
+        val macs = backend.state.value.macs
+        val source: TodoSource
+        val order: List<String>
+        val ticket = synchronized(this) {
+            refreshId++
+            val ids = macs.map { it.id }.toSet()
+            projectsByMac.keys.retainAll(ids)
+            val modes = _uiState.value.modes.filterKeys { it in ids }
+            val chosen = requested ?: TodoSources.initial(_uiState.value.source, macs, modes)
+            if (chosen == null || chosen != _uiState.value.source) switchTo(chosen, macs, modes)
+            source = chosen ?: return
+            val single = (source as? TodoSource.Mac)?.macId
+            val candidates = TodoSources.icloudCandidates(macs, modes, lastICloudMacId)
+            order = (listOfNotNull(single) + candidates + macs.map { it.id }).distinct()
+            _uiState.value = _uiState.value.copy(
+                loadState = TodoLoadState.Loading,
+                choices = TodoSources.choices(macs, modes),
+                modes = modes,
+                partialFailure = null,
+            )
+            refreshId
+        }
+
+        var server: String? = null
+        var failure: TodoFailure? = null
+        for (id in order) {
+            val mac = macs.firstOrNull { it.id == id }
+            val primary = source == TodoSource.Mac(id)
+            if (mac == null || mac.link != MacLink.ONLINE || !mac.caps.todos) {
+                if (primary) {
+                    failure = if (mac?.link == MacLink.ONLINE) TodoFailure.NeedsUpdate else TodoFailure.Offline
+                    break
+                }
+                continue
+            }
+            val reply = try {
+                backend.todoProjects(id)
+            } catch (error: BackendException) {
+                if (primary || _uiState.value.modes[id] != TodoMode.LOCAL) failure = TodoFailure.of(error)
+                if (primary) break
+                continue
+            }
+            synchronized(this) {
+                if (ticket != refreshId) return
+                projectsByMac[id] = reply
+                val mode = TodoMode.fromWire(reply.mode) ?: TodoMode.LOCAL
+                val modes = _uiState.value.modes + (id to mode)
+                if (primary && TodoSources.isAbsorbed(id, macs, modes)) {
+                    switchTo(TodoSource.ICloud, macs, modes)
+                }
+                val current = _uiState.value
+                val active = current.source ?: return
+                if (primary || (server == null && active == TodoSource.ICloud && mode == TodoMode.ICLOUD)) {
+                    server = id
+                    if (active == TodoSource.ICloud) lastICloudMacId = id
+                }
+                val servedBy = server
+                val state = current.copy(modes = modes, choices = TodoSources.choices(macs, modes))
+                _uiState.value = if (servedBy != null) {
+                    val projects = projectsByMac.getValue(servedBy)
+                    state.copy(
+                        servedByMacId = servedBy,
+                        projects = projects,
+                        syncLine = projects.sync?.let(TodoSyncLine::derive),
+                        loadState = TodoLoadState.Loaded,
+                        listedProjects = TodoRows.listed(projects, active, servedBy, macs, projectsByMac),
+                    ).withSections()
+                } else state
+            }
+        }
+        synchronized(this) {
+            if (ticket != refreshId) return
+            val state = _uiState.value
+            _uiState.value = if (server == null) {
+                state.copy(
+                    servedByMacId = null,
+                    loadState = TodoLoadState.Failed(failure ?: TodoFailure.NoSyncMac(macs.any { it.link == MacLink.ONLINE })),
+                )
+            } else state.copy(partialFailure = failure.takeIf { state.source == TodoSource.ICloud })
+        }
+    }
+
+    private fun advance(key: String): Long {
+        val next = (listVersions[key] ?: 0) + 1
+        listVersions[key] = next
+        return next
+    }
+
+    private fun putList(key: String, list: ProjectTodos) {
+        val state = _uiState.value
+        _uiState.value = state.copy(listsByKey = state.listsByKey + (key to list))
     }
 
     suspend fun loadList(macId: String, projectId: String): ProjectTodos {
-        val list = backend.todoList(macId, projectId)
         val key = key(macId, projectId)
-        val next = _uiState.value.listsByKey.toMutableMap()
-        next[key] = list
-        _uiState.value = _uiState.value.copy(listsByKey = next)
+        val (source, version) = synchronized(this) { sourceId to advance(key) }
+        val list = backend.todoList(macId, projectId)
+        synchronized(this) {
+            if (source == sourceId && version == listVersions[key]) putList(key, list)
+        }
         return list
     }
 
-    suspend fun applyMutation(macId: String, projectId: String, mutation: TodoMutation): Boolean {
-        val listKey = key(macId, projectId)
-        val previous = _uiState.value.listsByKey[listKey]
-        if (previous != null) {
-            val optimistic = mutation.apply(previous, clock.nowMs())
-            val next = _uiState.value.listsByKey.toMutableMap()
-            next[listKey] = optimistic
-            _uiState.value = _uiState.value.copy(listsByKey = next, notice = null)
+    suspend fun loadTodoDetail(macId: String, todoId: String): TodoDetail {
+        val ticket = synchronized(this) { ++detailId }
+        val detail = backend.todoDetail(macId, todoId)
+        synchronized(this) {
+            if (ticket == detailId) _uiState.value = _uiState.value.copy(activeDetail = detail)
         }
+        return detail
+    }
 
-        val op = mutation.toOperation(clientMsgId = Bytes.newMsgId(), projectId = projectId)
-        return try {
-            val ack = backend.todoApply(macId, op)
-            val nextMap = _uiState.value.listsByKey.toMutableMap()
-            if (ack.list != null) {
-                nextMap[listKey] = ack.list!!
+    suspend fun applyMutation(macId: String, projectId: String, mutation: TodoMutation): Boolean =
+        mutate(macId, projectId, mutation).accepted
+
+    suspend fun mutate(macId: String, projectId: String, mutation: TodoMutation): TodoWriteResult =
+        write(macId, mutation.toOperation(Bytes.newMsgId(), projectId), mutation)
+
+    suspend fun sendCollabOp(
+        macId: String,
+        projectId: String,
+        op: String,
+        todoId: String,
+        text: String? = null,
+        on: Boolean? = null,
+    ): Boolean = write(
+        macId, TodoOperation(Bytes.newMsgId(), projectId, op, todoId, text, on = on),
+    ).accepted
+
+    // A deep link can legitimately target a Mac outside the selected source.
+    suspend fun writeDetail(macId: String, operation: TodoOperation): TodoWriteResult =
+        write(macId, operation, fromDetail = true)
+
+    private suspend fun write(
+        macId: String,
+        operation: TodoOperation,
+        mutation: TodoMutation? = null,
+        fromDetail: Boolean = false,
+    ): TodoWriteResult {
+        val key = key(macId, operation.id)
+        val previous: ProjectTodos?
+        val source: Long
+        val version = synchronized(this) {
+            val state = _uiState.value
+            previous = state.listsByKey[key]
+            val mac = backend.state.value.macs.firstOrNull { it.id == macId }
+            val problem = when {
+                mac?.link != MacLink.ONLINE || !mac.caps.todos -> TodoNotice.Offline
+                operation.op == "remind" && !mac.caps.messageRefs -> TodoNotice.NotSaved
+                previous?.found == false -> TodoNotice.Refused("unknownProject")
+                !fromDetail && state.source != null &&
+                    (state.servedByMacId == null || state.listedProjects.none { it.key == key }) -> TodoNotice.ChangedElsewhere
+                else -> null
             }
-            val notice = when (ack.status) {
+            if (problem != null) {
+                _uiState.value = state.copy(notice = problem)
+                return TodoWriteResult(notice = problem)
+            }
+            source = sourceId
+            if (previous != null && mutation != null) putList(key, mutation.apply(previous, clock.nowMs()))
+            advance(key)
+        }
+        val result = try {
+            val ack = backend.todoApply(macId, operation)
+            TodoWriteResult(ack, when (ack.status) {
                 "ok" -> null
                 "notFound" -> TodoNotice.ChangedElsewhere
                 "rejected" -> TodoNotice.Refused(ack.reason ?: "rejected")
                 else -> TodoNotice.NotSaved
-            }
-            _uiState.value = _uiState.value.copy(listsByKey = nextMap, notice = notice)
-            ack.status == "ok"
-        } catch (e: BackendException) {
-            val nextMap = _uiState.value.listsByKey.toMutableMap()
-            if (previous != null) nextMap[listKey] = previous
-            val notice = when (e) {
+            })
+        } catch (error: BackendException) {
+            TodoWriteResult(notice = when (error) {
                 is BackendException.MacOffline, is BackendException.UnknownMac -> TodoNotice.Offline
                 is BackendException.TimedOut -> TodoNotice.Unconfirmed
-                else -> TodoNotice.Refused(e.message ?: "failed")
+                else -> TodoNotice.Refused(error.message ?: "failed")
+            })
+        } catch (cancelled: CancellationException) {
+            synchronized(this) {
+                if (source == sourceId && version == listVersions[key] && previous != null) putList(key, previous)
             }
-            _uiState.value = _uiState.value.copy(listsByKey = nextMap, notice = notice)
-            false
+            throw cancelled
         }
-    }
-
-    suspend fun loadTodoDetail(macId: String, todoId: String): TodoDetail {
-        val detail = backend.todoDetail(macId, todoId)
-        _uiState.value = _uiState.value.copy(activeDetail = detail)
-        return detail
-    }
-
-    suspend fun sendCollabOp(macId: String, projectId: String, op: String, todoId: String, text: String? = null, on: Boolean? = null): Boolean {
-        val wireOp = TodoOperation(
-            clientMsgId = Bytes.newMsgId(),
-            id = projectId,
-            op = op,
-            todoId = todoId,
-            text = text,
-            on = on,
-        )
-        return try {
-            val ack = backend.todoApply(macId, wireOp)
-            if (ack.list != null) {
-                val nextMap = _uiState.value.listsByKey.toMutableMap()
-                nextMap[key(macId, projectId)] = ack.list!!
-                _uiState.value = _uiState.value.copy(listsByKey = nextMap)
+        synchronized(this) {
+            if (source != sourceId) return result
+            val authoritative = result.ack?.list
+            val newerEdit = version != listVersions[key]
+            if (!newerEdit) {
+                if (authoritative != null) putList(key, authoritative)
+                else if (previous != null) putList(key, previous)
             }
-            ack.status == "ok"
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    suspend fun stopWatching() {
-        updateWatch(null)
-    }
-
-    private suspend fun loadFromSingleMac(macId: String, macs: List<MacState>, modes: MutableMap<String, TodoMode>) {
-        val mac = macs.firstOrNull { it.id == macId }
-        if (mac == null || !mac.caps.todos) {
-            _uiState.value = _uiState.value.copy(
-                loadState = TodoLoadState.Failed(if (mac == null) TodoFailure.Offline else TodoFailure.NeedsUpdate),
-            )
-            return
-        }
-        try {
-            val reply = backend.todoProjects(macId)
-            TodoMode.fromWire(reply.mode)?.let { modes[macId] = it }
-            updateWatch(macId)
-            val source = TodoSource.Mac(macId)
-            val listed = TodoRows.listed(reply, source, macId, macs, emptyMap())
-            val s = _uiState.value
-            _uiState.value = s.copy(
-                servedByMacId = macId,
-                loadState = TodoLoadState.Loaded,
-                projects = reply,
-                listedProjects = listed,
-                sections = TodoRows.sections(listed, source, s.searchQuery, s.emptyExpanded),
-                modes = modes.toMap(),
-                choices = TodoSources.choices(macs, modes),
-                syncLine = reply.sync?.let(TodoSyncLine::derive),
-            )
-        } catch (e: Throwable) {
-            _uiState.value = _uiState.value.copy(
-                loadState = TodoLoadState.Failed(TodoFailure.of(e)),
-                modes = modes.toMap(),
-                choices = TodoSources.choices(macs, modes),
-            )
-        }
-    }
-
-    private suspend fun loadFromICloud(macs: List<MacState>, modes: MutableMap<String, TodoMode>) {
-        val candidates = TodoSources.icloudCandidates(macs, modes, lastICloudMacId)
-        if (candidates.isEmpty()) {
-            val anyOnline = macs.any { it.link == MacLink.ONLINE }
-            _uiState.value = _uiState.value.copy(
-                loadState = TodoLoadState.Failed(TodoFailure.NoSyncMac(anyOnline)),
-                choices = TodoSources.choices(macs, modes),
-            )
-            return
-        }
-        var servedBy: String? = null
-        var reply: TodoProjects? = null
-        for (macId in candidates) {
-            try {
-                val res = backend.todoProjects(macId)
-                TodoMode.fromWire(res.mode)?.let { modes[macId] = it }
-                if (res.mode == "icloud") {
-                    servedBy = macId
-                    reply = res
-                    lastICloudMacId = macId
-                    break
-                } else {
-                    otherMacProjects[macId] = res
+            _uiState.value = _uiState.value.copy(notice = result.notice)
+            if (newerEdit || (authoritative == null && (result.accepted || result.notice == TodoNotice.Unconfirmed))) {
+                scope.launch {
+                    if (synchronized(this@TodosStore) { source != sourceId }) return@launch
+                    try {
+                        loadList(macId, operation.id)
+                    } catch (error: BackendException) {
+                        synchronized(this@TodosStore) {
+                            if (source == sourceId) _uiState.value = _uiState.value.copy(partialFailure = TodoFailure.of(error))
+                        }
+                    }
                 }
-            } catch (_: Throwable) {
-                // Try next candidate.
             }
         }
-        if (servedBy == null || reply == null) {
-            val anyOnline = macs.any { it.link == MacLink.ONLINE }
-            _uiState.value = _uiState.value.copy(
-                loadState = TodoLoadState.Failed(TodoFailure.NoSyncMac(anyOnline)),
-                modes = modes.toMap(),
-                choices = TodoSources.choices(macs, modes),
-            )
-            return
-        }
-        updateWatch(servedBy)
-        val listed = TodoRows.listed(reply, TodoSource.ICloud, servedBy, macs, otherMacProjects)
-        val s = _uiState.value
-        _uiState.value = s.copy(
-            servedByMacId = servedBy,
-            loadState = TodoLoadState.Loaded,
-            projects = reply,
-            listedProjects = listed,
-            sections = TodoRows.sections(listed, TodoSource.ICloud, s.searchQuery, s.emptyExpanded),
-            modes = modes.toMap(),
-            choices = TodoSources.choices(macs, modes),
-            syncLine = reply.sync?.let(TodoSyncLine::derive),
-        )
-    }
-
-    private suspend fun updateWatch(macId: String?) {
-        val prev = watchingMacId
-        if (prev == macId) return
-        if (prev != null) backend.todoWatch(prev, false)
-        watchingMacId = macId
-        if (macId != null) backend.todoWatch(macId, true)
+        return result
     }
 
     companion object {
         fun key(macId: String, projectId: String): String = "$macId|$projectId"
     }
+}
+
+data class TodoWriteResult(val ack: TodoAck? = null, val notice: TodoNotice? = null) {
+    val accepted: Boolean get() = ack?.status == "ok"
+    fun canRestore(todoId: String): Boolean =
+        accepted && ack?.list?.let { it.found && it.history.any { item -> item.id == todoId } } == true
 }

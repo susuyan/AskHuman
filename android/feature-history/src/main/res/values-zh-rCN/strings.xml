@@ -12,4 +12,7 @@
     <string name="history_image_unavailable_title">图片已不可用</string>
     <string name="history_image_unavailable_fallback">无法从 Mac 加载此图片。</string>
     <string name="history_back">返回</string>
+    <string name="history_share_failed">无法分享原图。请检查 Mac 连接后重试。</string>
+    <string name="history_external_failed">无法打开该文件。请检查是否已安装支持此文件的应用。</string>
+    <string name="history_expand_failed">无法加载完整问答。</string>
 </resources>

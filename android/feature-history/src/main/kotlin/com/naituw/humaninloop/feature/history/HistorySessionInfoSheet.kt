@@ -57,6 +57,9 @@ import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.engine.AppUiSnapshot
+import com.naituw.humaninloop.engine.AppStore
+import com.naituw.humaninloop.engine.BackendException
+import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.HistoryEntry
 import com.naituw.humaninloop.engine.SessionTitleTimeline
 import com.naituw.humaninloop.protocol.RequestSessionInfo
@@ -81,6 +84,8 @@ fun HistorySessionInfoSheet(
     onDismiss: () -> Unit,
     onOpenAgent: (macId: String, agentKey: String) -> Unit,
     onOpenSessionHistory: (() -> Unit)? = null,
+    backend: RemoteBackend? = null,
+    store: AppStore? = null,
 ) {
     val colors = AskHumanTheme.colors
     val context = LocalContext.current
@@ -98,7 +103,21 @@ fun HistorySessionInfoSheet(
             SessionMarkDisplay(glyph = it.glyph, color = it.color, label = it.label)
         }
     }
-    val timeline: SessionTitleTimeline? = remember(snapshot.titleTimelines, entry.macId, agentKey) {
+    var freshTimeline by remember(entry.macId, agentKey) { mutableStateOf<SessionTitleTimeline?>(null) }
+    var timelineFailed by remember(entry.macId, agentKey) { mutableStateOf(false) }
+    LaunchedEffect(entry.macId, agentKey, backend) {
+        if (backend == null || agentKey.isNullOrBlank() ||
+            snapshot.engine.macs.none { it.id == entry.macId && it.caps.sessionHistory }
+        ) return@LaunchedEffect
+        try {
+            val page = backend.sessionHistory(entry.macId, agentKey, beforeMs = 1, limit = 1)
+            freshTimeline = SessionTitleTimeline.cleaned(page.titleHistory).takeIf { it.hasHistory }
+            if (freshTimeline != null) store?.reloadHistoryAndTimelines()
+        } catch (error: BackendException) {
+            timelineFailed = true
+        }
+    }
+    val timeline: SessionTitleTimeline? = freshTimeline ?: remember(snapshot.titleTimelines, entry.macId, agentKey) {
         if (agentKey.isNullOrBlank()) null else snapshot.titleTimelines["${entry.macId}|$agentKey"]
     }
     val liveAgentKey = remember(snapshot.engine.agents, entry.macId, agentKey) {
@@ -336,6 +355,9 @@ fun HistorySessionInfoSheet(
             }
 
             // Expandable Title History card
+            if (timelineFailed) {
+                Text(stringResource(DesignR.string.cant_reach_the_mac), color = colors.secondaryForeground)
+            }
             if (timeline != null && timeline.hasHistory) {
                 val allRows = timeline.rows
                 val visibleRows = if (showsAllTitles) allRows else allRows.take(INITIAL_TITLE_HISTORY_ROWS)

@@ -5,7 +5,20 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,7 +102,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.naituw.humaninloop.crypto.Bytes
+import com.naituw.humaninloop.engine.BackendException
+import com.naituw.humaninloop.engine.EngineEvent
+import com.naituw.humaninloop.feature.todos.R as TodoR
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
 import com.naituw.humaninloop.design.AHDetailTopHeader
@@ -124,8 +139,7 @@ import kotlinx.coroutines.launch
 /**
  * Todos of a single project (`ios/AskHuman/Views/Todos/TodoProjectScreen.swift`):
  * - Open (`To do`) and collapsible Completed (`History`) sections
- * - Swipe right to Complete / Restore and swipe left to Delete, with Undo snackbar & optimistic
- *   [TodosStore.applyMutation]
+ * - Swipe right to complete or restore. Swipe left to reveal Delete.
  * - Reorder mode supporting Move Up/Down buttons and vertical drag-reorder (`TodoMutation.Reorder`)
  * - Quick inline Add bar at the bottom with auto-scroll to the newly added item
  * - Tap-to-open [TodoDetailView] (via [TodoRefPresenterSheet]) and Edit via [TodoEditSheet]
@@ -142,6 +156,7 @@ fun TodoProjectScreen(
     onOpenAgent: ((macId: String, agentKey: String) -> Unit)? = null,
     onOpenLink: ((String) -> Unit)? = null,
     onOpenTodoRef: ((macId: String?, todoId: String) -> Unit)? = null,
+    onOpenRequest: ((macId: String, requestId: String) -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
@@ -162,7 +177,8 @@ fun TodoProjectScreen(
     }
     val defaultMacName = stringResource(R.string.the_mac)
     val macName = mac?.name ?: target.macName.ifBlank { defaultMacName }
-    val canWrite = mac != null && mac.link == MacLink.ONLINE && mac.caps.todos
+    val online = mac != null && mac.link == MacLink.ONLINE && mac.caps.todos
+    val canWrite = online && projectList?.found == true && uiState.servedByMacId != null
     val canOpenDetail = mac != null && mac.caps.todos && mac.caps.messageRefs
 
     var loading by remember(listKey) { mutableStateOf(projectList == null) }
@@ -175,10 +191,10 @@ fun TodoProjectScreen(
     var showCreateSheet by remember(listKey) { mutableStateOf(false) }
     var detailTarget by remember(listKey) { mutableStateOf<TodoRefTarget?>(null) }
     var revealEnd by remember(listKey) { mutableStateOf(false) }
-    var lastShownNotice by remember(listKey) { mutableStateOf<TodoNotice?>(null) }
+    var notice by remember { mutableStateOf<TodoNotice?>(null) }
+    val reminderError = stringResource(TodoR.string.todo_reminder_failed)
 
     val undoLabel = stringResource(R.string.undo)
-    val removedLabel = stringResource(R.string.entry_removed)
     val restoredLabel = stringResource(R.string.restore)
     val copiedLabel = stringResource(R.string.copied)
 
@@ -187,9 +203,11 @@ fun TodoProjectScreen(
         try {
             todosStore.loadList(target.macId, target.id)
             loadFailure = null
-        } catch (e: Throwable) {
+        } catch (e: BackendException) {
             if (uiState.listsByKey[listKey] == null) {
                 loadFailure = TodoFailure.of(e)
+            } else {
+                notice = TodoNotice.Unconfirmed
             }
         } finally {
             loading = false
@@ -197,8 +215,18 @@ fun TodoProjectScreen(
         }
     }
 
-    LaunchedEffect(listKey) {
-        loadProject()
+    LaunchedEffect(listKey, online, engineState.uiForeground) {
+        if (!online) {
+            loading = false
+            loadFailure = TodoFailure.Offline
+            return@LaunchedEffect
+        }
+        todosStore.withWatch(target.macId) {
+            launch { loadProject() }
+            backend.events.collect { event ->
+                if (event is EngineEvent.TodoChangedEvent && event.macId == target.macId) loadProject()
+            }
+        }
     }
 
     LaunchedEffect(partition?.openItems?.size, revealEnd) {
@@ -214,14 +242,17 @@ fun TodoProjectScreen(
         reorderMode = false
     }
 
-    val storeNotice = uiState.notice
-    val storeNoticeMessage = storeNotice?.let { todoNoticeMessage(it) }
-    LaunchedEffect(storeNotice, storeNoticeMessage) {
-        if (storeNotice != null && storeNotice != lastShownNotice && storeNoticeMessage != null) {
-            lastShownNotice = storeNotice
-            snackbarHostState.showSnackbar(storeNoticeMessage)
+    val message = notice?.let { todoNoticeMessage(it) }
+    LaunchedEffect(message) {
+        if (message != null) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
+            notice = null
         }
     }
+
+    suspend fun mutate(mutation: TodoMutation) =
+        todosStore.mutate(target.macId, target.id, mutation).also { notice = it.notice }
 
     fun runItemMutation(
         itemId: String,
@@ -231,12 +262,13 @@ fun TodoProjectScreen(
     ) {
         scope.launch {
             sendingIds = sendingIds + itemId
-            val ok = try {
-                todosStore.applyMutation(target.macId, target.id, mutation)
+            val reply = try {
+                mutate(mutation)
             } finally {
                 sendingIds = sendingIds - itemId
             }
-            if (ok && undoBanner != null && undoAction != null) {
+            val canUndo = if (mutation is TodoMutation.Complete) reply.canRestore(itemId) else reply.accepted
+            if (canUndo && undoBanner != null && undoAction != null) {
                 snackbarHostState.currentSnackbarData?.dismiss()
                 val result = snackbarHostState.showSnackbar(
                     message = undoBanner,
@@ -253,7 +285,29 @@ fun TodoProjectScreen(
     fun applyReorder(newOrder: List<String>?) {
         if (newOrder == null || !canWrite) return
         scope.launch {
-            todosStore.applyMutation(target.macId, target.id, TodoMutation.Reorder(newOrder))
+            mutate(TodoMutation.Reorder(newOrder))
+        }
+    }
+
+    val openItems = partition?.openItems.orEmpty()
+    val drag = remember(openItems, reorderMode) { TodoDrag(listState, openItems) }
+    val edge = with(LocalDensity.current) { 48.dp.toPx() }
+    LaunchedEffect(drag, drag.from) {
+        if (drag.from == null) return@LaunchedEffect
+        var lastTime = withFrameNanos { it }
+        while (drag.from != null) {
+            val now = withFrameNanos { it }
+            val height = listState.layoutInfo.viewportSize.height
+            val distance = when {
+                drag.y < edge -> drag.y - edge
+                drag.y > height - edge -> drag.y - height + edge
+                else -> 0f
+            }
+            if (distance != 0f) {
+                val seconds = (now - lastTime) / 1_000_000_000f
+                listState.scrollBy(distance.coerceIn(-edge, edge) * 12f * seconds)
+            }
+            lastTime = now
         }
     }
 
@@ -294,25 +348,11 @@ fun TodoProjectScreen(
             )
         },
         bottomBar = {
-            TodoAddBar(
-                canWrite = canWrite,
-                onAdd = { validatedText ->
-                    val localId = "local-${Bytes.newMsgId()}"
-                    revealEnd = true
-                    scope.launch {
-                        sendingIds = sendingIds + localId
-                        try {
-                            todosStore.applyMutation(
-                                target.macId,
-                                target.id,
-                                TodoMutation.Add(localId = localId, text = validatedText),
-                            )
-                        } finally {
-                            sendingIds = sendingIds - localId
-                        }
-                    }
-                },
-            )
+            if (projectList?.found != false) {
+                TodoAddBar(canWrite = canWrite) { text ->
+                    todosStore.addTodo(target, text, reminderOnly = false) { revealEnd = true }
+                }
+            }
         },
     ) { innerPadding ->
         PullToRefreshBox(
@@ -335,14 +375,14 @@ fun TodoProjectScreen(
             ReadableWidthContainer {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = if (reorderMode) drag.modifier(colors.accent, ::applyReorder) else Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         horizontal = AskHumanSpacing.pageMargin,
                         vertical = 12.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (!canWrite) {
+                    if (!online && projectList != null && projectList.found) {
                         item(key = "todo-offline") {
                             NoticeBanner(
                                 id = "todo-offline",
@@ -363,6 +403,15 @@ fun TodoProjectScreen(
                     }
 
                     when {
+                        projectList?.found == false -> {
+                            item(key = "todo-project-removed") {
+                                EmptyStateView(
+                                    title = stringResource(R.string.this_project_is_no_longer_there),
+                                    icon = Icons.Rounded.CloudOff,
+                                    description = null,
+                                )
+                            }
+                        }
                         partition == null && loading -> {
                             item(key = "todo-project-loading") {
                                 SkeletonRows(count = 3, showHeader = false)
@@ -428,7 +477,7 @@ fun TodoProjectScreen(
                                     items = partition.openItems,
                                     key = { _, item -> "open-${item.id}" },
                                 ) { index, item ->
-                                    val isSending = item.id in sendingIds
+                                    val isSending = item.id in sendingIds || item.id.startsWith("local-")
                                     val completedMessage = stringResource(
                                         R.string.completed_arg,
                                         item.text.lineSequence().firstOrNull().orEmpty().take(48),
@@ -463,56 +512,18 @@ fun TodoProjectScreen(
                                                 mutation = TodoMutation.Complete(item.id),
                                                 undoBanner = completedMessage,
                                                 undoAction = {
-                                                    todosStore.applyMutation(
-                                                        target.macId,
-                                                        target.id,
-                                                        TodoMutation.Restore(item.id),
-                                                    )
+                                                    mutate(TodoMutation.Restore(item.id))
                                                 },
                                             )
                                         },
-                                        onDelete = {
-                                            val savedText = item.text
-                                            val savedReminder = item.reminderOnly
-                                            runItemMutation(
-                                                itemId = item.id,
-                                                mutation = TodoMutation.Remove(item.id),
-                                                undoBanner = removedLabel,
-                                                undoAction = {
-                                                    val localId = "undo-${Bytes.newMsgId()}"
-                                                    val readded = todosStore.applyMutation(
-                                                        target.macId,
-                                                        target.id,
-                                                        TodoMutation.Add(localId, savedText),
-                                                    )
-                                                    if (readded && savedReminder) {
-                                                        val newId = todosStore.uiState.value.listsByKey[listKey]
-                                                            ?.pending?.lastOrNull { it.text == savedText }?.id
-                                                        if (newId != null) {
-                                                            todosStore.sendCollabOp(
-                                                                target.macId,
-                                                                target.id,
-                                                                op = "remind",
-                                                                todoId = newId,
-                                                                on = true,
-                                                            )
-                                                        }
-                                                    }
-                                                },
-                                            )
-                                        },
+                                        onDelete = { runItemMutation(item.id, TodoMutation.Remove(item.id)) },
                                         onMoveUp = {
                                             applyReorder(TodoReorderCalculator.moveUp(partition.openItems, item.id))
                                         },
                                         onMoveDown = {
                                             applyReorder(TodoReorderCalculator.moveDown(partition.openItems, item.id))
                                         },
-                                        onDragSteps = { stepDelta ->
-                                            val targetIdx = (index + stepDelta).coerceIn(0, partition.openItems.lastIndex)
-                                            applyReorder(
-                                                TodoReorderCalculator.moveItem(partition.openItems, index, targetIdx),
-                                            )
-                                        },
+                                        drag = drag,
                                     )
                                 }
 
@@ -592,11 +603,7 @@ fun TodoProjectScreen(
                                                     mutation = TodoMutation.Restore(done.id),
                                                     undoBanner = restoredLabel,
                                                     undoAction = {
-                                                        todosStore.applyMutation(
-                                                            target.macId,
-                                                            target.id,
-                                                            TodoMutation.Complete(done.id),
-                                                        )
+                                                        mutate(TodoMutation.Complete(done.id))
                                                     },
                                                 )
                                             },
@@ -638,23 +645,18 @@ fun TodoProjectScreen(
         canWrite = canWrite,
         canOpenThread = canOpenDetail,
         onDismiss = { editingItem = null },
+        supportsReminder = { canOpenDetail },
         onSave = { _, updatedText, updatedReminder ->
-            val current = activeEdit ?: return@TodoEditSheet
-            editingItem = null
-            scope.launch {
-                if (updatedText != current.text) {
-                    todosStore.applyMutation(target.macId, target.id, TodoMutation.Edit(current.id, updatedText))
-                }
-                if (updatedReminder != current.reminderOnly && canOpenDetail) {
-                    todosStore.sendCollabOp(
-                        macId = target.macId,
-                        projectId = target.id,
-                        op = "remind",
-                        todoId = current.id,
-                        on = updatedReminder,
-                    )
-                }
+            val current = activeEdit ?: return@TodoEditSheet TodoNotice.ChangedElsewhere
+            if (updatedText != current.text) {
+                val result = todosStore.mutate(target.macId, target.id, TodoMutation.Edit(current.id, updatedText))
+                if (!result.accepted) return@TodoEditSheet result.notice ?: TodoNotice.NotSaved
             }
+            if (updatedReminder != current.reminderOnly && canOpenDetail &&
+                !todosStore.sendCollabOp(target.macId, target.id, "remind", current.id, on = updatedReminder)
+            ) {
+                todosStore.uiState.value.notice ?: TodoNotice.NotSaved
+            } else null
         },
         onDelete = {
             val current = activeEdit ?: return@TodoEditSheet
@@ -662,12 +664,10 @@ fun TodoProjectScreen(
             runItemMutation(
                 itemId = current.id,
                 mutation = TodoMutation.Remove(current.id),
-                undoBanner = removedLabel,
             )
         },
         onOpenThread = {
             val current = activeEdit ?: return@TodoEditSheet
-            editingItem = null
             detailTarget = TodoRefTarget(todoRef = current.id, preferredMacId = target.macId)
         },
     )
@@ -680,34 +680,11 @@ fun TodoProjectScreen(
         canWrite = canWrite,
         canOpenThread = false,
         onDismiss = { showCreateSheet = false },
-        onSave = { _, text, reminderOnly ->
-            showCreateSheet = false
-            val localId = "local-${Bytes.newMsgId()}"
-            revealEnd = true
-            scope.launch {
-                sendingIds = sendingIds + localId
-                try {
-                    val ok = todosStore.applyMutation(
-                        target.macId,
-                        target.id,
-                        TodoMutation.Add(localId = localId, text = text),
-                    )
-                    if (ok && reminderOnly && canOpenDetail) {
-                        val addedId = todosStore.uiState.value.listsByKey[listKey]
-                            ?.pending?.lastOrNull { it.text == text }?.id
-                        if (addedId != null) {
-                            todosStore.sendCollabOp(
-                                macId = target.macId,
-                                projectId = target.id,
-                                op = "remind",
-                                todoId = addedId,
-                                on = true,
-                            )
-                        }
-                    }
-                } finally {
-                    sendingIds = sendingIds - localId
-                }
+        supportsReminder = { canOpenDetail },
+        onSave = { project, text, reminderOnly ->
+            todosStore.addTodo(project, text, reminderOnly) { reminderFailed ->
+                revealEnd = true
+                if (reminderFailed) scope.launch { snackbarHostState.showSnackbar(reminderError) }
             }
         },
     )
@@ -725,6 +702,7 @@ fun TodoProjectScreen(
         onOpenAgent = onOpenAgent,
         onOpenLink = onOpenLink,
         onOpenTodoRef = onOpenTodoRef,
+        onOpenRequest = onOpenRequest,
     )
 }
 
@@ -822,11 +800,10 @@ private fun TodoOpenItemRowCard(
     onDelete: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onDragSteps: (Int) -> Unit,
+    drag: TodoDrag,
 ) {
     val colors = AskHumanTheme.colors
-    val density = LocalDensity.current
-    val rowStepPx = remember(density) { with(density) { 56.dp.toPx() } }
+    var deleteRevealed by remember(item.id, canWrite, reorderMode) { mutableStateOf(false) }
     var menuExpanded by remember(item.id) { mutableStateOf(false) }
 
     val cardContent: @Composable () -> Unit = {
@@ -848,28 +825,16 @@ private fun TodoOpenItemRowCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (reorderMode) {
-                    var accumulatedDrag by remember(item.id) { mutableFloatStateOf(0f) }
+                    DisposableEffect(drag, item.id) {
+                        onDispose { drag.handles.remove(item.id) }
+                    }
                     Icon(
                         imageVector = Icons.Rounded.DragHandle,
                         contentDescription = stringResource(R.string.reorder),
-                        tint = colors.secondaryForeground,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(22.dp)
-                            .pointerInput(item.id, index, totalCount) {
-                                detectVerticalDragGestures(
-                                    onDragStart = { accumulatedDrag = 0f },
-                                    onDragCancel = { accumulatedDrag = 0f },
-                                    onDragEnd = {
-                                        val steps = (accumulatedDrag / rowStepPx).toInt()
-                                        accumulatedDrag = 0f
-                                        if (steps != 0) onDragSteps(steps)
-                                    },
-                                    onVerticalDrag = { _, dragAmount ->
-                                        accumulatedDrag += dragAmount
-                                    },
-                                )
-                            },
+                        tint = if (drag.from == index) colors.accent else colors.secondaryForeground,
+                        modifier = Modifier.size(48.dp)
+                            .onGloballyPositioned { drag.handles[item.id] = it.boundsInRoot() }
+                            .padding(12.dp),
                     )
                 }
 
@@ -1023,7 +988,7 @@ private fun TodoOpenItemRowCard(
                                         },
                                         onClick = {
                                             menuExpanded = false
-                                            onDelete()
+                                            deleteRevealed = true
                                         },
                                     )
                                 }
@@ -1035,7 +1000,23 @@ private fun TodoOpenItemRowCard(
         }
     }
 
-    if (reorderMode || sending || !canWrite) {
+    if (deleteRevealed && canWrite && !sending && !reorderMode) {
+        AHCard(padding = 12.dp) {
+            Text(item.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { deleteRevealed = false }) { Text(stringResource(R.string.cancel)) }
+                TextButton(
+                    onClick = {
+                        deleteRevealed = false
+                        onDelete()
+                    },
+                    modifier = Modifier.semantics { testTag = "todo-confirm-delete-${item.id}" },
+                ) {
+                    Text(stringResource(R.string.delete), color = colors.danger)
+                }
+            }
+        }
+    } else if (reorderMode || sending || !canWrite) {
         cardContent()
     } else {
         val dismissState = rememberSwipeToDismissBoxState()
@@ -1046,8 +1027,8 @@ private fun TodoOpenItemRowCard(
                     dismissState.snapTo(SwipeToDismissBoxValue.Settled)
                 }
                 SwipeToDismissBoxValue.EndToStart -> {
-                    onDelete()
                     dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+                    deleteRevealed = true
                 }
                 SwipeToDismissBoxValue.Settled -> Unit
             }
@@ -1294,14 +1275,18 @@ private fun TodoDoneItemRowCard(
 @Composable
 private fun TodoAddBar(
     canWrite: Boolean,
-    onAdd: (String) -> Unit,
+    onAdd: suspend (String) -> TodoNotice?,
 ) {
     val colors = AskHumanTheme.colors
+    val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<TodoNotice?>(null) }
     val validation = remember(text) { TodoTextValidation.evaluate(text) }
 
+    val canSend = canWrite && validation.isValid && !sending
     AHFrostedBottomBar {
-        if (!canWrite) {
+        if (!canWrite && text.isEmpty() && error == null) {
             Text(
                 text = stringResource(R.string.todos_can_be_added_when_the_mac_is_reachable),
                 color = colors.secondaryForeground,
@@ -1337,6 +1322,7 @@ private fun TodoAddBar(
                         BasicTextField(
                             value = text,
                             onValueChange = { text = it },
+                            enabled = !sending,
                             maxLines = 5,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
                             cursorBrush = SolidColor(colors.accent),
@@ -1361,17 +1347,25 @@ private fun TodoAddBar(
                     IconButton(
                         onClick = {
                             val trimmed = text.trim()
-                            if (validation.isValid) {
-                                text = ""
-                                onAdd(trimmed)
+                            if (canSend) {
+                                sending = true
+                                error = null
+                                scope.launch {
+                                    try {
+                                        error = onAdd(trimmed)
+                                        if (error == null) text = ""
+                                    } finally {
+                                        sending = false
+                                    }
+                                }
                             }
                         },
-                        enabled = validation.isValid,
+                        enabled = canSend,
                         modifier = Modifier
                             .size(AskHumanSpacing.bottomBarHeight)
                             .clip(CircleShape)
                             .background(
-                                if (validation.isValid) colors.accent else colors.tertiaryFill,
+                                if (canSend) colors.accent else colors.tertiaryFill,
                                 CircleShape,
                             )
                             .semantics { testTag = "todo-add-send" },
@@ -1379,12 +1373,13 @@ private fun TodoAddBar(
                         Icon(
                             imageVector = Icons.Rounded.ArrowUpward,
                             contentDescription = stringResource(R.string.add_todo),
-                            tint = if (validation.isValid) Color.White else colors.marker,
+                            tint = if (canSend) Color.White else colors.marker,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
 
+                error?.let { TodoWriteError(it) }
                 if (validation.showCounter) {
                     Text(
                         text = stringResource(
@@ -1400,4 +1395,64 @@ private fun TodoAddBar(
             }
         }
     }
+}
+
+// Keep the gesture on the list so it survives recycling the original row during auto-scroll.
+private class TodoDrag(private val list: LazyListState, private val items: List<TodoItem>) {
+    val handles = mutableMapOf<String, Rect>()
+    var from by mutableStateOf<Int?>(null)
+    var y by mutableFloatStateOf(0f)
+    private var origin = Offset.Zero
+    private val indices = items.mapIndexed { i, item -> "open-${item.id}" to i }.toMap()
+
+    private fun insertion(): Pair<Int, Float>? {
+        val layout = list.layoutInfo
+        val rows = layout.visibleItemsInfo.filter { it.key in indices }
+        val pointer = y - layout.beforeContentPadding
+        val next = rows.firstOrNull { pointer < it.offset + it.size / 2f }
+        val anchor = next ?: rows.lastOrNull() ?: return null
+        val index = indices.getValue(anchor.key as String)
+        val top = (layout.beforeContentPadding + anchor.offset).toFloat()
+        return if (next != null) index to top else (index + 1) to (top + anchor.size)
+    }
+
+    fun modifier(color: Color, onDrop: (List<String>?) -> Unit): Modifier = Modifier
+        .fillMaxSize()
+        .onGloballyPositioned { origin = it.positionInRoot() }
+        .drawWithContent {
+            drawContent()
+            if (from != null) insertion()?.let { (_, line) ->
+                drawLine(color, Offset(0f, line), Offset(size.width, line), 3.dp.toPx())
+            }
+        }
+        .pointerInput(this) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val id = handles.entries.firstOrNull { it.value.contains(origin + down.position) }?.key
+                    ?: return@awaitEachGesture
+                val start = indices["open-$id"] ?: return@awaitEachGesture
+                down.consume()
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+                            ?: break
+                        if (change.isConsumed) break
+                        change.consume()
+                        y = change.position.y
+                        if (from == null && kotlin.math.abs(y - down.position.y) > viewConfiguration.touchSlop) {
+                            from = start
+                        }
+                        if (!change.pressed) {
+                            if (from == null) break
+                            val slot = insertion()?.first ?: break
+                            val target = if (slot > start) slot - 1 else slot
+                            onDrop(TodoReorderCalculator.moveItem(items, start, target))
+                            break
+                        }
+                    }
+                } finally {
+                    from = null
+                }
+            }
+        }
 }

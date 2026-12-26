@@ -106,9 +106,9 @@ object TodoSources {
         for (mac in macs) {
             if (isAbsorbed(mac.id, macs, modes)) continue
             val availability = when {
+                mac.link != MacLink.ONLINE -> TodoSourceChoice.Availability.OFFLINE
                 !mac.caps.todos -> TodoSourceChoice.Availability.NEEDS_UPDATE
-                mac.link == MacLink.ONLINE -> TodoSourceChoice.Availability.AVAILABLE
-                else -> TodoSourceChoice.Availability.OFFLINE
+                else -> TodoSourceChoice.Availability.AVAILABLE
             }
             out.add(
                 TodoSourceChoice(
@@ -273,24 +273,24 @@ object TodoRows {
         others: Map<String, TodoProjects>,
     ): List<TodoListedProject> {
         fun macName(id: String): String = macs.firstOrNull { it.id == id }?.name.orEmpty()
-        val out = projects.projects.map {
-            TodoListedProject(macId = servedBy, macName = macName(servedBy), row = it)
-        }.toMutableList()
-        if (source != TodoSource.ICloud) return out
+        if (source != TodoSource.ICloud) {
+            return projects.projects.filterNot { it.scope == "cloudOnly" }.map {
+                TodoListedProject(servedBy, macName(servedBy), it)
+            }
+        }
+        val out = mutableListOf<TodoListedProject>()
         for (mac in macs) {
-            if (mac.id == servedBy) continue
-            val reply = others[mac.id] ?: continue
+            val reply = if (mac.id == servedBy) projects else others[mac.id] ?: continue
+            if (reply.mode != TodoMode.ICLOUD.wireValue) continue
             for (row in reply.projects) {
-                if (row.scope != "localOnly" && row.scope != "local") continue
-                val used = row.pending > 0L || row.history > 0L
-                val section = if (used) TodoSection.Kind.LOCAL_ONLY.wireValue else TodoSection.Kind.EMPTY.wireValue
-                out.add(
-                    TodoListedProject(
-                        macId = mac.id,
-                        macName = mac.name,
-                        row = row.copy(section = section),
-                    ),
-                )
+                val local = row.scope == "localOnly" || row.scope == "local"
+                if (!local && mac.id != servedBy) continue
+                val section = when {
+                    !local -> row.section
+                    row.pending > 0 || row.history > 0 -> TodoSection.Kind.LOCAL_ONLY.wireValue
+                    else -> TodoSection.Kind.EMPTY.wireValue
+                }
+                out.add(TodoListedProject(mac.id, mac.name, row.copy(section = section)))
             }
         }
         return out

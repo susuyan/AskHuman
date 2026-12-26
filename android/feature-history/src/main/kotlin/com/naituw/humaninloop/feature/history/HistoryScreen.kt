@@ -1,6 +1,6 @@
 package com.naituw.humaninloop.feature.history
 
-import androidx.activity.compose.BackHandler
+import com.naituw.humaninloop.design.backPreview
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -159,6 +164,8 @@ fun HistoryScreen(
     onOpenLink: (url: String) -> Unit = { _ -> },
     onSelectionChanged: ((String?) -> Unit)? = null,
 ) {
+    val listState = rememberLazyListState()
+    val filters = rememberHistoryFilters()
     var selectedId by rememberSaveable { mutableStateOf(initialSelectedId) }
     var showOverlayList by remember { mutableStateOf(false) }
 
@@ -167,14 +174,14 @@ fun HistoryScreen(
     }
 
     // Drop selection cleanly if the currently open entry was deleted or history was cleared.
-    LaunchedEffect(selectedEntry == null) {
-        if (selectedEntry == null && selectedId != null) {
+    LaunchedEffect(selectedEntry, snapshot.history) {
+        if (selectedEntry == null && selectedId != null && snapshot.history.isNotEmpty()) {
             selectedId = null
         }
     }
 
-    LaunchedEffect(selectedId) {
-        onSelectionChanged?.invoke(selectedId)
+    LaunchedEffect(selectedEntry?.id) {
+        onSelectionChanged?.invoke(selectedEntry?.id)
     }
 
     LaunchedEffect(revealSidebarRequestKey) {
@@ -188,9 +195,11 @@ fun HistoryScreen(
         hasSelection = selectedEntry != null,
         showOverlayList = showOverlayList,
         onDismissOverlayList = { showOverlayList = false },
-        modifier = modifier,
+        modifier = modifier.then(backPreview(selectedEntry != null) { selectedId = null }),
         listPane = {
             HistoryListPane(
+                listState = listState,
+                filters = filters,
                 snapshot = snapshot,
                 backend = backend,
                 selectedId = selectedEntry?.id,
@@ -208,7 +217,7 @@ fun HistoryScreen(
                     snapshot = snapshot,
                     backend = backend,
                     store = store,
-                    onBack = null,
+                    onBack = if (LocalIsSidebarOverlay.current) ({ selectedId = null }) else null,
                     onOpenTodoRef = onOpenTodoRef,
                     onOpenAgent = onOpenAgent,
                     onOpenLink = onOpenLink,
@@ -222,7 +231,6 @@ fun HistoryScreen(
         },
         compactStack = {
             if (selectedEntry != null) {
-                BackHandler { selectedId = null }
                 HistoryDetailScreen(
                     entry = selectedEntry,
                     snapshot = snapshot,
@@ -235,6 +243,8 @@ fun HistoryScreen(
                 )
             } else {
                 HistoryListPane(
+                    listState = listState,
+                    filters = filters,
                     snapshot = snapshot,
                     backend = backend,
                     selectedId = null,
@@ -245,6 +255,14 @@ fun HistoryScreen(
         },
     )
 }
+
+@Composable
+private fun rememberHistoryFilters() = rememberSaveable(
+    stateSaver = listSaver<HistoryFilterState, String>(
+        save = { listOf(it.query, it.macId.orEmpty(), it.outcome.name) },
+        restore = { HistoryFilterState(it[0], it[1].ifEmpty { null }, HistoryOutcomeFilter.valueOf(it[2])) },
+    ),
+) { mutableStateOf(HistoryFilterState()) }
 
 /**
  * Searchable, filterable, chronologically grouped History list with swipe-to-delete and
@@ -258,14 +276,15 @@ fun HistoryListPane(
     isSidebar: Boolean,
     onSelectEntry: (String) -> Unit,
     modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
+    filters: MutableState<HistoryFilterState> = rememberHistoryFilters(),
 ) {
     val colors = AskHumanTheme.colors
     val floatingBarInset = LocalFloatingTabBarInset.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
     val isScrolled = rememberIsHeaderScrolled(listState)
 
-    var filterState by remember { mutableStateOf(HistoryFilterState()) }
+    var filterState by filters
     var macMenuExpanded by remember { mutableStateOf(false) }
     var confirmClearVisible by remember { mutableStateOf(false) }
     var referenceNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -604,6 +623,7 @@ private fun HistoryFilterChipsRow(
 
     Row(
         modifier = modifier
+            .selectableGroup()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -628,7 +648,7 @@ private fun HistoryFilterChipsRow(
                     .clip(CircleShape)
                     .background(pillFill, CircleShape)
                     .then(borderMod)
-                    .clickable(role = Role.RadioButton) { onOutcomeChange(option) }
+                    .selectable(selected = selected, role = Role.RadioButton) { onOutcomeChange(option) }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .semantics { testTag = "history-outcome-${option.name.lowercase()}" },
                 contentAlignment = Alignment.Center,
