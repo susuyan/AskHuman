@@ -2,7 +2,7 @@
 
 简体中文 | [English](./ios-self-hosting.en.md)
 
-默认路径——从 TestFlight 安装作者发布的 App，推送走公共中继——不需要本文，见 [iOS App 渠道配置](./ios-setup.md)。
+默认路径——从 TestFlight 安装作者发布的 App，推送走公共中继——不需要本文，见 [iOS App 渠道配置](./ios-setup.md)。如果要自行编译和签名原生 Android 客户端（直连 MQTT，无需推送中继），请直接见 [android/README.md](../../android/README.md)。
 
 只有你要**用自己的 Apple 开发者账号编译并安装 App**（用自己的 Bundle ID）时才需要这些。公共中继只服务作者发布的 App，会拒绝其它 Bundle ID 的登记，所以自己编译的 App 要配上你自己的推送中继和 APNs 密钥。
 

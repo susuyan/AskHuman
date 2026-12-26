@@ -8,7 +8,7 @@
 
 **让 Agent 更好地提问，让你更好地回答。**
 
-AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做决定、批准操作，或要领取下一个任务时，会调用 `AskHuman`：请求送达桌面上的 AskHuman 窗口，你的回复直接回到 Agent。不在电脑前时，同一个请求也可以在 iPhone 或聊天软件里回答。
+AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做决定、批准操作，或要领取下一个任务时，会调用 `AskHuman`：请求送达桌面上的 AskHuman 窗口，你的回复直接回到 Agent。不在电脑前时，同一个请求也可以在 iPhone、Android 手机或聊天软件里回答。
 
 <p align="center">
   <picture>
@@ -26,9 +26,9 @@ AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做
 
 ## 随处作答
 
-同一个请求会送达你开启的每个渠道：AskHuman iPhone App、钉钉、飞书、Telegram 和 Slack。各渠道并行工作，先回答的为准。
+同一个请求会送达你开启的每个渠道：AskHuman 手机端（iOS 17+ 与基于原生 Kotlin + Jetpack Compose 的 Android 8.0+ / API 26+）、钉钉、飞书、Telegram 和 Slack。各渠道并行工作，先回答的为准。
 
-除了作答，在 iPhone App 和聊天软件里还可以查看 Agent 的进展、给运行中的会话发消息、新建任务。多台 Mac 可以互联，各自的提问汇总到同一个收件箱；发往 iPhone App 的内容全程端到端加密。
+除了作答，在手机端和聊天软件里还可以查看 Agent 的进展、给运行中的会话发消息、新建任务。多台 Mac 可以互联，各自的提问汇总到同一个收件箱；Mac 与手机端之间的通信全程端到端加密。
 
 <p align="center">
   <img src="assets/overview.webp" alt="AskHuman 连接 Agent 与人：Agent 的一次命令调用，送达 AskHuman 窗口与各聊天软件" width="900">
@@ -46,7 +46,7 @@ AskHuman setup                                # 接入你的 Agent（约两分�
 AskHuman "能用了吗？" -o! "能用" -o "不能用"  # 试问一句
 ```
 
-`AskHuman setup` 会接入你的 Agent，可选地配置在 iPhone 或聊天软件里作答，并在改动任何文件之前先列出会改哪些文件。想添加 Agent 或渠道时可以随时再运行一次；已经打开的 Agent 会话需要重启，才会加载新的指令。
+`AskHuman setup` 会接入你的 Agent，可选地配置在手机（iOS / Android）或聊天软件里作答，并在改动任何文件之前先列出会改哪些文件。想添加 Agent 或渠道时可以随时再运行一次；已经打开的 Agent 会话需要重启，才会加载新的指令。
 
 支持 macOS、Windows（x64）和 Linux（x64）。也可以从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载对应平台的压缩包，把 `AskHuman` 放进 `PATH`。Linux 上的窗口依赖 WebKitGTK（例如 `libwebkit2gtk-4.1`）。
 
@@ -55,7 +55,7 @@ Nix 用户（`x86_64-linux` 与 `aarch64-darwin`）可直接运行 `nix run 'git
 ## 文档
 
 - [设置](docs/wiki/settings.md) · [环境变量](docs/wiki/environment-variables.md)
-- iPhone App：[接入](docs/wiki/ios-setup.md) · [使用说明](docs/wiki/ios-usage.md) · [下载](https://naituw.github.io/AskHuman/)
+- 手机端（iOS 与 Android）：[接入](docs/wiki/ios-setup.md) · [使用说明](docs/wiki/ios-usage.md) · [Broker 指南](docs/wiki/ios-broker.md) · [iOS 下载](https://naituw.github.io/AskHuman/) · [Android APK](https://github.com/Naituw/AskHuman/releases/latest) · [Android 客户端说明](android/README.md)
 - 聊天软件：[钉钉](docs/wiki/dingtalk-setup.md) · [飞书](docs/wiki/feishu-setup.md) · [Telegram](docs/wiki/telegram-setup.md) · [Slack](docs/wiki/slack-setup.md)
 - Agent：[Antigravity](docs/wiki/antigravity-setup.md) · [DeepSeek Harness](docs/wiki/deepseek-harness-setup.md)
 
@@ -95,7 +95,7 @@ pnpm install
 pnpm test
 ```
 
-提交遵循 Conventional Commits，代码注释使用英文。开发约定与架构说明见 [AGENTS.md](AGENTS.md) 和 [docs/architecture-invariants.md](docs/architecture-invariants.md)。
+提交遵循 Conventional Commits，代码注释使用英文。开发约定与架构说明见 [AGENTS.md](AGENTS.md) 和 [docs/architecture-invariants.md](docs/architecture-invariants.md)。原生 Android 客户端（Kotlin + Jetpack Compose，17 个 Gradle 模块）的本地构建、测试与签名发布见 [android/README.md](android/README.md)。
 
 ## 许可证
 

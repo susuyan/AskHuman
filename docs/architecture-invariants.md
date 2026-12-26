@@ -118,3 +118,4 @@ Cross-module invariants that cannot be inferred from a single file or enforced p
 - Rust tests & clippy: `cargo test --manifest-path src-tauri/Cargo.toml` / `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`
 - Relay tests: `cd relay && npm test` and `node --test scripts/relay-release-*.node-test.mjs`
 - iOS Swift package tests: `cd ios/Packages/AskHumanKit && swift test`
+- Android unit tests & release builds: `cd android && ./gradlew test testDebugUnitTest assembleDebug --max-workers=4` (signed Release APK & SSOT checks: [`android/README.md`](../android/README.md))

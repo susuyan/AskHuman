@@ -2,7 +2,7 @@
 
 [简体中文](./ios-usage.md) | English
 
-For setup, see [iOS app channel setup](./ios-setup.en.md). This page covers what the phone can do once it is set up. Some features need both the Mac and the phone to run a recent AskHuman; where one side is too old the entry is missing and everything else works as before.
+For setup, see [iOS & Android setup](./ios-setup.en.md) (Android client details: [android/README.md](../../android/README.md)). This page covers what the mobile app can do once it is set up. Some features need both the Mac and the phone to run a recent AskHuman; where one side is too old the entry is missing and everything else works as before.
 
 ## Answering questions
 

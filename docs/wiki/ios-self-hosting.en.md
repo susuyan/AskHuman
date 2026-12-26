@@ -2,7 +2,7 @@
 
 [简体中文](./ios-self-hosting.md) | English
 
-The default path, installing the author's app from TestFlight and using the public relay, does not need this page; see [iOS app channel setup](./ios-setup.en.md).
+The default path, installing the author's app from TestFlight and using the public relay, does not need this page; see [iOS app channel setup](./ios-setup.en.md). For building and signing the native Android client (which connects directly over MQTT and needs no push relay), see [android/README.md](../../android/README.md).
 
 You only need it if you **build and install the app with your own Apple developer account** (your own bundle ID). The public relay serves only the author's app and refuses registrations from any other bundle ID, so an app you build yourself needs your own push relay and APNs key.
 

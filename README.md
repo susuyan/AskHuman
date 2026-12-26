@@ -8,7 +8,7 @@
 
 **A better way for Agents to ask — and for you to answer.**
 
-AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a decision, an approval or its next task, it calls `AskHuman`: the request arrives in AskHuman on your desktop, and your reply goes straight back to the Agent. Away from your desk, the same request can be answered from your iPhone or a chat app.
+AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a decision, an approval or its next task, it calls `AskHuman`: the request arrives in AskHuman on your desktop, and your reply goes straight back to the Agent. Away from your desk, the same request can be answered from your iPhone, Android phone or a chat app.
 
 <p align="center">
   <picture>
@@ -26,9 +26,9 @@ AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a
 
 ## Answer from anywhere
 
-The same request is delivered to every channel you have turned on: the AskHuman iPhone app, Telegram, Slack, DingTalk and Feishu. Channels run in parallel and the first answer wins.
+The same request is delivered to every channel you have turned on: the AskHuman mobile apps (iOS 17+ and Android 8.0+ / API 26+, native Kotlin + Jetpack Compose), Telegram, Slack, DingTalk and Feishu. Channels run in parallel and the first answer wins.
 
-Besides answering, the iPhone app and the chat apps show what your Agents are doing and let you message a running session or start a new task. Several Macs can be linked so that questions from all of them arrive in one inbox, and everything sent to the iPhone app is end-to-end encrypted.
+Besides answering, the mobile apps and the chat apps show what your Agents are doing and let you message a running session or start a new task. Several Macs can be linked so that questions from all of them arrive in one inbox, and everything sent between your Macs and mobile apps is end-to-end encrypted.
 
 <p align="center">
   <img src="assets/overview.webp" alt="AskHuman connects Agents and people: a command call from the Agent reaches the AskHuman window and chat apps" width="900">
@@ -46,7 +46,7 @@ AskHuman setup                                # connect your Agents (about two m
 AskHuman "Is it working?" -o! "Yes" -o "No"   # try it
 ```
 
-`AskHuman setup` connects your Agents, optionally sets up answering from your iPhone or a chat app, and lists the files it will change before it changes them. Run it again whenever you want to add an Agent or a channel, and restart Agent sessions that were already open.
+`AskHuman setup` connects your Agents, optionally sets up answering from your phone (iOS / Android) or a chat app, and lists the files it will change before it changes them. Run it again whenever you want to add an Agent or a channel, and restart Agent sessions that were already open.
 
 AskHuman runs on macOS, Windows (x64) and Linux (x64). If you prefer a plain download, take the archive for your platform from [GitHub Releases](https://github.com/Naituw/AskHuman/releases) and put `AskHuman` on your `PATH`. On Linux the window needs WebKitGTK (for example `libwebkit2gtk-4.1`).
 
@@ -55,7 +55,7 @@ On Nix (`x86_64-linux` and `aarch64-darwin`), run `nix run 'git+https://github.c
 ## Documentation
 
 - [Settings](docs/wiki/settings.en.md) · [Environment variables](docs/wiki/environment-variables.en.md)
-- iPhone app: [Setup](docs/wiki/ios-setup.en.md) · [Using the app](docs/wiki/ios-usage.en.md) · [Download](https://naituw.github.io/AskHuman/)
+- Mobile apps (iOS & Android): [Setup](docs/wiki/ios-setup.en.md) · [Using the app](docs/wiki/ios-usage.en.md) · [Broker options](docs/wiki/ios-broker.en.md) · [iOS download](https://naituw.github.io/AskHuman/) · [Android APK](https://github.com/Naituw/AskHuman/releases/latest) · [Android client guide](android/README.md)
 - Chat apps: [Telegram](docs/wiki/telegram-setup.en.md) · [Slack](docs/wiki/slack-setup.en.md) · [DingTalk](docs/wiki/dingtalk-setup.en.md) · [Feishu / Lark](docs/wiki/feishu-setup.en.md)
 - Agents: [Antigravity](docs/wiki/antigravity-setup.en.md) · [DeepSeek Harness](docs/wiki/deepseek-harness-setup.en.md)
 
@@ -95,7 +95,7 @@ pnpm install
 pnpm test
 ```
 
-Commits follow Conventional Commits and code comments are in English. Conventions and architecture notes are in [AGENTS.md](AGENTS.md) and [docs/architecture-invariants.md](docs/architecture-invariants.md).
+Commits follow Conventional Commits and code comments are in English. Conventions and architecture notes are in [AGENTS.md](AGENTS.md) and [docs/architecture-invariants.md](docs/architecture-invariants.md). For building, testing, and signing the native Android client (Kotlin + Jetpack Compose, 17 Gradle modules), see [android/README.md](android/README.md).
 
 ## License
 

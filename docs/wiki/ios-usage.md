@@ -2,7 +2,7 @@
 
 简体中文 | [English](./ios-usage.en.md)
 
-配置见 [iOS App 渠道配置](./ios-setup.md)。本文说明配好之后手机上的功能。有些功能需要 Mac 和手机上的 AskHuman 都是较新的版本，旧的一端上没有对应入口，其余照常。
+配置见 [iOS / Android 渠道配置](./ios-setup.md)（Android 客户端详情见 [android/README.md](../../android/README.md)）。本文说明配好之后手机端的功能。有些功能需要 Mac 和手机上的 AskHuman 都是较新的版本，旧的一端上没有对应入口，其余照常。
 
 ## 回答问题
 

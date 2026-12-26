@@ -118,6 +118,8 @@ You can also switch between Live Mode and Demo Mode at runtime from **Onboarding
 3. Scan the QR code (or switch to **Paste code** and paste the `ahpair1.` ticket).
 4. Verify the 6-digit check number matches your Mac, then click **Allow** on the Mac.
 
+For end-to-end broker setup (EMQX Cloud, flespi, Cloudflare Workers, or self-hosted Mosquitto) and OEM battery tips, see the [Mobile & Multi-Device setup guide](../docs/wiki/ios-setup.en.md) ([简体中文](../docs/wiki/ios-setup.md)) and [Broker requirements & options](../docs/wiki/ios-broker.en.md).
+
 ## Shared Assets & SSOT Generators
 
 Android shares protocol fixtures, WebMarkdown assets, session mark vocabulary/icons, and EN/`zh-CN` string catalogs directly from the monorepo single sources of truth:
