@@ -43,7 +43,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +66,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -163,7 +164,7 @@ object QrCodeDecoder {
  * Checks whether the device advertises a rear camera suitable for QR pairing.
  */
 fun Context.hasRearCamera(): Boolean =
-    packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA)
 
 /**
  * Live CameraX + ZXing QR scanner composable with pinch-to-zoom, torch toggle, viewfinder overlay,
@@ -182,6 +183,7 @@ fun QrScannerView(
     grantButtonLabel: String = stringResource(R.string.qr_allow_camera),
     settingsButtonLabel: String = stringResource(R.string.qr_open_settings),
     debounceMs: Long = 1_500L,
+    onCameraUnavailable: () -> Unit,
 ) {
     val context = LocalContext.current
     var hasPermission by remember {
@@ -190,17 +192,13 @@ fun QrScannerView(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
-    var permissionRequested by remember { mutableStateOf(false) }
-
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasPermission = granted
-        permissionRequested = true
     }
 
-    LaunchedEffect(Unit) {
-        if (!hasPermission && !permissionRequested) {
-            launcher.launch(Manifest.permission.CAMERA)
-        }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
     }
 
     if (!hasPermission) {
@@ -215,7 +213,7 @@ fun QrScannerView(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.fromParts("package", context.packageName, null),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { context.startActivity(intent) }
+                context.startActivity(intent)
             },
             onPickImageRequested = onPickImageRequested,
             modifier = modifier,
@@ -232,11 +230,10 @@ fun QrScannerView(
     var lastAcceptedValue by remember { mutableStateOf<String?>(null) }
     var lastRejectedAt by remember { mutableLongStateOf(0L) }
 
-    DisposableEffect(Unit) {
+    var unbind by remember { mutableStateOf<(() -> Unit)?>(null) }
+    DisposableEffect(analysisExecutor) {
         onDispose {
-            runCatching {
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
-            }
+            unbind?.invoke()
             analysisExecutor.shutdown()
         }
     }
@@ -274,7 +271,13 @@ fun QrScannerView(
                 val providerFuture = ProcessCameraProvider.getInstance(ctx)
                 providerFuture.addListener(
                     {
-                        val provider = runCatching { providerFuture.get() }.getOrNull() ?: return@addListener
+                        if (analysisExecutor.isShutdown) return@addListener
+                        val provider = try {
+                            providerFuture.get().also { check(it.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) }
+                        } catch (error: Exception) {
+                            onCameraUnavailable()
+                            return@addListener
+                        }
                         val preview = Preview.Builder().build().also {
                             it.surfaceProvider = previewView.surfaceProvider
                         }
@@ -294,13 +297,13 @@ fun QrScannerView(
                                                     lastAcceptedValue = decoded
                                                     lastAcceptedAt = now
                                                     ContextCompat.getMainExecutor(ctx).execute {
-                                                        onCodeScanned(decoded)
+                                                        if (!analysisExecutor.isShutdown) onCodeScanned(decoded)
                                                     }
                                                 }
                                             } else if (onNonMatchingCode != null && (now - lastRejectedAt) >= debounceMs) {
                                                 lastRejectedAt = now
                                                 ContextCompat.getMainExecutor(ctx).execute {
-                                                    onNonMatchingCode(decoded)
+                                                    if (!analysisExecutor.isShutdown) onNonMatchingCode(decoded)
                                                 }
                                             }
                                         }
@@ -311,16 +314,16 @@ fun QrScannerView(
                             }
 
                         runCatching {
-                            provider.unbindAll()
                             val camera = provider.bindToLifecycle(
                                 lifecycleOwner,
                                 CameraSelector.DEFAULT_BACK_CAMERA,
                                 preview,
                                 analysis,
                             )
+                            unbind = { provider.unbind(preview, analysis) }
                             boundCamera = camera
                             hasFlash = camera.cameraInfo.hasFlashUnit()
-                        }
+                        }.onFailure { onCameraUnavailable() }
                     },
                     ContextCompat.getMainExecutor(ctx),
                 )

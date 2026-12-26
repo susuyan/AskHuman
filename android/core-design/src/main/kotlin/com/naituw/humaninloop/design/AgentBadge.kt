@@ -23,7 +23,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
@@ -177,10 +176,12 @@ fun AgentBadge(
     val style = AgentBrandStyles.styleFor(kind)
     val shape = RoundedCornerShape(size * 0.30f)
     val borderWidth = max(0.5.dp, size / 72f)
-    val accessibilityModifier = if (spoken && label.isNotEmpty()) {
-        Modifier.semantics { contentDescription = label }
-    } else {
-        Modifier.clearAndSetSemantics {}
+    val description = listOfNotNull(
+        label.takeIf { spoken && it.isNotBlank() },
+        mark?.takeIf { it.spokenLabel == null }?.spokenGlyph(),
+    ).joinToString(", ")
+    val accessibilityModifier = Modifier.clearAndSetSemantics {
+        if (description.isNotEmpty()) contentDescription = description
     }
 
     Box(modifier = modifier.then(accessibilityModifier)) {

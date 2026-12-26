@@ -1,5 +1,6 @@
 package com.naituw.humaninloop.design
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -667,6 +668,7 @@ fun FindBar(
     val focusRequester = remember { FocusRequester() }
     var menuExpanded by remember { mutableStateOf(false) }
 
+    BackHandler(onBack = onDismiss)
     LaunchedEffect(focusRequestKey) {
         runCatching { focusRequester.requestFocus() }
     }
@@ -702,7 +704,7 @@ fun FindBar(
                     DropdownMenuItem(
                         text = {
                             val label = stringResource(R.string.match_case)
-                            Text(if (caseSensitive) "$label (On)" else label)
+                            Text(if (caseSensitive) "$label (${stringResource(R.string.on)})" else label)
                         },
                         onClick = {
                             onCaseSensitiveChange(!caseSensitive)

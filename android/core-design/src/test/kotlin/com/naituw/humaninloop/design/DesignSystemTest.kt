@@ -1,6 +1,8 @@
 package com.naituw.humaninloop.design
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -102,10 +104,36 @@ class DesignSystemTest {
     }
 
     @Test
+    fun badgesAndPrimaryActionsMeetNormalTextContrastInBothThemes() {
+        fun checkContrast(ink: Color, background: Color) {
+            val a = ink.compositeOver(background).luminance()
+            val b = background.luminance()
+            val contrast = (maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f)
+            assertTrue("Contrast $contrast for $ink on $background", contrast >= 4.5f)
+        }
+
+        for (colors in listOf(AskHumanLightColors, AskHumanDarkColors)) {
+            val scheme = colors.toMaterialColorScheme()
+            checkContrast(scheme.onPrimary, scheme.primary)
+            checkContrast(colors.badgeInk, colors.badgeFill)
+            val card = colors.secondaryGroupedBackground
+            val awayCard = colors.awayTint.copy(alpha = 0.09f).compositeOver(card)
+            for (tint in listOf(colors.success, colors.awayTint, colors.accent)) {
+                val fill = chipFill(tint)
+                assertEquals(0.12f, fill.alpha, 0.003f)
+                checkContrast(colors.chipInk(tint), fill.compositeOver(card))
+            }
+            checkContrast(colors.awayInk, chipFill(colors.awayTint).compositeOver(awayCard))
+        }
+        assertEquals(AskHumanLightColors.awayOnWhite, AskHumanLightColors.chipInk(AskHumanLightColors.awayTint))
+        assertNotEquals(AskHumanLightColors.success, AskHumanLightColors.chipInk(AskHumanLightColors.success))
+    }
+
+    @Test
     fun themeTokensAndColorMixingMatchIosPalette() {
         assertEquals(Color(0xFF0A7AFA), AskHumanLightColors.accent)
         assertEquals(Color(0xFF388FFF), AskHumanDarkColors.accent)
-        assertEquals(Color(0xFF007387), AskHumanLightColors.awayOnWhite)
+        assertEquals(Color(0xFF006274), AskHumanLightColors.awayOnWhite)
         assertNotEquals(AskHumanLightColors.attentionOrange, AskHumanLightColors.awayTint)
         assertFalse(AskHumanLightColors.isDark)
         assertTrue(AskHumanDarkColors.isDark)

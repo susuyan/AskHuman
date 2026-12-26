@@ -260,6 +260,20 @@ sealed interface VideoPreparationResult {
  */
 object MediaAttachmentHelper {
 
+    fun prepareReplyAttachment(context: Context, uri: Uri, visual: Boolean): MediaReadResult {
+        val name = resolveDisplayName(context, uri)
+        val mime = resolveMimeType(context, uri, name)
+        return when {
+            mime.startsWith("video/", ignoreCase = true) -> when (val video = prepareVideoAttachment(context, uri)) {
+                is VideoPreparationResult.Ready -> MediaReadResult.Success(video.attachment)
+                is VideoPreparationResult.ExceedsBudget -> MediaReadResult.TooLarge(video.limitBytes, video.sizeBytes)
+                is VideoPreparationResult.Unreadable -> MediaReadResult.Unreadable(video.reason)
+            }
+            visual || mime.startsWith("image/", ignoreCase = true) -> prepareImageAttachment(context, uri)
+            else -> readBoundedFile(context, uri)
+        }
+    }
+
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         val chars = CharArray(digest.size * 2)

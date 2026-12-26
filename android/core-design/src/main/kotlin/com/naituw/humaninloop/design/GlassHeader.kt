@@ -420,14 +420,14 @@ fun AHGlassIconButton(
                         .align(Alignment.TopEnd)
                         .offset(x = if (isWide) 4.dp else 2.dp, y = (-3).dp)
                         .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
-                        .background(colors.danger, CircleShape)
+                        .background(colors.badgeFill, CircleShape)
                         .border(width = 1.dp, color = badgeRingColor, shape = CircleShape)
                         .padding(horizontal = if (isWide) 4.dp else 0.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = badgeText,
-                        color = Color.White,
+                        color = colors.badgeInk,
                         fontSize = 9.sp,
                         lineHeight = 10.sp,
                         fontWeight = FontWeight.Bold,

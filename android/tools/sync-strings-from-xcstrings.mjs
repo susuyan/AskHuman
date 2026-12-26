@@ -30,6 +30,34 @@ const KT_CATALOG_REL = "android/core-design/src/main/kotlin/com/naituw/humaninlo
 // Explicit platform wording adaptations for Android while keeping paired Mac & iCloud copy intact.
 const ANDROID_WORDING_OVERRIDES = new Map([
   [
+    "main::Puts a button above every screen. Press and hold it, then slide to a shortcut and let go. Drag it to move it.",
+    {
+      en: "Tap the floating button to open developer tools. Drag it to move it.",
+      zh: "\u8f7b\u70b9\u60ac\u6d6e\u6309\u94ae\u6253\u5f00\u5f00\u53d1\u8005\u5de5\u5177\uff0c\u62d6\u52a8\u53ef\u79fb\u52a8\u6309\u94ae\u3002",
+    },
+  ],
+  [
+    "main::The name your Macs show for this phone. It applies to pairings you make from now on.",
+    {
+      en: "Connected Macs receive the new name now. Other paired Macs receive it when they reconnect.",
+      zh: "\u5df2\u8fde\u63a5\u7684 Mac \u4f1a\u7acb\u5373\u66f4\u65b0\u672c\u673a\u540d\u79f0\uff0c\u5176\u4ed6\u5df2\u914d\u5bf9\u7684 Mac \u4f1a\u5728\u91cd\u65b0\u8fde\u63a5\u540e\u66f4\u65b0\u3002",
+    },
+  ],
+  [
+    "main::Tap a note to see its passage. Swipe left to edit or delete. Annotations are sent to the Agent with your answer.",
+    {
+      en: "Tap a note to see its passage. Use the edit and delete buttons to change notes. Your annotations go to the Agent with your answer.",
+      zh: "\u8f7b\u70b9\u9644\u6ce8\u53ef\u67e5\u770b\u5bf9\u5e94\u6bb5\u843d\uff0c\u8f7b\u70b9\u7f16\u8f91\u6216\u5220\u9664\u6309\u94ae\u53ef\u4fee\u6539\u9644\u6ce8\u3002\u9644\u6ce8\u4f1a\u968f\u56de\u7b54\u4e00\u8d77\u53d1\u7ed9 Agent\u3002",
+    },
+  ],
+  [
+    "main::Picked todos are sent as links with your answer and move to history when completed. Swipe right to complete, left to delete.",
+    {
+      en: "Picked todos go with your answer as links. Use the buttons to complete or delete a todo. Completed todos move to history.",
+      zh: "\u9009\u4e2d\u7684\u5f85\u529e\u4f1a\u4ee5\u94fe\u63a5\u5f62\u5f0f\u968f\u56de\u7b54\u53d1\u51fa\u3002\u8f7b\u70b9\u6309\u94ae\u5b8c\u6210\u6216\u5220\u9664\u5f85\u529e\uff0c\u5df2\u5b8c\u6210\u7684\u5f85\u529e\u4f1a\u79fb\u5165\u5386\u53f2\u8bb0\u5f55\u3002",
+    },
+  ],
+  [
     "main::Waiting for Apple",
     {
       en: "Waiting for push service",

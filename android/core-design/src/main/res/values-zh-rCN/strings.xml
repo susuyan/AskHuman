@@ -495,7 +495,7 @@
     <string name="pick_one_from_the_list_to_see_and_edit_its_todos">从列表里选一个，查看并编辑它的待办。</string>
     <string name="pick_one_from_the_list_to_see_how_it_is_doing_and_82370c">从列表里选一台，查看它的状态并管理它。</string>
     <string name="pick_one_from_the_list_to_see_what_was_asked_and_8ca87c">从列表里选一条，查看当时的提问和你的回答。</string>
-    <string name="picked_todos_are_sent_as_links_with_your_answer_and_73b6d5">随回复发送待办链接，完成后移入历史。右滑完成，左滑删除。</string>
+    <string name="picked_todos_are_sent_as_links_with_your_answer_and_73b6d5">选中的待办会以链接形式随回答发出。轻点按钮完成或删除待办，已完成的待办会移入历史记录。</string>
     <string name="pink">粉色</string>
     <string name="pinned_once_saved_the_agents_later_naming_is_skipped">保存后钉住 · Agent 的后续命名将被跳过</string>
     <string name="pinned_the_agents_later_naming_is_skipped">标题已钉住 · Agent 的后续命名已被跳过</string>
@@ -512,7 +512,7 @@
     <string name="pull_down_to_see_this_sessions_history">下拉查看此会话的历史</string>
     <string name="pull_down_to_try_again">下拉即可重试。</string>
     <string name="push_notifications">推送通知</string>
-    <string name="puts_a_button_above_every_screen_press_and_hold_it_66ffab">在所有界面上方显示一个按钮。按住它，滑到某个快捷项后松手即可触发；拖动它可以移动位置。</string>
+    <string name="puts_a_button_above_every_screen_press_and_hold_it_66ffab">轻点悬浮按钮打开开发者工具，拖动可移动按钮。</string>
     <string name="question">提问</string>
     <string name="question_arg">问题 %d</string>
     <string name="question_arg_of_arg">第 %1$d 题，共 %2$d 题</string>
@@ -654,7 +654,7 @@
     <string name="table">表格</string>
     <string name="take_photo">拍照</string>
     <string name="take_it_back">撤销</string>
-    <string name="tap_a_note_to_see_its_passage_swipe_left_to_edit_or_4864c9">点一条附注可回到它所在的段落，左滑可编辑或删除。附注会和你的回答一起发给 Agent。</string>
+    <string name="tap_a_note_to_see_its_passage_swipe_left_to_edit_or_4864c9">轻点附注可查看对应段落，轻点编辑或删除按钮可修改附注。附注会随回答一起发给 Agent。</string>
     <string name="task">任务</string>
     <string name="task_incomplete">任务未完成</string>
     <string name="task_incomplete_arg">任务未完成：%s</string>
@@ -736,7 +736,7 @@
     <string name="the_message_was_typed_into_the_terminals_input_box_c2ded9">消息已打进终端输入框，但未能确认发送或清除。再次发送前，请先检查终端输入框。</string>
     <string name="the_model_list_could_not_be_read_the_agents_default_627638">未能读取模型清单，将沿用 Agent 默认模型。</string>
     <string name="the_name_and_icon_are_only_changed_on_this_phone">名称和图标只在这部手机上修改。</string>
-    <string name="the_name_your_macs_show_for_this_phone_it_applies_1f9581">Mac 上显示的这部手机的名称，仅对之后的配对生效。</string>
+    <string name="the_name_your_macs_show_for_this_phone_it_applies_1f9581">已连接的 Mac 会立即更新本机名称，其他已配对的 Mac 会在重新连接后更新。</string>
     <string name="the_original_agent_is_unavailable_or_does_not_b4d856">原 Agent 不可用，或尚不支持此操作。</string>
     <string name="the_pairing_code_has_expired_create_a_new_one_on_f80b69">配对码已过期，请在 Mac 上重新生成。</string>
     <string name="the_pairing_was_cancelled_on_the_mac">配对已在 Mac 上取消。</string>

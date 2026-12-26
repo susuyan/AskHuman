@@ -495,7 +495,7 @@
     <string name="pick_one_from_the_list_to_see_and_edit_its_todos">Pick one from the list to see and edit its todos.</string>
     <string name="pick_one_from_the_list_to_see_how_it_is_doing_and_82370c">Pick one from the list to see how it is doing and to manage it.</string>
     <string name="pick_one_from_the_list_to_see_what_was_asked_and_8ca87c">Pick one from the list to see what was asked and how you answered.</string>
-    <string name="picked_todos_are_sent_as_links_with_your_answer_and_73b6d5">Picked todos are sent as links with your answer and move to history when completed. Swipe right to complete, left to delete.</string>
+    <string name="picked_todos_are_sent_as_links_with_your_answer_and_73b6d5">Picked todos go with your answer as links. Use the buttons to complete or delete a todo. Completed todos move to history.</string>
     <string name="pink">Pink</string>
     <string name="pinned_once_saved_the_agents_later_naming_is_skipped">Pinned once saved · the Agent’s later naming is skipped</string>
     <string name="pinned_the_agents_later_naming_is_skipped">Pinned · the Agent’s later naming is skipped</string>
@@ -512,7 +512,7 @@
     <string name="pull_down_to_see_this_sessions_history">Pull down to see this session\'s history</string>
     <string name="pull_down_to_try_again">Pull down to try again.</string>
     <string name="push_notifications">Push notifications</string>
-    <string name="puts_a_button_above_every_screen_press_and_hold_it_66ffab">Puts a button above every screen. Press and hold it, then slide to a shortcut and let go. Drag it to move it.</string>
+    <string name="puts_a_button_above_every_screen_press_and_hold_it_66ffab">Tap the floating button to open developer tools. Drag it to move it.</string>
     <string name="question">Question</string>
     <string name="question_arg">Question %d</string>
     <string name="question_arg_of_arg">Question %1$d of %2$d</string>
@@ -654,7 +654,7 @@
     <string name="table">Table</string>
     <string name="take_photo">Take Photo</string>
     <string name="take_it_back">Take it back</string>
-    <string name="tap_a_note_to_see_its_passage_swipe_left_to_edit_or_4864c9">Tap a note to see its passage. Swipe left to edit or delete. Annotations are sent to the Agent with your answer.</string>
+    <string name="tap_a_note_to_see_its_passage_swipe_left_to_edit_or_4864c9">Tap a note to see its passage. Use the edit and delete buttons to change notes. Your annotations go to the Agent with your answer.</string>
     <string name="task">Task</string>
     <string name="task_incomplete">Task incomplete</string>
     <string name="task_incomplete_arg">Task incomplete: %s</string>
@@ -736,7 +736,7 @@
     <string name="the_message_was_typed_into_the_terminals_input_box_c2ded9">The message was typed into the terminal’s input box, but it could not be sent or cleared. Check the terminal before sending another message.</string>
     <string name="the_model_list_could_not_be_read_the_agents_default_627638">The model list could not be read. The Agent\'s default model will be used.</string>
     <string name="the_name_and_icon_are_only_changed_on_this_phone">The name and icon are only changed on this phone.</string>
-    <string name="the_name_your_macs_show_for_this_phone_it_applies_1f9581">The name your Macs show for this phone. It applies to pairings you make from now on.</string>
+    <string name="the_name_your_macs_show_for_this_phone_it_applies_1f9581">Connected Macs receive the new name now. Other paired Macs receive it when they reconnect.</string>
     <string name="the_original_agent_is_unavailable_or_does_not_b4d856">The original Agent is unavailable or does not support this action.</string>
     <string name="the_pairing_code_has_expired_create_a_new_one_on_f80b69">The pairing code has expired. Create a new one on the Mac.</string>
     <string name="the_pairing_was_cancelled_on_the_mac">The pairing was cancelled on the Mac.</string>

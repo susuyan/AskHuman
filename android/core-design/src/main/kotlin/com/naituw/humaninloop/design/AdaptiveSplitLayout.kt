@@ -1,5 +1,11 @@
 package com.naituw.humaninloop.design
 
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -36,6 +42,27 @@ enum class AdaptiveLayoutMode {
     Stack,
     NarrowOverlay,
     Tiled,
+}
+
+/** Commit only the action whose layer received the gesture. Cancellation keeps that layer open. */
+@Composable
+fun backPreview(enabled: Boolean, onBack: () -> Unit): Modifier {
+    var progress by remember { mutableFloatStateOf(0f) }
+    val reduceMotion = LocalReduceMotion.current
+    PredictiveBackHandler(enabled = enabled) { events ->
+        try {
+            events.collect { event ->
+                if (!reduceMotion) progress = event.progress
+            }
+            onBack()
+        } finally {
+            progress = 0f
+        }
+    }
+    return if (!enabled) Modifier else Modifier.graphicsLayer {
+        scaleX = 1f - progress * 0.05f
+        scaleY = scaleX
+    }
 }
 
 /** True when an enclosing [AdaptiveSplitLayout] overlays the sidebar list over the detail pane. */
@@ -136,6 +163,7 @@ fun AdaptiveSplitLayout(
                     Box(modifier = Modifier.fillMaxSize()) {
                         detailPane()
                         val overlayVisible = hasList && (!hasSelection || showOverlayList)
+                        val overlayPreview = backPreview(overlayVisible && hasSelection, onDismissOverlayList)
                         if (overlayVisible) {
                             Box(
                                 modifier = Modifier
@@ -147,6 +175,7 @@ fun AdaptiveSplitLayout(
                                 color = colors.groupedBackground,
                                 shadowElevation = 12.dp,
                                 modifier = Modifier
+                                    .then(overlayPreview)
                                     .width(AskHumanColumns.sidebarIdeal)
                                     .fillMaxHeight()
                                     .align(Alignment.CenterStart),

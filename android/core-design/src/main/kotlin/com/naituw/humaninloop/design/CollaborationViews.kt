@@ -49,6 +49,7 @@ fun CollaborationRail(
     railColor: Color = AskHumanTheme.colors.marker.copy(alpha = 0.55f),
     indentStep: Dp = 18.dp,
     connectorYFraction: Float = 0.42f,
+    ancestorRails: List<CollaborationRailKind?> = emptyList(),
     content: @Composable () -> Unit,
 ) {
     val clampedDepth = depth.coerceIn(1, 4)
@@ -65,11 +66,12 @@ fun CollaborationRail(
                 .fillMaxHeight(),
         ) {
             val strokePx = 1.5.dp.toPx()
-            val pathEffect = if (kind == CollaborationRailKind.Dashed) {
+            fun effect(style: CollaborationRailKind) = if (style == CollaborationRailKind.Dashed) {
                 PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
             } else {
                 null
             }
+            val pathEffect = effect(kind)
             val stroke = Stroke(
                 width = strokePx,
                 cap = StrokeCap.Round,
@@ -80,6 +82,7 @@ fun CollaborationRail(
             val stepPx = indentStep.toPx()
             // Draw outer ancestor continuation spines when depth > 1.
             for (level in 0 until clampedDepth - 1) {
+                val ancestor = ancestorRails.getOrNull(depth - clampedDepth + level) ?: continue
                 val ancestorX = level * stepPx + stepPx * 0.45f
                 drawLine(
                     color = railColor.copy(alpha = railColor.alpha * 0.55f),
@@ -87,6 +90,7 @@ fun CollaborationRail(
                     end = Offset(ancestorX, size.height),
                     strokeWidth = strokePx,
                     cap = StrokeCap.Round,
+                    pathEffect = effect(ancestor),
                 )
             }
 

@@ -60,6 +60,21 @@ object AndroidBiometricGate {
         return keyguard?.isDeviceSecure == true
     }
 
+    /** A null result requires a successful prompt, including on devices with a secure lock. */
+    internal fun preflight(status: Int, secure: Boolean?): BiometricOutcome? = when {
+        status == BiometricManager.BIOMETRIC_SUCCESS || secure == true -> null
+        status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED && secure == false ->
+            BiometricOutcome.UnavailableAllowed
+        else -> BiometricOutcome.Failed(status, "Cannot verify device security. Check the screen lock and try again.")
+    }
+
+    internal fun promptError(code: Int, message: String): BiometricOutcome = when (code) {
+        BiometricPrompt.ERROR_USER_CANCELED,
+        BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+        BiometricPrompt.ERROR_CANCELED -> BiometricOutcome.Cancelled(message)
+        else -> BiometricOutcome.Failed(code, message)
+    }
+
     /**
      * Prompts the user with a fresh `BiometricPrompt`. Must be called on the main thread (or from
      * a coroutine; prompt invocation automatically posts onto the main executor).
@@ -70,11 +85,11 @@ object AndroidBiometricGate {
         subtitle: String? = null,
         description: String? = null,
     ): BiometricOutcome {
-        if (!canConfirmDeviceOwner(activity)) {
-            return BiometricOutcome.UnavailableAllowed
-        }
-
         val authenticators = supportedAuthenticators()
+        val status = BiometricManager.from(activity).canAuthenticate(authenticators)
+        val secure = activity.getSystemService(KeyguardManager::class.java)?.isDeviceSecure
+        preflight(status, secure)?.let { return it }
+
         val promptInfoBuilder = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setAllowedAuthenticators(authenticators)
@@ -102,19 +117,7 @@ object AndroidBiometricGate {
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     if (!cont.isActive) return
-                    val message = errString.toString()
-                    val outcome = when (errorCode) {
-                        BiometricPrompt.ERROR_USER_CANCELED,
-                        BiometricPrompt.ERROR_NEGATIVE_BUTTON,
-                        BiometricPrompt.ERROR_CANCELED -> BiometricOutcome.Cancelled(message)
-
-                        BiometricPrompt.ERROR_NO_BIOMETRICS,
-                        BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL,
-                        BiometricPrompt.ERROR_HW_NOT_PRESENT -> BiometricOutcome.UnavailableAllowed
-
-                        else -> BiometricOutcome.Failed(errorCode, message)
-                    }
-                    cont.resume(outcome)
+                    cont.resume(promptError(errorCode, errString.toString()))
                 }
 
                 override fun onAuthenticationFailed() {
@@ -124,11 +127,20 @@ object AndroidBiometricGate {
 
             val prompt = BiometricPrompt(activity, executor, callback)
             cont.invokeOnCancellation {
-                executor.execute { runCatching { prompt.cancelAuthentication() } }
+                executor.execute { prompt.cancelAuthentication() }
             }
             executor.execute {
                 if (cont.isActive && !activity.isFinishing && !activity.isDestroyed) {
-                    prompt.authenticate(promptInfo)
+                    try {
+                        prompt.authenticate(promptInfo)
+                    } catch (error: IllegalStateException) {
+                        if (cont.isActive) cont.resume(
+                            BiometricOutcome.Failed(
+                                BiometricPrompt.ERROR_HW_UNAVAILABLE,
+                                error.message ?: "Reopen the app and try again.",
+                            ),
+                        )
+                    }
                 } else if (cont.isActive) {
                     cont.resume(BiometricOutcome.Cancelled("activity no longer active"))
                 }

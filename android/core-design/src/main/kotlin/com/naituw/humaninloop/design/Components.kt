@@ -133,6 +133,18 @@ fun AHInsetDivider(
     )
 }
 
+/** Keep status hues in the fill and use readable ink for small text and glyphs. */
+internal fun AskHumanColors.chipInk(tint: Color): Color = when (tint) {
+    awayTint -> awayInk
+    success -> successInk
+    accent -> link
+    warning -> warningInk
+    danger -> dangerInk
+    else -> tint
+}
+
+internal fun chipFill(tint: Color): Color = tint.copy(alpha = 0.12f)
+
 /**
  * Compact capsule metadata/status chip matching iOS `Chip` (`6.dp` horizontal, `2.5.dp` vertical,
  * 12% tinted background, single-line ellipsized).
@@ -147,10 +159,11 @@ fun AHChip(
     fill: Color? = null,
     minHeight: Dp = Dp.Unspecified,
 ) {
+    val ink = AskHumanTheme.colors.chipInk(tint)
     val heightMod = if (minHeight != Dp.Unspecified) Modifier.defaultMinSize(minHeight = minHeight) else Modifier
     Row(
         modifier = modifier
-            .background((fill ?: tint).copy(alpha = 0.12f), CircleShape)
+            .background(chipFill(fill ?: tint), CircleShape)
             .then(heightMod)
             .padding(horizontal = 6.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -162,13 +175,13 @@ fun AHChip(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = tint,
+                tint = ink,
                 modifier = Modifier.size(12.dp),
             )
         }
         Text(
             text = text,
-            color = tint,
+            color = ink,
             style = AskHumanTextStyles.caption2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

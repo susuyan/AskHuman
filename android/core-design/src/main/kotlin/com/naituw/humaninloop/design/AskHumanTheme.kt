@@ -63,7 +63,11 @@ data class AskHumanColors(
     val findActive: Color,
     val systemGray: Color,
     val isDark: Boolean,
-)
+) {
+    val awayInk: Color get() = if (isDark) awayTint else awayOnWhite
+    val badgeFill: Color get() = if (isDark) danger else dangerInk
+    val badgeInk: Color get() = if (isDark) Color.Black else Color.White
+}
 
 val AskHumanLightColors = AskHumanColors(
     accent = Color(0xFF0A7AFA),
@@ -81,16 +85,16 @@ val AskHumanLightColors = AskHumanColors(
     separator = Color(0x17000000),
     link = Color(0xFF1857C8),
     success = Color(0xFF34C759),
-    successInk = Color(0xFF1C9B41),
+    successInk = Color(0xFF12682C),
     warning = Color(0xFFFF9500),
-    warningInk = Color(0xFFE25507),
+    warningInk = Color(0xFF9B4100),
     attentionOrange = Color(0xFFFF9500),
     danger = Color(0xFFFF3B30),
-    dangerInk = Color(0xFFE02E2A),
+    dangerInk = Color(0xFFB12220),
     supervisorIndigo = Color(0xFF5856D6),
     annotationPurple = Color(0xFFAF52DE),
     awayTint = Color(0xFF30B0C7),
-    awayOnWhite = Color(0xFF007387),
+    awayOnWhite = Color(0xFF006274),
     noteInk = Color(0xFF146375),
     noteTint = Color(0xFF30B0C7),
     awayReportInk = Color(0xFFB3620A),
@@ -126,7 +130,7 @@ val AskHumanDarkColors = AskHumanColors(
     supervisorIndigo = Color(0xFF5E5CE6),
     annotationPurple = Color(0xFFBF5AF2),
     awayTint = Color(0xFF40C8E0),
-    awayOnWhite = Color(0xFF007387),
+    awayOnWhite = Color(0xFF006274),
     noteInk = Color(0xFF87D4E6),
     noteTint = Color(0xFF40C8E0),
     awayReportInk = Color(0xFFF7C27A),
@@ -266,10 +270,10 @@ val AskHumanTypography = Typography(
 val LocalAskHumanColors = staticCompositionLocalOf { AskHumanLightColors }
 val LocalReduceMotion = compositionLocalOf { false }
 
-private fun AskHumanColors.toMaterialColorScheme() = if (isDark) {
+internal fun AskHumanColors.toMaterialColorScheme() = if (isDark) {
     darkColorScheme(
         primary = accent,
-        onPrimary = Color.White,
+        onPrimary = Color.Black,
         secondary = awayTint,
         onSecondary = Color.White,
         tertiary = annotationPurple,
@@ -287,7 +291,7 @@ private fun AskHumanColors.toMaterialColorScheme() = if (isDark) {
     )
 } else {
     lightColorScheme(
-        primary = accent,
+        primary = link,
         onPrimary = Color.White,
         secondary = awayTint,
         onSecondary = Color.White,

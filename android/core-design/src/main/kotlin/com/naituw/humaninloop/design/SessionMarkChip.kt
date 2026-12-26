@@ -18,7 +18,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -37,6 +39,40 @@ data class SessionMarkDisplay(
     val tint: Color get() = MarkIconRegistry.colorOf(color)
     val spokenLabel: String? get() = label.takeIf { it.isNotEmpty() }
 }
+
+@Composable
+fun markIconName(name: String): String = stringResource(
+    when (name) {
+        "square" -> R.string.square
+        "triangle" -> R.string.triangle
+        "diamond" -> R.string.diamond
+        "star" -> R.string.star
+        "heart" -> R.string.heart
+        "bolt" -> R.string.bolt
+        "flag" -> R.string.flag
+        "bookmark" -> R.string.bookmark
+        "bug" -> R.string.bug
+        "wrench" -> R.string.wrench
+        "code" -> R.string.code
+        "terminal" -> R.string.terminal
+        "rocket" -> R.string.rocket
+        "flask" -> R.string.flask
+        "book" -> R.string.book
+        "chat" -> R.string.chat
+        "shield" -> R.string.shield
+        "gear" -> R.string.gear
+        "globe" -> R.string.globe
+        "phone" -> R.string.phone
+        "chart" -> R.string.chart
+        "fire" -> R.string.fire
+        "moon" -> R.string.moon
+        else -> R.string.dot
+    },
+)
+
+@Composable
+internal fun SessionMarkDisplay.spokenGlyph(): String =
+    if (MarkIconRegistry.isIconGlyph(glyph)) markIconName(MarkIconRegistry.iconNameOf(glyph)) else glyph
 
 /**
  * Renders either a built-in monochrome vector icon (`0.66 * side`) or a single bold text glyph
@@ -119,6 +155,7 @@ fun SessionMarkChip(
     cutoutColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val description = mark.spokenLabel ?: mark.spokenGlyph()
     val side = avatarSize * 0.56f
     val cutoutPadding = 1.5.dp
     val cutoutShape = RoundedCornerShape(side * 0.30f + cutoutPadding)
@@ -128,7 +165,7 @@ fun SessionMarkChip(
             .offset(x = side * 0.26f, y = side * 0.26f)
             .background(cutoutColor, cutoutShape)
             .padding(cutoutPadding)
-            .clearAndSetSemantics {},
+            .clearAndSetSemantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         MarkTile(mark = mark, side = side)

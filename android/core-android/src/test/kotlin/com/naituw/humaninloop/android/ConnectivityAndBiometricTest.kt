@@ -1,5 +1,8 @@
 package com.naituw.humaninloop.android
 
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.biometric.BiometricManager.Authenticators
 import org.junit.Assert.assertEquals
@@ -10,7 +13,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import java.net.InetAddress
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -66,6 +73,68 @@ class ConnectivityAndBiometricTest {
         assertFalse(lost.isConnected)
         assertEquals(NetworkTransport.NONE, lost.transport)
         assertEquals(3L, lost.generation)
+    }
+
+    @Test
+    fun vpnPathDetectsTunnelRouteDnsAddressAndUnderlyingTransportChanges() {
+        fun path(
+            previous: NetworkAvailability,
+            name: String = "tun0",
+            routes: List<String> = listOf("default", "192.0.2.0/24"),
+            dns: List<String> = listOf("192.0.2.1"),
+            address: String = "192.0.2.2",
+            underlying: NetworkTransport = NetworkTransport.WIFI,
+        ) = ConnectivityEvaluator.transition(
+            previous, true, true, false, setOf(NetworkTransport.VPN, underlying), "100",
+            ConnectivityEvaluator.linkFingerprint(name, routes, dns, listOf(address)),
+        )
+
+        val vpn = path(NetworkAvailability())
+        assertTrue(vpn.interfaceFingerprint.contains("tun0"))
+        assertFalse(vpn.interfaceFingerprint.contains("192.0.2."))
+        assertEquals(vpn, path(vpn, routes = listOf("192.0.2.0/24", "default")))
+        for (next in listOf(
+            path(vpn, name = "tun1"),
+            path(vpn, routes = listOf("default")),
+            path(vpn, dns = listOf("192.0.2.3")),
+            path(vpn, address = "192.0.2.4"),
+            path(vpn, underlying = NetworkTransport.CELLULAR),
+        )) {
+            assertEquals(vpn.generation + 1, next.generation)
+        }
+    }
+
+    @Test
+    fun linkPropertyCallbackWakesTheSameVpnAndIgnoresOldNetworks() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = shadowOf(requireNotNull(context.getSystemService(ConnectivityManager::class.java)))
+        val existing = manager.networkCallbacks.toSet()
+        val monitor = AndroidConnectivityMonitor(context)
+        monitor.start()
+        try {
+            val callback = (manager.networkCallbacks - existing).single()
+            val vpn = ShadowNetwork.newInstance(100)
+            val caps = ShadowNetworkCapabilities.newInstance()
+            shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            fun link(dns: String) = LinkProperties().apply {
+                interfaceName = "tun0"
+                setDnsServers(listOf(InetAddress.getByName(dns)))
+            }
+            callback.onAvailable(vpn)
+            callback.onCapabilitiesChanged(vpn, caps)
+            callback.onLinkPropertiesChanged(vpn, link("192.0.2.1"))
+            val initial = monitor.availability.value
+            assertTrue(initial.isConnected)
+            assertTrue(initial.interfaceFingerprint.contains("tun0"))
+            callback.onLinkPropertiesChanged(vpn, link("192.0.2.1"))
+            callback.onLinkPropertiesChanged(ShadowNetwork.newInstance(101), link("192.0.2.2"))
+            assertEquals(initial, monitor.availability.value)
+            callback.onLinkPropertiesChanged(vpn, link("192.0.2.2"))
+            assertEquals(initial.generation + 1, monitor.availability.value.generation)
+        } finally {
+            monitor.stop()
+        }
     }
 
     @Test

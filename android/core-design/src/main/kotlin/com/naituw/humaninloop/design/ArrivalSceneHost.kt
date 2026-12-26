@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -290,15 +291,17 @@ fun ArrivalSceneHost(
         )
 
         for (item in arrivals) {
-            ArrivalFloater(
-                item = item,
-                origin = item.originDp ?: defaultOrigin,
-                target = item.targetDp ?: defaultTarget,
-                reduceMotion = reduceMotion,
-                slowdown = slowdown.coerceAtLeast(0.1),
-                densityPxPerDp = density.density,
-                onFinished = { onFinished(item.id) },
-            )
+            key(item.id) {
+                ArrivalFloater(
+                    item = item,
+                    origin = item.originDp ?: defaultOrigin,
+                    target = item.targetDp ?: defaultTarget,
+                    reduceMotion = reduceMotion,
+                    slowdown = slowdown.coerceAtLeast(0.1),
+                    densityPxPerDp = density.density,
+                    onFinished = { onFinished(item.id) },
+                )
+            }
         }
     }
 }

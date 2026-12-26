@@ -2,6 +2,7 @@ package com.naituw.humaninloop.android
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,10 +41,22 @@ data class NetworkAvailability(
  * Pure state-transition evaluator mapping Android [NetworkCapabilities] into [NetworkAvailability].
  */
 object ConnectivityEvaluator {
+    fun linkFingerprint(
+        interfaceName: String?,
+        routes: List<String>,
+        dnsServers: List<String>,
+        addresses: List<String>,
+    ): String {
+        // Route and address order is immaterial. DNS priority is significant.
+        val hash = listOf(routes.sorted(), dnsServers, addresses.sorted()).hashCode()
+        return "${interfaceName.orEmpty()}:${hash.toUInt().toString(16)}"
+    }
+
     fun evaluate(
         capabilities: NetworkCapabilities?,
         networkId: String?,
         previous: NetworkAvailability,
+        linkProperties: LinkProperties? = null,
     ): NetworkAvailability {
         if (capabilities == null) {
             return transition(
@@ -73,6 +86,14 @@ object ConnectivityEvaluator {
             isMetered = isMetered,
             transports = transports,
             networkId = networkId,
+            linkFingerprint = linkProperties?.let { link ->
+                linkFingerprint(
+                    link.interfaceName,
+                    link.routes.map { it.toString() },
+                    link.dnsServers.map { it.hostAddress.orEmpty() },
+                    link.linkAddresses.map { it.toString() },
+                )
+            },
         )
     }
 
@@ -83,6 +104,7 @@ object ConnectivityEvaluator {
         isMetered: Boolean,
         transports: Set<NetworkTransport>,
         networkId: String?,
+        linkFingerprint: String? = null,
     ): NetworkAvailability {
         val primary = when {
             !isConnected -> NetworkTransport.NONE
@@ -105,6 +127,7 @@ object ConnectivityEvaluator {
                 append("|n=")
                 append(networkId)
             }
+            if (linkFingerprint != null) append("|link=").append(linkFingerprint)
         }
 
         val changed = previous.isConnected != isConnected || previous.interfaceFingerprint != fingerprint
@@ -137,36 +160,62 @@ class AndroidConnectivityMonitor(
     private val _availability = MutableStateFlow(NetworkAvailability())
     val availability: StateFlow<NetworkAvailability> = _availability.asStateFlow()
 
+    private var capabilities: NetworkCapabilities? = null
+    private var activeLinkProperties: LinkProperties? = null
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
+        // API 26+ supplies capabilities and link properties immediately after onAvailable.
+        // Keep both snapshots for the same network. Synchronous reads here can be stale.
         override fun onAvailable(network: Network) {
-            synchronized(lock) { activeNetwork = network }
-            val caps = runCatching { connectivityManager?.getNetworkCapabilities(network) }.getOrNull()
-            updateFrom(network, caps)
+            synchronized(lock) {
+                if (!registered || activeNetwork == network) return
+                activeNetwork = network
+                capabilities = null
+                activeLinkProperties = null
+            }
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            synchronized(lock) { activeNetwork = network }
-            updateFrom(network, networkCapabilities)
+            synchronized(lock) {
+                if (activeNetwork != network) return
+                capabilities = networkCapabilities
+                if (activeLinkProperties != null) publish()
+            }
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            synchronized(lock) {
+                if (activeNetwork != network) return
+                activeLinkProperties = linkProperties
+                if (capabilities != null) publish()
+            }
         }
 
         override fun onLost(network: Network) {
-            val shouldClear = synchronized(lock) {
-                if (activeNetwork == network) {
-                    activeNetwork = null
-                    true
-                } else {
-                    false
-                }
-            }
-            if (shouldClear) {
-                updateFrom(null, null)
+            synchronized(lock) {
+                if (activeNetwork == network) clearNetwork()
             }
         }
 
         override fun onUnavailable() {
-            synchronized(lock) { activeNetwork = null }
-            updateFrom(null, null)
+            synchronized(lock) { clearNetwork() }
         }
+    }
+
+    private fun clearNetwork() {
+        activeNetwork = null
+        capabilities = null
+        activeLinkProperties = null
+        publish()
+    }
+
+    private fun publish() {
+        _availability.value = ConnectivityEvaluator.evaluate(
+            capabilities = capabilities,
+            networkId = activeNetwork?.networkHandle?.toString(),
+            previous = _availability.value,
+            linkProperties = activeLinkProperties,
+        )
     }
 
     fun start() {
@@ -175,39 +224,28 @@ class AndroidConnectivityMonitor(
             if (registered) return
             registered = true
         }
-        // Seed initial state synchronously before the asynchronous callback fires.
-        runCatching {
+        try {
             val current = cm.activeNetwork
-            val caps = current?.let { cm.getNetworkCapabilities(it) }
-            synchronized(lock) { activeNetwork = current }
-            updateFrom(current, caps)
+            synchronized(lock) {
+                activeNetwork = current
+                capabilities = current?.let(cm::getNetworkCapabilities)
+                activeLinkProperties = current?.let(cm::getLinkProperties)
+                publish()
+            }
             cm.registerDefaultNetworkCallback(callback)
-        }.onFailure {
+        } catch (error: RuntimeException) {
             synchronized(lock) { registered = false }
+            throw error
         }
     }
 
     fun stop() {
         val cm = connectivityManager ?: return
-        val wasRegistered = synchronized(lock) {
-            val prev = registered
-            registered = false
-            activeNetwork = null
-            prev
-        }
-        if (wasRegistered) {
-            runCatching { cm.unregisterNetworkCallback(callback) }
-        }
-    }
-
-    private fun updateFrom(network: Network?, capabilities: NetworkCapabilities?) {
         synchronized(lock) {
-            val next = ConnectivityEvaluator.evaluate(
-                capabilities = capabilities,
-                networkId = network?.networkHandle?.toString(),
-                previous = _availability.value,
-            )
-            _availability.value = next
+            if (!registered) return
+            registered = false
+            clearNetwork()
         }
+        cm.unregisterNetworkCallback(callback)
     }
 }
