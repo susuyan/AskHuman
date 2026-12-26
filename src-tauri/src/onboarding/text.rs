@@ -812,9 +812,9 @@ impl Flow<'_> {
         }
     }
 
-    /// The iOS App's name wherever the flow lists it.
+    /// The mobile app's name wherever the flow lists it.
     fn ios_title(&self) -> String {
-        self.t("iOS app", "iOS App")
+        self.t("Mobile app", "手机 App")
     }
 
     /// The iOS App's state: the channel's own, and, once it is enabled and complete, what the
@@ -843,8 +843,8 @@ impl Flow<'_> {
             "[2/3] 远程回答（可选，可跳过）",
         );
         self.say(
-            "While you are away, answer an Agent's question on your phone, in an IM app or the iOS app.",
-            "离开电脑时，也能在手机上收到 Agent 的提问并回复，IM 或 iOS App 均可。",
+            "While you are away, answer an Agent's question on your phone, in an IM app or the mobile app.",
+            "离开电脑时，也能在手机上收到 Agent 的提问并回复，IM 或手机 App 均可。",
         );
         loop {
             let rows = self.deps.channel_rows();
@@ -942,12 +942,12 @@ impl Flow<'_> {
     /// shows), then how to go about it (`docs/specs/setup-ios-guidance.md` §4).
     fn ios_app(&mut self) -> Result<(), String> {
         self.say(
-            "The iOS app takes three steps: ① connect a broker  ② install the app on your iPhone  ③ pair a phone",
-            "iOS App 分三步：① 连接 Broker  ② 在 iPhone 上安装 App  ③ 配对手机",
+            "The mobile app takes three steps: ① connect a broker  ② install the app on your phone  ③ pair a phone",
+            "手机 App 分三步：① 连接 Broker  ② 在手机上安装 App  ③ 配对手机",
         );
         self.say(
-            "You need: an MQTT broker account · an iPhone (iOS 17+, installed via TestFlight)",
-            "需要：MQTT Broker 账号 · iPhone（iOS 17+，通过 TestFlight 安装）",
+            "You need: an MQTT broker account · an iPhone (iOS 17+, TestFlight) or Android phone (Android 8+, APK)",
+            "需要：MQTT Broker 账号 · iPhone（iOS 17+，TestFlight）或 Android 手机（Android 8+，APK）",
         );
         let guide = ios_guide::setup_guide_url(self.lang);
         self.say(&format!("Guide: {guide}"), &format!("指南：{guide}"));
@@ -981,16 +981,16 @@ impl Flow<'_> {
         }
         if !self.deps.ios_row().enabled {
             self.say(
-                "  The iOS app is not enabled, so there is nothing to pair yet: turn it on with `AskHuman channel enable ios`.",
-                "  iOS App 渠道尚未启用，暂时无法配对：可用 `AskHuman channel enable ios` 启用。",
+                "  The mobile app is not enabled, so there is nothing to pair yet: turn it on with `AskHuman channel enable ios`.",
+                "  手机 App 渠道尚未启用，暂时无法配对：可用 `AskHuman channel enable ios` 启用。",
             );
             return Ok(());
         }
         // Configuring was the first step; the phone needs the app before it can pair.
         let join = ios_guide::JOIN_URL;
         self.say(
-            &format!("Next: install AskHuman on your iPhone (open {join} on the phone and install it through TestFlight), then pair."),
-            &format!("下一步：在 iPhone 上安装 AskHuman（用手机打开 {join}，经 TestFlight 安装），再配对。"),
+            &format!("Next: install AskHuman on your phone (open {join} for iOS TestFlight or Android APK), then pair."),
+            &format!("下一步：在手机上安装 AskHuman（打开 {join} 获取 iOS TestFlight 或 Android APK），再配对。"),
         );
         if self.yes_no("Pair a phone now?", "现在配对手机？", false)? {
             // A pairing that does not finish, like a failed test, never stops the flow.
@@ -1188,8 +1188,8 @@ impl Flow<'_> {
                         tasks_started = true;
                         if !any_remote {
                             self.say(
-                                "  No remote channel is set up yet: add an IM channel or the iOS app in Settings, and it works from there.",
-                                "  尚未配置远程渠道：之后到「设置」中添加 IM 渠道或 iOS App 即可使用。",
+                                "  No remote channel is set up yet: add an IM channel or the mobile app in Settings, and it works from there.",
+                                "  尚未配置远程渠道：之后到「设置」中添加 IM 渠道或手机 App 即可使用。",
                             );
                         }
                     }

@@ -452,6 +452,9 @@ pub struct PhoneView {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_override: Option<String>,
+    /// Reported mobile OS (`ios` or `android`), omitted when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     /// `pendingConfirm` or `active`.
     pub state: String,
     pub online: bool,
@@ -1113,17 +1116,21 @@ fn month_of(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// Display names come from the network: keep them short and printable.
-pub(crate) fn sanitize_name(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
+/// Strip control characters and clamp a peer-supplied display name.
+fn clean_name(raw: &str) -> String {
+    raw.chars()
         .filter(|c| !c.is_control())
         .take(64)
         .collect::<String>()
         .trim()
-        .to_string();
+        .to_string()
+}
+
+/// Display names come from the network: keep them short and printable.
+pub(crate) fn sanitize_name(raw: &str) -> String {
+    let cleaned = clean_name(raw);
     if cleaned.is_empty() {
-        "iPhone".to_string()
+        "Phone".to_string()
     } else {
         cleaned
     }
@@ -1488,6 +1495,7 @@ impl Actor {
                     alias_name: p.alias_name.clone(),
                     icon: p.icon.clone(),
                     icon_override: p.icon_override.clone(),
+                    platform: p.platform.clone(),
                     state: match p.state {
                         PhoneState::PendingConfirm => "pendingConfirm",
                         PhoneState::Active => "active",
@@ -2245,14 +2253,21 @@ impl Actor {
             return;
         }
         let now = self.now();
+        let cleaned_name = clean_name(&hello.device_name);
         if let Some(phone) = self.store.state.phone_mut(phone_id) {
             phone.lifecycle_results = hello.lifecycle_results;
+            if !cleaned_name.is_empty() {
+                phone.name = cleaned_name.clone();
+            }
             if let Some(icon) = hello
                 .device_icon
                 .as_deref()
                 .and_then(super::device_icon::normalize)
             {
                 phone.icon = Some(icon.to_string());
+            }
+            if let Some(platform) = hello.platform.as_deref().and_then(wire::normalize_platform) {
+                phone.platform = Some(platform.to_string());
             }
             self.store.save_state();
         }

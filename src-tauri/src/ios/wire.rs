@@ -495,6 +495,8 @@ pub struct Hello {
     pub device_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub lifecycle_results: bool,
     /// The phone merges lean watch frames: a latest text it already holds is sent as a reference
@@ -530,6 +532,16 @@ pub struct Hello {
     pub session_marks: bool,
 }
 msg!(Hello, t::HELLO);
+
+/// Normalize a wire `Hello.platform` value to a known mobile platform, ignoring unknown values
+/// for forward compatibility.
+pub fn normalize_platform(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ios" => Some("ios"),
+        "android" => Some("android"),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2994,6 +3006,7 @@ mod tests {
             app_ver: "1".into(),
             device_name: "phone".into(),
             device_icon: None,
+            platform: None,
             lifecycle_results: true,
             lean_watch,
             lean_agents: false,
@@ -3020,6 +3033,31 @@ mod tests {
         let new: Hello =
             serde_json::from_value(serde_json::to_value(hello(true)).unwrap()).unwrap();
         assert!(new.lean_watch);
+    }
+
+    #[test]
+    fn hello_platform_is_additive_and_normalizes_known_platforms() {
+        let mut hello: Hello = serde_json::from_value(serde_json::json!({
+            "nonce": "n", "proto": PROTO, "appVer": "1", "deviceName": "phone"
+        }))
+        .unwrap();
+        assert_eq!(hello.platform, None);
+        assert!(serde_json::to_value(&hello)
+            .unwrap()
+            .get("platform")
+            .is_none());
+
+        hello.platform = Some("android".into());
+        let encoded = serde_json::to_value(&hello).unwrap();
+        assert_eq!(encoded["platform"], "android");
+        let decoded: Hello = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.platform.as_deref(), Some("android"));
+
+        assert_eq!(normalize_platform("ios"), Some("ios"));
+        assert_eq!(normalize_platform("  iOS "), Some("ios"));
+        assert_eq!(normalize_platform("Android"), Some("android"));
+        assert_eq!(normalize_platform(""), None);
+        assert_eq!(normalize_platform("future-os"), None);
     }
 
     /// Marks are additive: a device that draws them says so in its hello and a Mac that sends them says so in its ack.
@@ -3120,6 +3158,7 @@ mod tests {
             app_ver: "1".into(),
             device_name: "phone".into(),
             device_icon: None,
+            platform: None,
             lifecycle_results: true,
             lean_watch: false,
             lean_agents,

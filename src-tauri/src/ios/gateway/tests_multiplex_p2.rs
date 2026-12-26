@@ -1338,6 +1338,7 @@ async fn peer_mac_keeps_todo_links_and_refs_while_legacy_peer_gets_flattened_tex
         app_ver: "0.21.0".into(),
         device_name: "Legacy Mac".into(),
         device_icon: None,
+        platform: None,
         traffic_usage: false,
         traffic_sync: false,
         lifecycle_results: false,

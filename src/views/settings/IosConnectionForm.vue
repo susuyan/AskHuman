@@ -2,7 +2,7 @@
 // The broker connection (host, ports, user name, password), its test, and the settings that rarely
 // change. One form for step 1 and for the "Connection settings" of a finished setup
 // (docs/specs/ios-setup-experience.md §4.3). The password is always typed here, by the person.
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import DeviceIconPicker from "../../components/DeviceIconPicker.vue";
 import { useSettingsContext } from "./context";
@@ -24,6 +24,7 @@ const {
   testMessage,
   testError,
   testWarnings,
+  testRelayWarning,
   testHint,
   runTest,
   importText,
@@ -34,6 +35,9 @@ const {
 } = injectIosChannel();
 
 const importOpen = ref(false);
+const relayWarningCoversScope = computed(
+  () => !!testRelayWarning.value && /android|安卓|mqtt/i.test(testRelayWarning.value),
+);
 
 async function doImport() {
   await importConnection(t("settings.channels.ios.importDone"));
@@ -115,6 +119,10 @@ async function doImport() {
     <p v-if="testHint" class="ios-test-hint">
       {{ t(`settings.channels.ios.broker.${testHint.broker}.hint.${testHint.kind}`) }}
     </p>
+    <div v-if="testRelayWarning" class="ios-notice ios-relay-warning" data-testid="ios-test-relay-warning">
+      <p>{{ testRelayWarning }}</p>
+      <p v-if="!relayWarningCoversScope" class="ios-subdesc">{{ t("settings.channels.ios.relayWarningNote") }}</p>
+    </div>
     <p v-for="warning in testWarnings" :key="warning" class="result warn">⚠ {{ warning }}</p>
 
     <div v-if="importOpen" class="field ios-import">
@@ -166,6 +174,9 @@ async function doImport() {
         <!-- An empty address still means the public relay, so say so while "own" has none yet. -->
         <p v-if="defaultRelayUrl && relayMode === 'own' && !ios.relayUrl.trim()" class="card-desc ios-relay-pending">
           {{ t("settings.channels.ios.relayOwnEmpty") }}
+        </p>
+        <p v-if="!defaultRelayUrl || relayMode === 'own'" class="card-desc ios-relay-scope">
+          {{ t("settings.channels.ios.relayIosOnlyNote") }}
         </p>
       </div>
       <div class="field">

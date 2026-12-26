@@ -1,10 +1,11 @@
 <script setup lang="ts">
-// The iOS App tile of the wizard's remote page (docs/specs/setup-ios-guidance.md §3). iOS is more
-// work than an IM channel (a broker account, the app from TestFlight, a pairing), so the tile lays
-// the whole road out: three steps with where the person stands, what to prepare, the setup guide,
-// and a prompt to hand the job to an Agent. It only reads. Everything is edited in the iOS card in
-// Settings, which the main button opens (D1); what the tile shows is decided by the same facts and the
-// same function as that card (`deriveIosSetup`), so the two never say different things.
+// The mobile app (iOS & Android) tile of the wizard's remote page (docs/specs/setup-ios-guidance.md §3).
+// Setting up a phone is more work than an IM channel (a broker account, installing the app via TestFlight
+// or APK, and pairing), so the tile lays the whole road out: three steps with where the person stands,
+// what to prepare, the setup guide, and a prompt to hand the job to an Agent. It only reads. Everything
+// is edited in the Multi-Device page in Settings, which the main button opens (D1); what the tile shows
+// is decided by the same facts and the same function as that page (`deriveIosSetup`), so the two never
+// say different things.
 import { computed, nextTick, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { openPath, openSettings } from "../../lib/ipc";

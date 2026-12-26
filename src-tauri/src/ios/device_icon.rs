@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-/// Supported preset device icons, mirrored in Desktop (`src/lib/deviceIcons.ts`) and iOS (`DeviceIcon`).
+/// Supported preset device icons, mirrored in Desktop (`src/lib/deviceIcons.ts`), iOS (`DeviceIcon`), and Android (`DeviceIcon`).
 pub const DEVICE_ICONS: &[&str] = &[
     "macbook",
     "mac-mini",
@@ -17,6 +17,8 @@ pub const DEVICE_ICONS: &[&str] = &[
     "cloud",
     "iphone",
     "ipad",
+    "android",
+    "android-tablet",
 ];
 
 /// Normalize a wire/config icon string to its canonical value, or `None` if empty/unknown.
@@ -185,6 +187,8 @@ mod tests {
         assert_eq!(normalize("  macbook "), Some("macbook"));
         assert_eq!(normalize("iphone"), Some("iphone"));
         assert_eq!(normalize("ipad"), Some("ipad"));
+        assert_eq!(normalize("Android"), Some("android"));
+        assert_eq!(normalize("android-tablet"), Some("android-tablet"));
         assert_eq!(normalize(""), None);
         assert_eq!(normalize("future-robot"), None);
     }

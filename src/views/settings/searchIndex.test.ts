@@ -215,8 +215,8 @@ describe("wording", () => {
   });
 
   it.each([
-    ["en", ["iphone", "broker host", "keep this mac", "multi-mac", "interconnect", "invite", "pause"]],
-    ["zh", ["iPhone", "保持此 Mac", "发送测试问题", "多设备", "互联", "邀请", "暂停"]],
+    ["en", ["iphone", "android", "apk", "broker host", "keep this mac", "multi-mac", "interconnect", "invite", "pause"]],
+    ["zh", ["iPhone", "Android", "安卓", "APK", "保持此 Mac", "发送测试问题", "多设备", "互联", "邀请", "暂停"]],
   ] as const)("finds the multi-device page by what people call it, in %s", (locale, queries) => {
     const entries = build(locale);
     for (const query of queries) {
@@ -227,6 +227,7 @@ describe("wording", () => {
     }
     // The device itself: the page, anchored on its first group.
     expect(find(entries, queries[0]).some((entry) => entry.element === "channel-ios")).toBe(true);
+    expect(find(entries, queries[1]).some((entry) => entry.element === "channel-ios")).toBe(true);
   });
 
   it.each([

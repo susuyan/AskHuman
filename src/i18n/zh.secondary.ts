@@ -14,6 +14,8 @@ export default {
     cloud: "云主机",
     iphone: "iPhone",
     ipad: "iPad",
+    android: "Android 手机",
+    "android-tablet": "Android 平板",
   },
   settings: {
     preferenceSync: "偏好同步",
@@ -208,7 +210,7 @@ export default {
       noteAlertTip: "适用于本机发出的留言和离开汇报。关闭时，桌面保留弹跳和未读提示，不响铃、不前置已有窗口。iOS 不弹跳、不震动，后台静默投递。开启后各端跟随提问提醒设置。",
       agentNotesTitle: "Agent 留言",
       agentNotesDesc:
-        "允许 Agent 发送无需回答的留言（AskHuman --no-reply，MCP 为 no_reply: true）并继续执行任务。留言在作答窗口、iPhone App 和 IM 渠道中显示为「无需回复」卡片，也可以回复。Agent 在会话开始时读取此选项，因此仅对开启之后新启动的会话生效。默认开启；关闭时 Cursor 离开汇报沿用之前的卡片，排队的消息仍在 Agent 下一次调用工具时送达。",
+        "允许 Agent 发送无需回答的留言（AskHuman --no-reply，MCP 为 no_reply: true）并继续执行任务。留言在作答窗口、手机 App 和 IM 渠道中显示为「无需回复」卡片，也可以回复。Agent 在会话开始时读取此选项，因此仅对开启之后新启动的会话生效。默认开启；关闭时 Cursor 离开汇报沿用之前的卡片，排队的消息仍在 Agent 下一次调用工具时送达。",
       verticalQuestionsTitle: "多问题纵向同时显示",
       verticalQuestionsDesc:
         "提出多个问题时，纵向平铺同时显示所有问题（当前题高亮、滚动/悬停切换、快捷键导航）。关闭时为旧版「一次显示一个问题、上一步/下一步切换」。",
@@ -545,7 +547,7 @@ export default {
     },
     agentTasks: {
       title: "允许从手机 / IM 创建 Agent 任务",
-      description: "在 iPhone App 中点击「新任务」，或在 IM 中发送 /new（Slack 使用 !new），选择工作目录与 Agent 后，这台电脑会新建一个 Agent 会话：在系统终端窗口中，或在 Codex / Cursor 的桌面 App 中。允许后，后台服务将保持常驻，并安装开机自启登录项。",
+      description: "在手机 App 中点击「新任务」，或在 IM 中发送 /new（Slack 使用 !new），选择工作目录与 Agent 后，这台电脑会新建一个 Agent 会话：在系统终端窗口中，或在 Codex / Cursor 的桌面 App 中。允许后，后台服务将保持常驻，并安装开机自启登录项。",
       channelStuck: "暂无可从手机启动的 Agent，展开查看缺少的条件。",
       permission: "权限选择",
       permissionAsk: "每次询问",
@@ -658,14 +660,14 @@ export default {
     },
     channels: {
       ios: {
-        title: "多设备互联（iOS & Mac）",
+        title: "多设备互联（iOS、Android 与 Mac）",
         // Shown instead of `desc` when this build has a public relay built in.
         start: "开始设置",
         agentButton: "交给 Agent 配置",
         agentCaption: "将以下内容发送给 Agent：",
         agentCopy: "复制",
         agentCopied: "已复制",
-        agentPrompt: "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
+        agentPrompt: "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
         stepsTitle: "设置步骤",
         stepsDone: "已完成",
         stepsShow: "查看设置步骤",
@@ -673,7 +675,7 @@ export default {
         stepsNext: "下一步",
         step: {
           broker: "连接 Broker",
-          app: "安装 iPhone App",
+          app: "安装手机端",
           pair: "配对手机",
         },
         stepSummary: {
@@ -778,23 +780,33 @@ export default {
           },
         },
         app: {
+          platformLabel: "手机平台",
+          platformIos: "iOS",
+          platformAndroid: "Android",
           install: "在 iPhone 上安装 **TestFlight**。",
           join: "扫描二维码，在 TestFlight 中接受邀请并安装 AskHuman。",
           open: "打开 AskHuman，允许通知。",
           requires: "需要 iOS 17 或更高版本。",
+          android: {
+            install: "从 GitHub Releases 下载并安装最新 **APK**（用手机扫码或打开下方链接）。",
+            open: "打开 AskHuman，允许通知。",
+            keepalive: "保持**后台保活**开启，即可通过 MQTT 加密长连实时收到提醒（无需 Google Play 或 FCM）。",
+            requires: "需要 Android 8.0 或更高版本，无需推送中继。",
+            adbHint: "开发者提示：本地 USB 安装可执行 `adb install -r app-release.apk`。",
+          },
           copyLink: "复制链接",
           linkCopied: "已复制",
           openLink: "在浏览器中打开 ↗",
           done: "已安装，下一步",
         },
-        pairHelp: "点击「配对新手机」，在手机上打开 AskHuman →「Mac」页 →「添加 Mac」并扫描二维码；两边的确认码一致后，点击「允许」。",
+        pairHelp: "点击「配对新手机」，在手机上打开 AskHuman →「配对 Mac」（或「Mac」页 →「添加 / 配对 Mac」）并扫描二维码；两边的确认码一致后，点击「允许」。",
         host: "主机",
         hostPlaceholder: "例如 xxxx.ala.cn-hangzhou.emqxsl.cn",
         port: "TLS 端口",
         wsPort: "WSS 端口",
         username: "用户名",
         password: "密码",
-        moreSettings: "更多设置：推送中继、本机显示名",
+        moreSettings: "更多设置：iOS 推送中继、本机显示名",
         relayUrl: "推送中继地址",
         relayTitle: "推送中继",
         relayPublic: "使用公共中继",
@@ -802,7 +814,11 @@ export default {
         relayOwnPlaceholder: "自己部署的中继地址（HTTPS）",
         relayOwnEmpty: "未填写地址，当前仍使用公共中继。",
         relayPublicNote:
-          "公共中继仅转发推送：不保存任何数据，也无法读取问题与答案的内容。自行编译、Bundle ID 不同的 App 无法使用公共中继，请选择「使用自建中继」。",
+          "公共中继仅转发推送：不保存任何数据，也无法读取问题与答案的内容。它仅用于 iOS APNs 后台推送；Android 通过 MQTT 实时保活即时提醒，关联 Mac 也直接通过 MQTT 通信。自行编译、Bundle ID 不同的 iOS App 无法使用公共中继，请选择「使用自建中继」。",
+        relayIosOnlyNote:
+          "仅用于 iOS APNs 后台推送；Android 通过 MQTT 实时保活即时提醒，关联 Mac 也直接通过 MQTT 通信。",
+        relayWarningNote:
+          "推送中继仅影响 iOS 后台推送；Android 实时连接与 Mac 互联直接通过 MQTT Broker 通信，不受影响。",
         macName: "本机显示名",
         macNamePlaceholder: "留空使用电脑名称",
         macIcon: "本机图标",
@@ -819,7 +835,7 @@ export default {
         alertAfterNow: "立即",
         alertAfterCustom: "{value}（自定义）",
         alertAfterHint:
-          "问题提出后会立即同步到手机 App。仅当 Mac 的键盘和鼠标空闲达到所选时长后才发送手机通知，每个问题最多通知一次；选择「立即」则立刻通知。",
+          "问题提出后会立即同步到手机 App。iOS 端仅当 Mac 的键盘和鼠标空闲达到所选时长后才发送 APNs 推送通知，每个问题最多通知一次；选择「立即」则立刻通知。Android 端通过 MQTT 实时保活立即提醒。",
         macIdle: "Mac 已空闲 {time}",
         duration: {
           seconds: "{n} 秒",
@@ -842,6 +858,9 @@ export default {
         noDevices: "暂无已配对的手机。",
         online: "在线",
         offline: "离线",
+        liveLink: "实时连接",
+        pushReady: "推送就绪",
+        phoneFallback: "手机",
         lastSeen: "最近在线 {time}",
         never: "从未在线",
         pushGone: "推送已失效，需要在手机上重新打开 App",
@@ -1182,7 +1201,7 @@ export default {
     remote: {
       title: "远程回答",
       optional: "可选",
-      lead: "离开电脑时，可在手机上收到 Agent 的提问并回复，支持 IM 或 iOS App。请选择常用的渠道进行配置，也可以先跳过。",
+      lead: "离开电脑时，可在手机上收到 Agent 的提问并回复，支持 IM 或手机 App。请选择常用的渠道进行配置，也可以先跳过。",
       needs: "需要 {items}",
       skipNote: "此步骤可以跳过，之后可随时在「设置 → 远程控制」中添加。",
       prepare: "先在平台上准备",
@@ -1190,14 +1209,14 @@ export default {
       configure: "配置",
       edit: "编辑",
       back: "返回渠道列表",
-      ios: "iOS App",
-      // The iOS App tile: its three steps are the settings card's own (`settings.channels.ios.step.*`),
+      ios: "手机 App（iOS / Android）",
+      // The mobile app tile: its three steps are the settings card's own (`settings.channels.ios.step.*`),
       // so the words below only add the one-line hints and the labels the card does not have.
       iosTile: {
-        needsItems: "MQTT Broker 账号 · iPhone（iOS 17+，通过 TestFlight 安装）",
+        needsItems: "MQTT Broker 账号 · iPhone（iOS 17+）或 Android 手机（Android 8.0+）",
         cap: {
           broker: "注册服务商账号并填入",
-          app: "通过 TestFlight 安装",
+          app: "TestFlight（iOS）或 APK（Android）",
           pair: "扫码并核对确认码",
         },
         await: "待配对手机",

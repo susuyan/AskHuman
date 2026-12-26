@@ -2137,10 +2137,12 @@ export interface IosPhone {
   phoneId: string;
   name: string;
   aliasName?: string;
-  /** Peer-reported device icon (e.g. `iphone`, `ipad`). */
+  /** Peer-reported device icon (e.g. `iphone`, `ipad`, `android`, `android-tablet`). */
   icon?: string | null;
   /** Local manual override for this phone's icon on this machine. */
   iconOverride?: string | null;
+  /** Peer-reported mobile platform (`ios` | `android`); omitted for legacy clients. */
+  platform?: "ios" | "android" | null;
   /** `pendingConfirm` | `active` */
   state: string;
   online: boolean;
@@ -2292,10 +2294,12 @@ export interface IosConnectionFields {
   relayUrl: string;
 }
 
-/** 「测试连接」成功：说明加上「能用但值得看一眼」的警告（不挡保存与配对）。 */
+/** Successful connection test result, with optional non-blocking warnings. */
 export interface IosTestResult {
   message: string;
   warnings: string[];
+  /** Non-blocking warning when the MQTT broker succeeded but the optional iOS APNs push relay failed. */
+  relayWarning?: string;
 }
 
 /**

@@ -524,8 +524,8 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         "cli.notAFile" => pick(lang, "not a file: {path}", "不是文件: {path}"),
         "cli.oversizedIosAttachment" => pick(
             lang,
-            "Warning: {name} ({size} MiB) exceeds the iOS limit of {limit} MiB and can only be viewed on desktop.",
-            "警告：{name}（{size} MiB）超过 iOS 的 {limit} MiB 限制，仅可在桌面端查看。",
+            "Warning: {name} ({size} MiB) exceeds the mobile limit of {limit} MiB and can only be viewed on desktop.",
+            "警告：{name}（{size} MiB）超过手机端的 {limit} MiB 限制，仅可在桌面端查看。",
         ),
 
         // —— 图片落盘错误 ——
@@ -1532,23 +1532,23 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
         ),
         "cmd.iosRelayOk" => pick(
             lang,
-            "The relay answered in {ms} ms and can send pushes.",
-            "中继在 {ms} ms 内响应，可以发送推送。",
+            "The iOS push relay answered in {ms} ms and can send pushes.",
+            "iOS 推送中继在 {ms} ms 内响应，可以发送推送。",
         ),
         "cmd.iosRelayNone" => pick(
             lang,
-            "No relay address is set, so the phone gets no push notifications while the app is closed.",
-            "未填写中继地址，App 不在前台时手机收不到推送通知。",
+            "No iOS push relay address is set (iOS gets no background push notifications; Android & Mac-to-Mac work over MQTT directly).",
+            "未填写 iOS 推送中继地址（iOS 后台收不到推送；Android 与 Mac 互联直接通过 MQTT 工作）。",
         ),
         "cmd.iosRelayNoApns" => pick(
             lang,
-            "The broker works and the relay answered in {ms} ms, but the relay has no APNs key configured, so it cannot send pushes.",
-            "Broker 正常，中继也在 {ms} ms 内响应，但中继未配置 APNs 密钥，无法发送推送。",
+            "The iOS push relay answered in {ms} ms, but has no APNs key configured. This only affects iOS background push notifications; Android & Mac-to-Mac work over MQTT directly.",
+            "iOS 推送中继在 {ms} ms 内响应，但未配置 APNs 密钥。这只影响 iOS 后台推送；Android 与 Mac 互联直接通过 MQTT 工作。",
         ),
         "cmd.iosRelayFailed" => pick(
             lang,
-            "The broker works, but the relay check failed: {error}",
-            "Broker 正常，但中继检查失败：{error}",
+            "iOS push relay check failed ({error}). This only affects iOS background push notifications; Android & Mac-to-Mac work over MQTT directly.",
+            "iOS 推送中继检查失败（{error}）。这只影响 iOS 后台推送；Android 与 Mac 互联直接通过 MQTT 工作。",
         ),
 
         // —— 钉钉测试连接 / 自动识别（commands.dingtalk_test / dingtalk_detect_*）——

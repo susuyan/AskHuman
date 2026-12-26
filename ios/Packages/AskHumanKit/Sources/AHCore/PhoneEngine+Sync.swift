@@ -62,6 +62,7 @@ extension PhoneEngine {
         let hello = Hello(
             nonce: nonce, appVer: config.appVersion, deviceName: config.deviceName,
             deviceIcon: DeviceIcon(wireValue: config.deviceIcon)?.rawValue,
+            platform: "ios",
             lifecycleResults: true, trafficUsage: true,
             leanWatch: true, leanAgents: true, compression: true, binary: true, inlineSnapshot: true, inlineAssets: true,
             messageRefs: true, sessionMarks: true

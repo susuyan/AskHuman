@@ -6,10 +6,11 @@
 import { describe, expect, it } from "vitest";
 import wikiEn from "../../../docs/wiki/ios-broker.en.md?raw";
 import wikiZh from "../../../docs/wiki/ios-broker.md?raw";
+import androidGradle from "../../../android/app/build.gradle.kts?raw";
 import iosProject from "../../../ios/project.yml?raw";
 import { i18n } from "../../i18n";
 import { IOS_BROKERS, brokerPreset } from "./iosBrokers";
-import { IOS_JOIN_URL } from "./iosLinks";
+import { ANDROID_DOWNLOAD_URL, IOS_JOIN_URL } from "./iosLinks";
 
 const WIKI = { zh: wikiZh, en: wikiEn };
 const LOCALES = ["zh", "en"] as const;
@@ -121,14 +122,20 @@ describe("the figures of the hosted services", () => {
 });
 
 describe("what the card asks of the phone and the app", () => {
-  it("names the iOS version the app supports", () => {
+  it("names the iOS and Android versions the apps support", () => {
     expect(iosProject).toMatch(/deploymentTarget:\s*\n\s*iOS: "17\.0"/);
     expect(text("app.requires", "en")).toContain("iOS 17");
     expect(text("app.requires", "zh")).toContain("iOS 17");
+
+    // API 26 corresponds to Android 8.0.
+    expect(androidGradle).toMatch(/minSdk\s*=\s*26/);
+    expect(text("app.android.requires", "en")).toContain("Android 8.0");
+    expect(text("app.android.requires", "zh")).toContain("Android 8.0");
   });
 
-  it("sends the phone to the landing page of the Pages site, which carries the invitation link", () => {
+  it("points iOS to the Pages landing site and Android to GitHub Releases", () => {
     expect(IOS_JOIN_URL).toBe("https://naituw.github.io/AskHuman/");
+    expect(ANDROID_DOWNLOAD_URL).toBe("https://github.com/Naituw/AskHuman/releases/latest");
   });
 
   it("uses the commands the Agent prompt names", () => {

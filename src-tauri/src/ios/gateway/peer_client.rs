@@ -514,6 +514,7 @@ impl Actor {
                 app_ver: env!("CARGO_PKG_VERSION").into(),
                 device_name: self.mac_name(),
                 device_icon: Some(self.mac_icon().to_string()),
+                platform: None,
                 traffic_usage: false,
                 traffic_sync: false,
                 lifecycle_results: false,

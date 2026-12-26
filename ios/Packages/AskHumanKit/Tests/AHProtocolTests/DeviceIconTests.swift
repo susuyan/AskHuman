@@ -3,7 +3,7 @@ import XCTest
 
 final class DeviceIconTests: XCTestCase {
     func testCanonicalCasesAndSFSymbols() {
-        XCTAssertEqual(DeviceIcon.allCases.count, 10)
+        XCTAssertEqual(DeviceIcon.allCases.count, 12)
         XCTAssertEqual(DeviceIcon.macbook.sfSymbol, "laptopcomputer")
         XCTAssertEqual(DeviceIcon.macMini.sfSymbol, "macmini")
         XCTAssertEqual(DeviceIcon.macStudio.sfSymbol, "macstudio")
@@ -14,11 +14,15 @@ final class DeviceIconTests: XCTestCase {
         XCTAssertEqual(DeviceIcon.cloud.sfSymbol, "cloud")
         XCTAssertEqual(DeviceIcon.iphone.sfSymbol, "iphone")
         XCTAssertEqual(DeviceIcon.ipad.sfSymbol, "ipad")
+        XCTAssertEqual(DeviceIcon.android.sfSymbol, "apps.iphone")
+        XCTAssertEqual(DeviceIcon.androidTablet.sfSymbol, "apps.ipad")
     }
 
     func testWireValueNormalizationAndFallback() {
         XCTAssertEqual(DeviceIcon(wireValue: "  Mac-Studio\n"), .macStudio)
         XCTAssertEqual(DeviceIcon(wireValue: "ipad"), .ipad)
+        XCTAssertEqual(DeviceIcon(wireValue: "Android"), .android)
+        XCTAssertEqual(DeviceIcon(wireValue: "android-tablet"), .androidTablet)
         XCTAssertNil(DeviceIcon(wireValue: ""))
         XCTAssertNil(DeviceIcon(wireValue: "future-device"))
         XCTAssertNil(DeviceIcon(wireValue: nil))
@@ -29,16 +33,28 @@ final class DeviceIconTests: XCTestCase {
     }
 
     func testWireMessagesCarryOptionalIconFields() throws {
-        let hello = Hello(nonce: "n1", appVer: "1.0", deviceName: "My iPad", deviceIcon: "ipad")
+        let hello = Hello(nonce: "n1", appVer: "1.0", deviceName: "My iPad", deviceIcon: "ipad", platform: "ios")
         let encoded = try JSONEncoder().encode(hello)
         let decoded = try JSONDecoder().decode(Hello.self, from: encoded)
         XCTAssertEqual(decoded.deviceIcon, "ipad")
+        XCTAssertEqual(decoded.platform, "ios")
+
+        let androidHello = Hello(
+            nonce: "n2", appVer: "1.0", deviceName: "Demo Android", deviceIcon: "android", platform: "android"
+        )
+        let encodedAndroid = try JSONEncoder().encode(androidHello)
+        let decodedAndroid = try JSONDecoder().decode(Hello.self, from: encodedAndroid)
+        XCTAssertEqual(decodedAndroid.deviceIcon, "android")
+        XCTAssertEqual(decodedAndroid.platform, "android")
 
         let legacyHello = try JSONDecoder().decode(
             Hello.self,
             from: Data(#"{"nonce":"n1","proto":1,"appVer":"1.0","deviceName":"Phone"}"#.utf8)
         )
         XCTAssertNil(legacyHello.deviceIcon)
+        XCTAssertNil(legacyHello.platform)
+        let reencodedLegacy = try AHJSON.tree(legacyHello)
+        XCTAssertNil(reencodedLegacy["platform"])
 
         let info = try JSONDecoder().decode(
             MacInfo.self,

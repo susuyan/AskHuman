@@ -1127,12 +1127,12 @@ fn pair(args: &[String], lang: Lang) -> Result<(), String> {
                         lang,
                         &format!(
                             "\n\"{}\" wants to pair. Confirm that the app shows this code: {}",
-                            pairing.phone_name.as_deref().unwrap_or("iPhone"),
+                            pairing.phone_name.as_deref().unwrap_or("Phone"),
                             pairing.sas.as_deref().unwrap_or("?")
                         ),
                         &format!(
                             "\n「{}」请求配对。请确认 App 上显示的确认码一致：{}",
-                            pairing.phone_name.as_deref().unwrap_or("iPhone"),
+                            pairing.phone_name.as_deref().unwrap_or("手机"),
                             pairing.sas.as_deref().unwrap_or("?")
                         ),
                     )
@@ -1366,7 +1366,7 @@ pub(crate) fn apply_connection(cfg: &mut AppConfig, text: &str) -> Result<(), St
 pub(crate) fn help(lang: Lang) -> String {
     cfgio::t(
         lang,
-        "AskHuman channel ios — the iOS app channel\n\
+        "AskHuman channel ios — the mobile app (iOS & Android) and multi-device channel\n\
 \n\
   channel ios --agent-guide          Setup guide for an Agent, with the current state\n\
   channel ios status [--json]        Broker connection, devices and pending requests\n\
@@ -1383,8 +1383,8 @@ pub(crate) fn help(lang: Lang) -> String {
 \n\
   Broker settings: AskHuman channel set ios --host <h> --username <u>\n\
                    --password-{env <VAR>|file <path>|stdin}  (or --connection-{env|file|stdin})\n\
-  Push relay:      the public relay is used unless you add --relay-url <url> (your own)",
-        "AskHuman channel ios —— iOS App 渠道\n\
+  iOS push relay:  the public relay is used unless you add --relay-url <url> (your own; iOS only)",
+        "AskHuman channel ios —— 手机 App（iOS 与 Android）与多设备互联渠道\n\
 \n\
   channel ios --agent-guide          给 Agent 的配置指南（含当前状态）\n\
   channel ios status [--json]        Broker 连接、设备与待回答请求\n\
@@ -1401,7 +1401,7 @@ pub(crate) fn help(lang: Lang) -> String {
 \n\
   Broker 设置: AskHuman channel set ios --host <主机> --username <用户名>\n\
                --password-{env <变量>|file <路径>|stdin}（或 --connection-{env|file|stdin}）\n\
-  推送中继:    默认用公共中继；用自己部署的再加 --relay-url <地址>",
+  iOS 推送中继: 默认用公共中继；用自己部署的再加 --relay-url <地址>（仅 iOS 后台推送需要）",
     )
 }
 
@@ -1421,6 +1421,7 @@ mod tests {
             alias_name: alias.map(str::to_string),
             icon: None,
             icon_override: None,
+            platform: None,
             state: "active".into(),
             online: true,
             foreground: false,

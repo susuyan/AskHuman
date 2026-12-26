@@ -435,6 +435,8 @@ export function useIosChannel() {
   // Things that work but deserve a look (the account can reach outside its own namespace): shown under
   // the result, never blocking.
   const testWarnings = ref<string[]>([]);
+  // Non-blocking warning when the broker works but the optional iOS APNs push relay failed.
+  const testRelayWarning = ref<string | null>(null);
   // A hint for the service the test ran against, for the failures a wrong setting causes there.
   const testHint = ref<{ broker: IosBrokerId; kind: IosTestHintKind } | null>(null);
 
@@ -451,6 +453,7 @@ export function useIosChannel() {
     testing.value = true;
     testMessage.value = null;
     testWarnings.value = [];
+    testRelayWarning.value = null;
     testHint.value = null;
     const c = ios.value;
     // The service is read now: the form may change while the test runs.
@@ -466,6 +469,7 @@ export function useIosChannel() {
       });
       testMessage.value = result.message;
       testWarnings.value = result.warnings ?? [];
+      testRelayWarning.value = result.relayWarning?.trim() || null;
       testError.value = false;
       // The gateway is about to connect with these settings: do not wait for the next poll to say so.
       refreshSoon();
@@ -473,6 +477,7 @@ export function useIosChannel() {
       const failure = asTestError(e);
       testMessage.value = failure.message;
       testWarnings.value = failure.warnings;
+      testRelayWarning.value = null;
       testHint.value = isHintKind(failure.kind) ? { broker: service, kind: failure.kind } : null;
       testError.value = true;
     } finally {
@@ -574,6 +579,7 @@ export function useIosChannel() {
     testMessage,
     testError,
     testWarnings,
+    testRelayWarning,
     testHint,
     runTest,
     importText,

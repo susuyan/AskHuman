@@ -57,15 +57,31 @@ function phoneName(phone: IosPhone): string {
   return phone.aliasName || phone.name;
 }
 
+function isAndroidPhone(phone: IosPhone): boolean {
+  if (phone.platform === "android") return true;
+  if (phone.platform === "ios") return false;
+  return phone.icon === "android" || phone.icon === "android-tablet";
+}
+
 function lastSeenText(phone: IosPhone): string {
-  if (phone.online) return t("settings.channels.ios.online");
-  if (!phone.lastSeenAt) return t("settings.channels.ios.never");
-  return t("settings.channels.ios.lastSeen", {
-    time: new Date(phone.lastSeenAt).toLocaleString(),
-  });
+  const base = phone.online
+    ? t("settings.channels.ios.online")
+    : phone.lastSeenAt
+      ? t("settings.channels.ios.lastSeen", {
+          time: new Date(phone.lastSeenAt).toLocaleString(),
+        })
+      : t("settings.channels.ios.never");
+  if (isAndroidPhone(phone)) {
+    return phone.online ? `${base} · ${t("settings.channels.ios.liveLink")}` : base;
+  }
+  if (phone.push === "ok") {
+    return `${base} · ${t("settings.channels.ios.pushReady")}`;
+  }
+  return base;
 }
 
 function pushWarning(phone: IosPhone): string {
+  if (isAndroidPhone(phone)) return "";
   if (phone.push === "gone") return t("settings.channels.ios.pushGone");
   if (phone.push === "error") return t("settings.channels.ios.pushError");
   return "";
@@ -108,7 +124,7 @@ function pushWarning(phone: IosPhone): string {
       </template>
       <template v-else-if="livePairing.stage === 'pending'">
         <p class="ios-pair-title">
-          {{ t("settings.channels.ios.pairConfirmTitle", { name: livePairing.phoneName || "iPhone" }) }}
+          {{ t("settings.channels.ios.pairConfirmTitle", { name: livePairing.phoneName || t("settings.channels.ios.phoneFallback") }) }}
         </p>
         <p class="card-desc">{{ t("settings.channels.ios.pairConfirmDesc") }}</p>
         <p class="ios-sas">{{ sasText }}</p>
@@ -141,7 +157,7 @@ function pushWarning(phone: IosPhone): string {
         :model-value="phone.iconOverride ?? ''"
         :default-icon="phone.icon ?? null"
         default-kind="reported"
-        fallback="iphone"
+        :fallback="isAndroidPhone(phone) ? 'android' : 'iphone'"
         :testid="`phone-icon-picker-${phone.phoneId}`"
         @select="setPhoneIcon(phone.phoneId, $event)"
       />

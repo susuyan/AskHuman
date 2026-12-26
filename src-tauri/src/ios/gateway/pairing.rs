@@ -283,6 +283,7 @@ impl Actor {
             alias_name: None,
             icon: None,
             icon_override: None,
+            platform: None,
             created_at: now,
             last_seen_at: now,
             state: PhoneState::PendingConfirm,

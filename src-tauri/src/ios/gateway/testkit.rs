@@ -1812,6 +1812,7 @@ impl TestPhone {
             app_ver: "1.0".into(),
             device_name: "Test iPhone".into(),
             device_icon: None,
+            platform: None,
             lifecycle_results: true,
             lean_watch: self.lean_watch,
             lean_agents: self.lean_agents,

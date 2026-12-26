@@ -956,7 +956,7 @@ fn leaving_remote_answering_with_no_channel_enabled_counts_as_skipped() {
     assert!(said.contains("2) Slack"), "{said}");
     assert!(said.contains("3) DingTalk"), "{said}");
     assert!(said.contains("4) Feishu"), "{said}");
-    assert!(said.contains("5) iOS app"), "{said}");
+    assert!(said.contains("5) Mobile app"), "{said}");
     assert!(said.contains("not configured"));
 }
 
@@ -1054,7 +1054,7 @@ fn ios_lines(io: &FakeIo) -> Vec<String> {
     io.said
         .iter()
         .map(|line| squeezed(line))
-        .filter(|line| line.starts_with("5) iOS app"))
+        .filter(|line| line.starts_with("5) Mobile app"))
         .collect()
 }
 
@@ -1159,12 +1159,12 @@ fn choosing_the_ios_app_shows_the_path_then_configures_tests_and_pairs() {
 
     // What the GUI tile shows, first: the three steps, what to prepare, the guide.
     assert!(
-        said.contains("The iOS app takes three steps: ① connect a broker  ② install the app on your iPhone  ③ pair a phone"),
+        said.contains("The mobile app takes three steps: ① connect a broker  ② install the app on your phone  ③ pair a phone"),
         "{said}"
     );
     assert!(
         said.contains(
-            "You need: an MQTT broker account · an iPhone (iOS 17+, installed via TestFlight)"
+            "You need: an MQTT broker account · an iPhone (iOS 17+, TestFlight) or Android phone (Android 8+, APK)"
         ),
         "{said}"
     );
@@ -1191,7 +1191,7 @@ fn choosing_the_ios_app_shows_the_path_then_configures_tests_and_pairs() {
 
     // Configuring was only the first step: the phone needs the app before it can pair.
     let reminder = said
-        .find("Next: install AskHuman on your iPhone (open https://naituw.github.io/AskHuman/ on the phone and install it through TestFlight), then pair.")
+        .find("Next: install AskHuman on your phone (open https://naituw.github.io/AskHuman/ for iOS TestFlight or Android APK), then pair.")
         .unwrap_or_else(|| panic!("no install reminder in {said}"));
     assert!(
         said.find("✓ The test went through.").unwrap() < reminder,
@@ -1199,13 +1199,13 @@ fn choosing_the_ios_app_shows_the_path_then_configures_tests_and_pairs() {
     );
     assert!(io.prompted("Pair a phone now?"));
 
-    // The list that follows shows the phone, and an enabled iOS App decides the remote domain.
+    // The list that follows shows the phone, and an enabled mobile app decides the remote domain.
     assert_eq!(
         ios_lines(&io).last().map(String::as_str),
-        Some("5) iOS app enabled · 1 phone")
+        Some("5) Mobile app enabled · 1 phone")
     );
     assert!(!deps.called("skipped remote"), "{:?}", deps.calls);
-    assert!(said.contains("Remote answering: iOS app"), "{said}");
+    assert!(said.contains("Remote answering: Mobile app"), "{said}");
 }
 
 #[test]
@@ -1219,7 +1219,7 @@ fn declining_the_test_and_the_pairing_says_where_to_pair_later() {
     let said = io.said();
     // The reminder is about the phone, so it comes whether or not the pairing happens now.
     assert!(
-        said.contains("Next: install AskHuman on your iPhone"),
+        said.contains("Next: install AskHuman on your phone"),
         "{said}"
     );
     assert!(
@@ -1231,7 +1231,7 @@ fn declining_the_test_and_the_pairing_says_where_to_pair_later() {
     // The gateway cannot be asked: the row says no more than "enabled".
     assert_eq!(
         ios_lines(&io).last().map(String::as_str),
-        Some("5) iOS app enabled")
+        Some("5) Mobile app enabled")
     );
 }
 
@@ -1252,7 +1252,7 @@ fn a_pairing_that_does_not_finish_is_reported_and_the_flow_goes_on() {
     );
     // The channel is on all the same.
     assert!(!deps.called("skipped remote"), "{:?}", deps.calls);
-    assert!(said.contains("Remote answering: iOS app"), "{said}");
+    assert!(said.contains("Remote answering: Mobile app"), "{said}");
 }
 
 #[test]
@@ -1278,7 +1278,7 @@ fn the_agent_option_prints_the_prompt_and_changes_nothing() {
     assert_eq!(code, 0, "{:?}", io.noted);
     // The prompt of the settings card, a line to a line, so it copies cleanly.
     for line in [
-        "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:",
+        "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked Macs). First run:",
         "AskHuman channel ios --agent-guide",
         "Then follow the steps it prints.",
     ] {
@@ -1298,7 +1298,10 @@ fn the_agent_option_prints_the_prompt_and_changes_nothing() {
     assert!(!deps.config.channels.ios.enabled);
     assert_eq!(
         ios_lines(&io),
-        ["5) iOS app not configured", "5) iOS app not configured"]
+        [
+            "5) Mobile app not configured",
+            "5) Mobile app not configured"
+        ]
     );
     assert!(
         deps.called("skipped remote"),
@@ -1313,15 +1316,15 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
     assert_eq!(run(Lang::Zh, &mut io, &mut deps), 0);
     let said = io.said();
     assert!(
-        said.contains("离开电脑时，也能在手机上收到 Agent 的提问并回复，IM 或 iOS App 均可。"),
+        said.contains("离开电脑时，也能在手机上收到 Agent 的提问并回复，IM 或手机 App 均可。"),
         "{said}"
     );
     assert!(
-        said.contains("iOS App 分三步：① 连接 Broker  ② 在 iPhone 上安装 App  ③ 配对手机"),
+        said.contains("手机 App 分三步：① 连接 Broker  ② 在手机上安装 App  ③ 配对手机"),
         "{said}"
     );
     assert!(
-        said.contains("需要：MQTT Broker 账号 · iPhone（iOS 17+，通过 TestFlight 安装）"),
+        said.contains("需要：MQTT Broker 账号 · iPhone（iOS 17+，TestFlight）或 Android 手机（Android 8+，APK）"),
         "{said}"
     );
     assert!(
@@ -1333,7 +1336,7 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
         "{said}"
     );
     for line in [
-        "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：",
+        "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联 Mac）。先运行：",
         "AskHuman channel ios --agent-guide",
         "然后按输出的步骤做。",
     ] {
@@ -1359,7 +1362,7 @@ fn backing_out_of_the_ios_app_changes_nothing_and_a_wrong_answer_asks_again() {
     assert_eq!(
         io.said
             .iter()
-            .filter(|line| line.starts_with("The iOS app takes three steps"))
+            .filter(|line| line.starts_with("The mobile app takes three steps"))
             .count(),
         1
     );
@@ -1391,7 +1394,7 @@ fn an_ios_app_left_incomplete_is_neither_tested_nor_paired() {
     assert!(!io.prompted("Pair a phone now?"));
     assert_eq!(
         ios_lines(&io).last().map(String::as_str),
-        Some("5) iOS app enabled, incomplete")
+        Some("5) Mobile app enabled, incomplete")
     );
     assert!(!deps.called("skipped remote"), "it is enabled");
 }
@@ -1413,7 +1416,7 @@ fn an_ios_app_the_person_leaves_off_is_tested_but_not_paired() {
         .contains("turn it on with `AskHuman channel enable ios`"));
     assert_eq!(
         ios_lines(&io).last().map(String::as_str),
-        Some("5) iOS app configured, not enabled")
+        Some("5) Mobile app configured, not enabled")
     );
     assert!(deps.called("skipped remote"), "nothing is enabled");
 }
@@ -1430,7 +1433,7 @@ fn an_ios_app_enabled_earlier_keeps_the_remote_domain_from_being_skipped() {
     // apply, style | leave | icon, keep-alive
     let (code, io) = run_en(&mut deps, &["", "", "s", "", ""]);
     assert_eq!(code, 0, "{:?}", io.noted);
-    assert_eq!(ios_lines(&io), ["5) iOS app enabled · 2 phones"]);
+    assert_eq!(ios_lines(&io), ["5) Mobile app enabled · 2 phones"]);
     assert!(!deps.called("skipped remote"), "{:?}", deps.calls);
 }
 
@@ -1572,7 +1575,9 @@ fn the_question_lists_the_channels_and_agents_it_covers_with_the_set_up_ones_fir
     let said = squeezed(&io.said());
     // The phone app first, then the IM channels; the ones that are not set up are marked.
     assert!(
-        said.contains("Channels: iOS app, Slack; usable once set up: Telegram, DingTalk, Feishu"),
+        said.contains(
+            "Channels: Mobile app, Slack; usable once set up: Telegram, DingTalk, Feishu"
+        ),
         "{said}"
     );
     // Step 1 just connected Cursor and Claude Code. Every family the platform offers can start a
@@ -1596,7 +1601,7 @@ fn allowing_agent_tasks_does_not_wait_for_an_agent_or_a_channel() {
     let said = squeezed(&io.said());
     assert!(
         said.contains(
-            "Channels: none yet; usable once set up: iOS app, Telegram, Slack, DingTalk, Feishu"
+            "Channels: none yet; usable once set up: Mobile app, Telegram, Slack, DingTalk, Feishu"
         ),
         "{said}"
     );
@@ -1793,13 +1798,16 @@ fn the_summary_names_the_ios_app_among_the_remote_channels() {
     deps.channel_mut("slack").configured = true;
     let (_, io) = run_en(&mut deps, &["", "", "s", "", "n"]);
     let said = squeezed(&io.said());
-    assert!(said.contains("Remote answering: Slack, iOS app"), "{said}");
+    assert!(
+        said.contains("Remote answering: Slack, Mobile app"),
+        "{said}"
+    );
 
     let mut deps = FakeDeps::fresh();
     deps.config.channels.ios.enabled = true;
     let (_, io) = run_en(&mut deps, &["", "", "s", "", "n"]);
     let said = squeezed(&io.said());
-    assert!(said.contains("Remote answering: iOS app"), "{said}");
+    assert!(said.contains("Remote answering: Mobile app"), "{said}");
 }
 
 #[test]
@@ -1847,7 +1855,7 @@ fn the_agent_task_question_speaks_chinese_when_asked_to() {
         "{said}"
     );
     assert!(
-        said.contains("渠道： Slack；配置后可用：iOS App、Telegram、钉钉、飞书"),
+        said.contains("渠道： Slack；配置后可用：手机 App、Telegram、钉钉、飞书"),
         "{said}"
     );
     let agents = format!(

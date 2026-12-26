@@ -504,6 +504,7 @@ async fn phone_icon_syncs_and_supports_local_override_and_mac_info_broadcast() {
             app_ver: "1.0".into(),
             device_name: "My iPad".into(),
             device_icon: Some("ipad".into()),
+            platform: Some("ios".into()),
             lifecycle_results: true,
             lean_watch: false,
             lean_agents: false,
@@ -521,7 +522,9 @@ async fn phone_icon_syncs_and_supports_local_override_and_mac_info_broadcast() {
         Some(crate::ios::device_icon::detect_local())
     );
     let state = fx.gateway.state().await.unwrap();
+    assert_eq!(state.phones[0].name, "My iPad");
     assert_eq!(state.phones[0].icon.as_deref(), Some("ipad"));
+    assert_eq!(state.phones[0].platform.as_deref(), Some("ios"));
     assert_eq!(state.phones[0].icon_override, None);
 
     // Local override and reset back to reported icon.
@@ -541,6 +544,82 @@ async fn phone_icon_syncs_and_supports_local_override_and_mac_info_broadcast() {
     let info: wire::MacInfo = phone.recv_body(t::MAC_INFO).await;
     assert_eq!(info.mac_name, "Studio");
     assert_eq!(info.mac_icon.as_deref(), Some("mac-studio"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn hello_updates_android_identity_preserves_alias_and_ignores_unknown_platform() {
+    let fx = Fixture::new().await;
+    let mut phone = fx.pair_phone().await;
+    fx.gateway.rename(&phone.phone_id, "Desk Android");
+    fx.settle().await;
+    phone.set_presence(true, true).await;
+    phone
+        .send(&wire::Hello {
+            device_kind: None,
+            receive_paused: false,
+            mac_request_deflate: false,
+            mac_full_view: false,
+            held_request_ids: Vec::new(),
+            traffic_usage: false,
+            traffic_sync: false,
+            nonce: crypto::new_msg_id(),
+            proto: wire::PROTO,
+            app_ver: "1.0".into(),
+            device_name: "Pixel 9".into(),
+            device_icon: Some("android".into()),
+            platform: Some("Android".into()),
+            lifecycle_results: true,
+            lean_watch: false,
+            lean_agents: false,
+            compression: false,
+            binary: false,
+            inline_snapshot: false,
+            inline_assets: false,
+            message_refs: false,
+            session_marks: false,
+        })
+        .await;
+    let _: wire::HelloAck = phone.recv_body(t::HELLO_ACK).await;
+    let state = fx.gateway.state().await.unwrap();
+    assert_eq!(state.phones[0].name, "Pixel 9");
+    assert_eq!(state.phones[0].alias_name.as_deref(), Some("Desk Android"));
+    assert_eq!(state.phones[0].icon.as_deref(), Some("android"));
+    assert_eq!(state.phones[0].platform.as_deref(), Some("android"));
+
+    // Unknown platform values are ignored and empty names do not overwrite the stored device name.
+    phone.clear_queue();
+    phone
+        .send(&wire::Hello {
+            device_kind: None,
+            receive_paused: false,
+            mac_request_deflate: false,
+            mac_full_view: false,
+            held_request_ids: Vec::new(),
+            traffic_usage: false,
+            traffic_sync: false,
+            nonce: crypto::new_msg_id(),
+            proto: wire::PROTO,
+            app_ver: "1.0".into(),
+            device_name: "   \n ".into(),
+            device_icon: Some("android-tablet".into()),
+            platform: Some("future-os".into()),
+            lifecycle_results: true,
+            lean_watch: false,
+            lean_agents: false,
+            compression: false,
+            binary: false,
+            inline_snapshot: false,
+            inline_assets: false,
+            message_refs: false,
+            session_marks: false,
+        })
+        .await;
+    let _: wire::HelloAck = phone.recv_body(t::HELLO_ACK).await;
+    let state = fx.gateway.state().await.unwrap();
+    assert_eq!(state.phones[0].name, "Pixel 9");
+    assert_eq!(state.phones[0].alias_name.as_deref(), Some("Desk Android"));
+    assert_eq!(state.phones[0].icon.as_deref(), Some("android-tablet"));
+    assert_eq!(state.phones[0].platform.as_deref(), Some("android"));
 }
 
 use crate::ios::crypto;

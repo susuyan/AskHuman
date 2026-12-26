@@ -7537,11 +7537,15 @@ pub fn ios_default_relay_url() -> String {
 
 /// What "test connection" found when it worked: what works, plus things that work but deserve a look
 /// (they never block saving or pairing).
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IosTestResult {
     pub message: String,
     pub warnings: Vec<String>,
+    /// Non-blocking warning when the broker succeeded but the iOS APNs push relay failed or lacks
+    /// an APNs key (Android and Mac-to-Mac continue to work over MQTT directly).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_warning: Option<String>,
 }
 
 /// The plain-text form the command line prints: the message, then one line per warning.
@@ -7556,7 +7560,52 @@ fn with_warning_lines(lang: crate::i18n::Lang, message: &str, warnings: &[String
 
 impl IosTestResult {
     pub fn to_plain_text(&self, lang: crate::i18n::Lang) -> String {
-        with_warning_lines(lang, &self.message, &self.warnings)
+        let mut all_warnings = self.warnings.clone();
+        if let Some(relay_warning) = &self.relay_warning {
+            all_warnings.push(relay_warning.clone());
+        }
+        with_warning_lines(lang, &self.message, &all_warnings)
+    }
+}
+
+/// Combine a successful broker probe with the optional iOS APNs relay health check.
+/// Relay problems never fail the connection test because Android and Mac-to-Mac use MQTT directly.
+fn ios_test_result_from_relay(
+    lang: crate::i18n::Lang,
+    broker: String,
+    warnings: Vec<String>,
+    relay: Option<Result<crate::ios::push::RelayHealth, String>>,
+) -> IosTestResult {
+    match relay {
+        None => IosTestResult {
+            message: format!("{broker} {}", crate::i18n::tr(lang, "cmd.iosRelayNone")),
+            warnings,
+            relay_warning: None,
+        },
+        Some(Ok(health)) if health.apns => IosTestResult {
+            message: format!(
+                "{broker} {}",
+                crate::i18n::tr(lang, "cmd.iosRelayOk")
+                    .replace("{ms}", &health.elapsed_ms.to_string())
+            ),
+            warnings,
+            relay_warning: None,
+        },
+        Some(Ok(health)) => IosTestResult {
+            message: broker,
+            warnings,
+            relay_warning: Some(
+                crate::i18n::tr(lang, "cmd.iosRelayNoApns")
+                    .replace("{ms}", &health.elapsed_ms.to_string()),
+            ),
+        },
+        Some(Err(error)) => IosTestResult {
+            message: broker,
+            warnings,
+            relay_warning: Some(
+                crate::i18n::tr(lang, "cmd.iosRelayFailed").replace("{error}", &error),
+            ),
+        },
     }
 }
 
@@ -7582,11 +7631,6 @@ impl IosTestError {
             message: message.into(),
             warnings: Vec::new(),
         }
-    }
-
-    fn with_warnings(mut self, warnings: Vec<String>) -> Self {
-        self.warnings = warnings;
-        self
     }
 
     pub fn to_plain_text(&self, lang: crate::i18n::Lang) -> String {
@@ -7673,33 +7717,12 @@ pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> 
         warnings.push(crate::i18n::tr(lang, "cmd.iosIsolationLeak").to_string());
     }
     let relay_url = crate::config::effective_relay_url(&args.relay_url);
-    if relay_url.is_empty() {
-        return Ok(IosTestResult {
-            message: format!("{broker} {}", crate::i18n::tr(lang, "cmd.iosRelayNone")),
-            warnings,
-        });
-    }
-    match crate::ios::push::check_health(&relay_url).await {
-        Ok(health) if health.apns => Ok(IosTestResult {
-            message: format!(
-                "{broker} {}",
-                crate::i18n::tr(lang, "cmd.iosRelayOk")
-                    .replace("{ms}", &health.elapsed_ms.to_string())
-            ),
-            warnings,
-        }),
-        Ok(health) => Err(IosTestError::new(
-            "relay",
-            crate::i18n::tr(lang, "cmd.iosRelayNoApns")
-                .replace("{ms}", &health.elapsed_ms.to_string()),
-        )
-        .with_warnings(warnings)),
-        Err(error) => Err(IosTestError::new(
-            "relay",
-            crate::i18n::tr(lang, "cmd.iosRelayFailed").replace("{error}", &error),
-        )
-        .with_warnings(warnings)),
-    }
+    let relay = if relay_url.is_empty() {
+        None
+    } else {
+        Some(crate::ios::push::check_health(&relay_url).await)
+    };
+    Ok(ios_test_result_from_relay(lang, broker, warnings, relay))
 }
 
 /// Broker settings as pasteable `ahconn1.` text (includes the broker password).
@@ -10436,5 +10459,54 @@ mod open_and_image_security_tests {
         std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
         let url = image_data_url(png.to_str().unwrap()).unwrap();
         assert!(url.starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn ios_test_relay_failure_is_non_blocking_warning_and_omitted_when_healthy() {
+        use crate::i18n::Lang;
+        use crate::ios::push::RelayHealth;
+
+        let ok = ios_test_result_from_relay(
+            Lang::En,
+            "Broker ok.".into(),
+            Vec::new(),
+            Some(Ok(RelayHealth {
+                apns: true,
+                elapsed_ms: 42,
+            })),
+        );
+        assert_eq!(ok.relay_warning, None);
+        let ok_json = serde_json::to_value(&ok).unwrap();
+        assert!(ok_json.get("relayWarning").is_none());
+
+        let no_apns = ios_test_result_from_relay(
+            Lang::En,
+            "Broker ok.".into(),
+            vec!["Isolation warning".into()],
+            Some(Ok(RelayHealth {
+                apns: false,
+                elapsed_ms: 55,
+            })),
+        );
+        assert_eq!(no_apns.message, "Broker ok.");
+        let no_apns_warn = no_apns.relay_warning.as_deref().unwrap();
+        assert!(no_apns_warn.contains("55 ms"));
+        assert!(no_apns_warn.contains("Android"));
+        let no_apns_json = serde_json::to_value(&no_apns).unwrap();
+        assert_eq!(no_apns_json["relayWarning"], no_apns_warn);
+        let plain = no_apns.to_plain_text(Lang::En);
+        assert!(plain.contains("Isolation warning"));
+        assert!(plain.contains(no_apns_warn));
+
+        let failed = ios_test_result_from_relay(
+            Lang::Zh,
+            "Broker 正常。".into(),
+            Vec::new(),
+            Some(Err("timeout".into())),
+        );
+        let failed_warn = failed.relay_warning.as_deref().unwrap();
+        assert!(failed_warn.contains("timeout"));
+        assert!(failed_warn.contains("Android"));
+        assert!(failed.to_plain_text(Lang::Zh).contains("警告："));
     }
 }

@@ -1949,7 +1949,7 @@ impl Actor {
                     .phone(winner)
                     .map(|p| p.display_name().to_string())
             })
-            .unwrap_or_else(|| "iOS".to_string())
+            .unwrap_or_else(|| "Phone".to_string())
     }
 
     /// What one phone is told about how a request ended: a phone that lost to another phone hears

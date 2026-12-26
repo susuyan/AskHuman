@@ -1202,11 +1202,24 @@
   margin-top: var(--space-3);
 }
 
-/* Step 2: the TestFlight join block. */
+/* Step 2: mobile app installation (iOS TestFlight / Android APK). */
+.ios-join-platform {
+  margin-bottom: var(--space-3);
+}
 .ios-join {
   display: flex;
   gap: var(--space-4);
   align-items: flex-start;
+}
+.ios-join-adb {
+  margin-top: var(--space-1);
+}
+.ios-join-adb code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
 }
 .ios-qr {
   flex: 0 0 auto;
@@ -1368,11 +1381,21 @@
   margin-top: var(--space-3);
 }
 .ios-relay-note,
-.ios-relay-pending {
+.ios-relay-pending,
+.ios-relay-scope {
   margin: var(--space-2) 0 0;
 }
 .ios-relay-pending {
   color: var(--accent-orange);
+}
+.ios-relay-warning {
+  margin: var(--space-2) 0 0;
+}
+.ios-relay-warning p {
+  margin: 0;
+}
+.ios-relay-warning .ios-subdesc {
+  margin-top: var(--space-1);
 }
 .ios-test-hint {
   margin: var(--space-1) 0 0;

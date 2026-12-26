@@ -906,8 +906,9 @@ describe("setup wizard", () => {
 
       it("lays the road out for a fresh setup: what to prepare, the guide, the three steps", async () => {
         const w = await mountWizard("remote");
+        expect(tile(w).text()).toContain("Mobile App (iOS & Android)");
         expect(text(w, "ios-tile-needs")).toContain(
-          "Needs an MQTT broker account · an iPhone (iOS 17+, installed via TestFlight)",
+          "Needs an MQTT broker account · an iPhone (iOS 17+) or Android phone (Android 8.0+)",
         );
         expect(text(w, "ios-tile-guide")).toContain("Setup guide");
         expect(stepClasses(w, 1)).toContain("current");
@@ -916,7 +917,7 @@ describe("setup wizard", () => {
         expect(stepText(w, 1)).toContain(message("settings.channels.ios.step.broker"));
         expect(stepText(w, 1)).toContain("Create an account");
         expect(stepText(w, 2)).toContain(message("settings.channels.ios.step.app"));
-        expect(stepText(w, 2)).toContain("Install via TestFlight");
+        expect(stepText(w, 2)).toContain("TestFlight (iOS) or APK (Android)");
         expect(stepText(w, 3)).toContain(message("settings.channels.ios.step.pair"));
         expect(stepText(w, 3)).toContain("Scan, compare codes");
       });
@@ -935,7 +936,7 @@ describe("setup wizard", () => {
         expect(stepClasses(w, 1)).toContain("done");
         expect(stepText(w, 1)).toContain("EMQX Cloud · Connected");
         expect(stepClasses(w, 2)).toContain("current");
-        expect(stepText(w, 2)).toContain("Install via TestFlight");
+        expect(stepText(w, 2)).toContain("TestFlight (iOS) or APK (Android)");
         expect(stepClasses(w, 3)).toContain("upcoming");
         // Once it is set up there is nothing left to prepare.
         expect(find(w, "ios-tile-needs").exists()).toBe(false);

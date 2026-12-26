@@ -1322,6 +1322,7 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
             app_ver: "old".into(),
             device_name: "Old phone".into(),
             device_icon: None,
+            platform: None,
             lifecycle_results: false,
             lean_watch: false,
             lean_agents: false,

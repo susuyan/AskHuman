@@ -95,7 +95,7 @@ function makeContext(enabled = true) {
   return { config, persist, jumpElement, gotoSettingsTarget, secretsReady };
 }
 
-describe("IosPage (Multi-Device Interconnect: iOS & Mac)", () => {
+describe("IosPage (Multi-Device Interconnect: iOS, Android & Mac)", () => {
   beforeEach(() => {
     document.body.innerHTML = '<div class="settings"><div id="mount"></div></div>';
     i18n.global.locale.value = "en";
@@ -292,6 +292,43 @@ describe("IosPage (Multi-Device Interconnect: iOS & Mac)", () => {
     await w.get('[data-testid="mac-revoke-confirm"]').trigger("click");
     await flushPromises();
     expect(iosOp).toHaveBeenCalledWith({ op: "macRevoke", hostId: "mac-studio" });
+    w.unmount();
+  });
+
+  it("displays Android phones, iOS phones, and paired Macs together cleanly", async () => {
+    makeContext(true);
+    iosOp.mockResolvedValue({
+      kind: "state",
+      state: {
+        connected: true,
+        via: "tls",
+        macId: "local-mac",
+        macName: "Laptop",
+        phones: [
+          { ...phone, phoneId: "p-ios", platform: "ios", icon: "iphone", push: "ok" },
+          {
+            ...phone,
+            phoneId: "p-android",
+            name: "Android Phone",
+            platform: "android",
+            icon: "android",
+          },
+        ],
+        macPeers: [macPeer],
+        macInvites: [],
+        macJoins: [],
+        pendingRequests: 0,
+      },
+    });
+
+    const w = mount(IosPage, { attachTo: "#mount", global: { plugins: [i18n] } });
+    await flushPromises();
+    const deviceRows = w.findAll("#ios-devices .ios-device");
+    expect(deviceRows).toHaveLength(2);
+    expect(deviceRows[0]!.text()).toContain("Online · Push ready");
+    expect(deviceRows[1]!.text()).toContain("Online · Live link");
+    expect(deviceRows[1]!.get("svg.device-icon").attributes("data-device-icon")).toBe("android");
+    expect(w.find('[data-testid="mac-peer-row"]').text()).toContain("Studio Mac");
     w.unmount();
   });
 });

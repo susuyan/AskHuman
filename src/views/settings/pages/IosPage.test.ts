@@ -3,7 +3,7 @@ import { reactive, ref, type Ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import IosPage from "./IosPage.vue";
-import { IOS_JOIN_URL } from "../iosLinks";
+import { ANDROID_DOWNLOAD_URL, IOS_JOIN_URL } from "../iosLinks";
 import { SETTINGS_ACTION_EVENT } from "../targetAction";
 
 const iosOp = vi.hoisted(() => vi.fn());
@@ -54,11 +54,14 @@ function gateway(extra: Record<string, unknown> = {}) {
   };
 }
 
-/** What `ios_test` resolves with when the broker and the relay are fine. */
-function testOk(warnings: string[] = []) {
+/** What `ios_test` resolves with when the broker (and optionally the relay) are fine. */
+function testOk(warnings: string[] = [], relayWarning?: string) {
   return {
-    message: "Connected via tls (160 ms). The relay answered in 850 ms and can send pushes.",
+    message: relayWarning
+      ? "Connected via tls (160 ms)."
+      : "Connected via tls (160 ms). The relay answered in 850 ms and can send pushes.",
     warnings,
+    ...(relayWarning ? { relayWarning } : {}),
   };
 }
 
@@ -214,7 +217,7 @@ describe("IosPage", () => {
       expect(wrapper.find('[data-testid="ios-ready"]').exists()).toBe(false);
       expect(byId(wrapper, "ios-start").text()).toBe("Start setup");
       expect(byId(wrapper, "ios-agent").text()).toBe("Set up with an Agent");
-      expect(wrapper.get(".sx-head h1").text()).toBe("Multi-Device Interconnect (iOS & Mac)");
+      expect(wrapper.get(".sx-head h1").text()).toBe("Multi-Device Interconnect (iOS, Android & Mac)");
       wrapper.unmount();
     });
 
@@ -270,7 +273,7 @@ describe("IosPage", () => {
       expect(wrapper.find('[data-testid="ios-agent-box"]').exists()).toBe(false);
       await byId(wrapper, "ios-agent").trigger("click");
       const prompt =
-        "Please set up AskHuman's Multi-Device Interconnect (iPhone / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.";
+        "Please set up AskHuman's Multi-Device Interconnect (iOS / Android / linked Macs). First run:\nAskHuman channel ios --agent-guide\nThen follow the steps it prints.";
       expect(byId(wrapper, "ios-agent-prompt").text()).toBe(prompt);
       expect(writeText).not.toHaveBeenCalled();
 
@@ -291,7 +294,7 @@ describe("IosPage", () => {
       expect(byId(wrapper, "ios-start").text()).toBe("开始设置");
       await byId(wrapper, "ios-agent").trigger("click");
       expect(byId(wrapper, "ios-agent-prompt").text()).toBe(
-        "请帮我配置 AskHuman 的多设备互联（iPhone / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
+        "请帮我配置 AskHuman 的多设备互联（iOS / Android / 关联 Mac）。先运行：\nAskHuman channel ios --agent-guide\n然后按输出的步骤做。",
       );
       wrapper.unmount();
     });
@@ -419,6 +422,40 @@ describe("IosPage", () => {
       wrapper.unmount();
     });
 
+    it("switches to the Android tab in step 2 with a Releases QR, MQTT keepalive copy, and adb hint", async () => {
+      iosPairQr.mockImplementation(async (url: string) => `<svg data-url="${url}"></svg>`);
+      iosOp.mockResolvedValue({ kind: "state", state: gateway({ phones: [] }) });
+      const wrapper = mountPage();
+      await flushPromises();
+      expect(iosPairQr).toHaveBeenCalledTimes(1);
+      expect(iosPairQr).toHaveBeenLastCalledWith(IOS_JOIN_URL);
+
+      await byId(wrapper, "ios-join-platform-android").trigger("click");
+      await flushPromises();
+      expect(iosPairQr).toHaveBeenCalledTimes(2);
+      expect(iosPairQr).toHaveBeenLastCalledWith(ANDROID_DOWNLOAD_URL);
+      expect(byId(wrapper, "ios-join-qr").get("svg").attributes("data-url")).toBe(ANDROID_DOWNLOAD_URL);
+      const sideText = wrapper.get(".ios-side").text();
+      expect(sideText).toContain("APK");
+      expect(sideText).toContain("MQTT");
+      expect(sideText).toContain("Requires Android 8.0 or later.");
+      expect(byId(wrapper, "ios-join-adb").text()).toContain("adb install -r");
+
+      await byId(wrapper, "ios-join-copy").trigger("click");
+      await flushPromises();
+      expect(writeText).toHaveBeenCalledWith(ANDROID_DOWNLOAD_URL);
+      await byId(wrapper, "ios-join-open").trigger("click");
+      expect(openPath).toHaveBeenCalledWith(ANDROID_DOWNLOAD_URL);
+
+      // Switching back to iOS reuses the cached SVG without re-generating the QR code.
+      await byId(wrapper, "ios-join-platform-ios").trigger("click");
+      await flushPromises();
+      expect(iosPairQr).toHaveBeenCalledTimes(2);
+      expect(byId(wrapper, "ios-join-qr").get("svg").attributes("data-url")).toBe(IOS_JOIN_URL);
+      expect(wrapper.get(".ios-side").text()).toContain("Requires iOS 17 or later.");
+      wrapper.unmount();
+    });
+
     it("still gets the person to the link when the QR code cannot be drawn", async () => {
       iosPairQr.mockRejectedValue("no code");
       iosOp.mockResolvedValue({ kind: "state", state: gateway({ phones: [] }) });
@@ -473,7 +510,7 @@ describe("IosPage", () => {
       expect(wrapper.findAll(".sx-group-title h2").map((h) => h.text())).toContain("设置步骤");
       expect(byId(wrapper, "ios-step-1").text()).toContain("连接 Broker");
       expect(byId(wrapper, "ios-step-1").text()).toContain("broker.example.com · 已连接");
-      expect(byId(wrapper, "ios-step-2").text()).toContain("安装 iPhone App");
+      expect(byId(wrapper, "ios-step-2").text()).toContain("安装手机端");
       expect(byId(wrapper, "ios-step-3").text()).toContain("配对手机");
       wrapper.unmount();
     });
@@ -889,8 +926,11 @@ describe("IosPage", () => {
       await flushPromises();
       const row = wrapper.get(".ios-alert-after");
       expect(row.find(".sx-row-sub").exists()).toBe(false);
-      expect(row.get(".sx-info").attributes("data-tip")).toBe(
-        "Questions reach the phone app as soon as they are asked. The phone is only notified after the Mac's keyboard and mouse have been idle for this long, at most once per question; \"Immediately\" notifies right away.",
+      expect(row.get(".sx-info").attributes("data-tip")).toContain(
+        "On iOS, APNs push notifications wait until the Mac's keyboard and mouse have been idle for this long",
+      );
+      expect(row.get(".sx-info").attributes("data-tip")).toContain(
+        "On Android, notifications arrive immediately over live MQTT keepalive.",
       );
       wrapper.unmount();
     });
@@ -977,7 +1017,7 @@ describe("IosPage", () => {
       await vi.advanceTimersByTimeAsync(0);
       await byId(wrapper, "ios-step-3").get(".ios-step-head").trigger("click");
       // The first thing in step 3 is the way to the phone's side of it, and the primary button.
-      expect(byId(wrapper, "ios-pair-help").text()).toContain("AskHuman → Macs → Add a Mac");
+      expect(byId(wrapper, "ios-pair-help").text()).toContain("AskHuman → Pair a Mac");
       expect(byId(wrapper, "ios-pair").classes()).toContain("btn-primary");
 
       await byId(wrapper, "ios-pair").trigger("click");
@@ -1032,6 +1072,85 @@ describe("IosPage", () => {
       await flushPromises();
       await byId(wrapper, "ios-step-3").get(".ios-step-head").trigger("click");
       expect(byId(wrapper, "ios-pair").attributes("disabled")).toBeDefined();
+      wrapper.unmount();
+    });
+
+    it("uses a neutral Phone fallback when SAS confirmation arrives without a phone name", async () => {
+      vi.useFakeTimers();
+      live = { ticketId: "t1", code: "ahpair1.x", expiresAtMs: Date.now() + 300_000, stage: "pending", sas: "654321" };
+      iosOp.mockImplementation(async (op: { op: string }) => {
+        if (op.op === "state") return { kind: "state", state: gateway({ phones: [], pairing: live }) };
+        if (op.op === "pairStart") {
+          return { kind: "pairing", ticketId: "t1", code: "ahpair1.x", expiresAtMs: Date.now() + 300_000 };
+        }
+        return { kind: "done", found: true };
+      });
+      const wrapper = mountPage();
+      await vi.advanceTimersByTimeAsync(0);
+      await byId(wrapper, "ios-step-3").get(".ios-step-head").trigger("click");
+      await byId(wrapper, "ios-pair").trigger("click");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wrapper.get(".ios-pair-title").text()).toBe('"Phone" wants to pair');
+
+      i18n.global.locale.value = "zh";
+      await flushPromises();
+      expect(wrapper.get(".ios-pair-title").text()).toBe("「手机」请求配对");
+      wrapper.unmount();
+    });
+
+    it("renders calm delivery indicators for Android live link and iOS push ready without false warnings", async () => {
+      iosOp.mockResolvedValue({
+        kind: "state",
+        state: gateway({
+          phones: [
+            {
+              ...phone,
+              phoneId: "android-1",
+              name: "Pixel 9",
+              platform: "android",
+              icon: "android",
+              online: true,
+            },
+            {
+              ...phone,
+              phoneId: "android-tab",
+              name: "Tab S9",
+              icon: "android-tablet",
+              online: false,
+              lastSeenAt: 1_700_000_000_000,
+            },
+            {
+              ...phone,
+              phoneId: "ios-1",
+              name: "Work iPhone",
+              platform: "ios",
+              icon: "iphone",
+              online: false,
+              lastSeenAt: 1_700_000_000_000,
+              push: "ok",
+            },
+          ],
+        }),
+      });
+      const wrapper = mountPage();
+      await flushPromises();
+      const rows = wrapper.findAll(".ios-device");
+      expect(rows).toHaveLength(3);
+      expect(rows[0]!.get(".ios-device-meta").text()).toBe("Online · Live link");
+      expect(rows[0]!.find(".ios-device-meta.warn").exists()).toBe(false);
+      expect(rows[0]!.get("svg.device-icon").attributes("data-device-icon")).toBe("android");
+
+      expect(rows[1]!.get(".ios-device-meta").text()).toContain("Last seen");
+      expect(rows[1]!.find(".ios-device-meta.warn").exists()).toBe(false);
+      expect(rows[1]!.get("svg.device-icon").attributes("data-device-icon")).toBe("android-tablet");
+
+      expect(rows[2]!.get(".ios-device-meta").text()).toContain("Push ready");
+      expect(rows[2]!.find(".ios-device-meta.warn").exists()).toBe(false);
+
+      i18n.global.locale.value = "zh";
+      await flushPromises();
+      expect(rows[0]!.get(".ios-device-meta").text()).toBe("在线 · 实时连接");
+      expect(rows[2]!.get(".ios-device-meta").text()).toContain("推送就绪");
       wrapper.unmount();
     });
 
@@ -1112,6 +1231,29 @@ describe("IosPage", () => {
       expect(results[1]!.text()).toContain("publish outside its own topics");
       // The warning is not an error: nothing about the setting is held back.
       expect(hint(wrapper).exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it("shows green connected status with a calm non-blocking notice when ios_test returns a relayWarning", async () => {
+      iosTest.mockResolvedValue(
+        testOk([], "iOS push relay check failed: timed out"),
+      );
+      const wrapper = mountPage();
+      await flushPromises();
+      await testButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(byId(wrapper, "ios-test-result").classes()).toContain("ok");
+      expect(byId(wrapper, "ios-test-result").text()).toContain("Connected via tls");
+      const relayWarn = byId(wrapper, "ios-test-relay-warning");
+      expect(relayWarn.text()).toContain("iOS push relay check failed: timed out");
+      expect(relayWarn.text()).toContain("Android live link and Mac-to-Mac interconnect work over the MQTT broker directly.");
+      expect(hint(wrapper).exists()).toBe(false);
+
+      // Re-running with a clean result clears the relay warning.
+      iosTest.mockResolvedValue(testOk());
+      await testButton(wrapper).trigger("click");
+      await flushPromises();
+      expect(wrapper.find('[data-testid="ios-test-relay-warning"]').exists()).toBe(false);
       wrapper.unmount();
     });
 
