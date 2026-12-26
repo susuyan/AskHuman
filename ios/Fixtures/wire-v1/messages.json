@@ -498,7 +498,26 @@
     {"type": "session.edit.result", "name": "refused", "body": {"clientMsgId": "m4", "agentKey": "claude:s1", "op": "setTitle", "ok": false, "error": "the title is empty"}},
     {"type": "task.options", "name": "mark-preset", "body": {"enabled": true, "permissionMode": "ask", "workspaces": [], "agents": [{"kind": "claude", "label": "Claude Code", "ready": true, "subtitle": "hooks", "permissionSelectable": true, "markPreset": true}, {"kind": "antigravity", "label": "Antigravity", "ready": true, "subtitle": "App", "permissionSelectable": true}]}},
     {"type": "task.create", "name": "with-mark", "body": {"clientMsgId": "c15", "workspaceId": "w1", "agentKind": "claude", "permission": "default", "text": "Do the thing", "mark": {"glyph": "R", "color": "green", "label": "发布"}}},
-    {"type": "task.create", "name": "with-icon-mark", "body": {"clientMsgId": "c16", "workspaceId": "w1", "agentKind": "claude", "permission": "yolo", "text": "Do the thing", "mark": {"glyph": "i:rocket", "color": "teal"}}}
+    {"type": "task.create", "name": "with-icon-mark", "body": {"clientMsgId": "c16", "workspaceId": "w1", "agentKind": "claude", "permission": "yolo", "text": "Do the thing", "mark": {"glyph": "i:rocket", "color": "teal"}}},
+
+    {"type": "hello.ack", "name": "task-workspaces-manage", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": true, "taskWorkspacesManage": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "task.options", "name": "with-hidden-workspaces", "body": {"enabled": true, "permissionMode": "ask", "workspaces": [{"id": "w1", "label": "SampleApp", "subtitle": "~/dev", "pinned": true, "lastUsedAt": 1792900000000}], "hiddenWorkspaces": [{"id": "w2", "label": "Archive", "subtitle": "~/old", "pinned": false, "lastUsedAt": 1792800000000}], "agents": []}},
+    {"type": "task.workspace.edit", "name": "pin", "body": {"clientMsgId": "we1", "workspaceId": "w1", "op": "pin"}},
+    {"type": "task.workspace.edit", "name": "hide", "body": {"clientMsgId": "we2", "workspaceId": "w1", "op": "hide"}},
+    {"type": "task.workspace.edit", "name": "unhide", "body": {"clientMsgId": "we3", "workspaceId": "w2", "op": "unhide"}},
+    {"type": "task.workspace.edit", "name": "forget", "body": {"clientMsgId": "we4", "workspaceId": "w2", "op": "forget"}},
+    {"type": "task.workspace.edit.result", "name": "ok", "body": {"clientMsgId": "we1", "workspaceId": "w1", "op": "pin", "ok": true, "workspaces": [{"id": "w1", "label": "SampleApp", "subtitle": "~/dev", "pinned": true, "lastUsedAt": 1792900000000}], "hiddenWorkspaces": [{"id": "w2", "label": "Archive", "subtitle": "~/old", "pinned": false, "lastUsedAt": 1792800000000}]}},
+    {"type": "task.workspace.edit.result", "name": "refused", "body": {"clientMsgId": "we2", "workspaceId": "w1", "op": "hide", "ok": false, "error": "workspaceExpired"}},
+    {"type": "hello.ack", "name": "task-workspace-browse", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": true, "taskWorkspacesManage": true, "taskWorkspaceBrowse": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "task.options", "name": "with-browse-supported", "body": {"enabled": true, "permissionMode": "ask", "workspaces": [], "agents": [], "browseSupported": true}},
+    {"type": "task.workspace.browse", "name": "roots", "body": {"reqId": "wb1"}},
+    {"type": "task.workspace.browse", "name": "dir", "body": {"reqId": "wb2", "dirToken": "dt1", "query": "app"}},
+    {"type": "task.workspace.browse.result", "name": "ok", "body": {"reqId": "wb2", "status": "ok", "currentToken": "dt1", "currentAlreadyAdded": false, "parentToken": "dt0", "breadcrumb": ["github", "SampleApp"], "entries": [{"dirToken": "dt2", "label": "android", "hasChildren": true, "isGitRepo": false, "alreadyAdded": false}], "truncated": true}},
+    {"type": "task.workspace.browse.result", "name": "disabled", "body": {"reqId": "wb1", "status": "disabled", "breadcrumb": [], "entries": []}},
+    {"type": "task.workspace.add", "name": "pin", "body": {"clientMsgId": "wa1", "dirToken": "dt2", "pin": true}},
+    {"type": "task.workspace.add", "name": "plain", "body": {"clientMsgId": "wa2", "dirToken": "dt2"}},
+    {"type": "task.workspace.add.result", "name": "ok", "body": {"clientMsgId": "wa1", "ok": true, "workspace": {"id": "w3", "label": "android", "subtitle": "~/github/SampleApp", "pinned": true, "lastUsedAt": 1792900000000}, "workspaces": [{"id": "w3", "label": "android", "subtitle": "~/github/SampleApp", "pinned": true, "lastUsedAt": 1792900000000}]}},
+    {"type": "task.workspace.add.result", "name": "refused", "body": {"clientMsgId": "wa2", "ok": false, "error": "denied"}}
   ],
   "trafficUsageNote": "`traffic.usage` is not in `samples` because the registry tests that walk `samples` do not know it. Its samples are checked the same way: decode `body` into the typed model, encode it back, and get a JSON value equal to `body`. `want` is omitted when false (a body without it is a plain update); `want: true` asks the receiver to answer with its own records now.",
   "trafficUsageSamples": [

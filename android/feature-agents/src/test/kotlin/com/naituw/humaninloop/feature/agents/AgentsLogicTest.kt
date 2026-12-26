@@ -2,6 +2,7 @@ package com.naituw.humaninloop.feature.agents
 
 import com.naituw.humaninloop.design.CollaborationRailKind
 import com.naituw.humaninloop.design.MarkIconRegistry
+import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
@@ -645,6 +646,82 @@ class AgentsLogicTest {
         assertFalse(failed.copy(reason = "interrupted").isConfirmedRejection)
         assertFalse(failed.copy(reason = "conflict").isConfirmedRejection)
         assertFalse(failed.copy(reason = "connection").isConfirmedRejection)
+    }
+
+    @Test
+    fun resolveTaskWorkspaceIdRemembersAndFallsBackCleanly() {
+        val unpinnedA = WorkspaceOption("ws-a", "Alpha", "~/code/alpha", pinned = false)
+        val pinnedB = WorkspaceOption("ws-b", "Beta", "~/work/beta", pinned = true)
+        val unpinnedC = WorkspaceOption("ws-c", "Gamma", "~/code/gamma", pinned = false)
+        val all = listOf(unpinnedA, pinnedB, unpinnedC)
+
+        // Valid current choice is preserved over remembered preference.
+        assertEquals("ws-c", resolveTaskWorkspaceId("ws-c", "ws-a", all))
+        // Empty current choice restores remembered workspace when still offered.
+        assertEquals("ws-a", resolveTaskWorkspaceId(null, "ws-a", all))
+        // Stale draft workspace falls back to remembered workspace, then pinned, then first.
+        assertEquals("ws-c", resolveTaskWorkspaceId("ws-deleted", "ws-c", all))
+        assertEquals("ws-b", resolveTaskWorkspaceId("ws-deleted", "ws-gone", all))
+        assertEquals("ws-b", resolveTaskWorkspaceId(null, null, all))
+        assertEquals("ws-a", resolveTaskWorkspaceId(null, null, listOf(unpinnedA, unpinnedC)))
+        assertNull(resolveTaskWorkspaceId("ws-deleted", "ws-a", emptyList()))
+        // Todo-pinned launch keeps missing project ID instead of silently retargeting another repo.
+        assertEquals(
+            "ws-missing-todo",
+            resolveTaskWorkspaceId("ws-missing-todo", "ws-a", all, preserveMissingCurrent = true),
+        )
+    }
+
+    @Test
+    fun groupWorkspacesFiltersByLabelAndSubtitleAndSplitsPinnedFirst() {
+        val pinnedFirst = WorkspaceOption("ws-1", "Billing Service", "~/work/billing", pinned = true)
+        val recentOne = WorkspaceOption("ws-2", "SampleApp", "~/github/SampleApp", pinned = false)
+        val pinnedSecond = WorkspaceOption("ws-3", "Docs Site", "~/github/docs-site", pinned = true)
+        val recentTwo = WorkspaceOption("ws-4", "Dotfiles", "~/.dotfiles", pinned = false)
+        val all = listOf(pinnedFirst, recentOne, pinnedSecond, recentTwo)
+
+        val full = groupWorkspaces(all, "")
+        assertEquals(2, full.size)
+        assertTrue(full[0].pinned)
+        assertEquals(listOf("ws-1", "ws-3"), full[0].workspaces.map { it.id })
+        assertFalse(full[1].pinned)
+        assertEquals(listOf("ws-2", "ws-4"), full[1].workspaces.map { it.id })
+
+        // Matches subtitle case-insensitively and preserves pinned-first grouping.
+        val github = groupWorkspaces(all, "  GITHUB ")
+        assertEquals(2, github.size)
+        assertEquals(listOf("ws-3"), github[0].workspaces.map { it.id })
+        assertEquals(listOf("ws-2"), github[1].workspaces.map { it.id })
+
+        // Matches label only in recent section -> pinned section omitted.
+        val dot = groupWorkspaces(all, "dot")
+        assertEquals(1, dot.size)
+        assertFalse(dot.single().pinned)
+        assertEquals(listOf("ws-4"), dot.single().workspaces.map { it.id })
+
+        assertTrue(groupWorkspaces(all, "nonexistent").isEmpty())
+    }
+
+    @Test
+    fun blockedAndFailureReasonCodesMapToLocalizedResources() {
+        assertEquals(DesignR.string.agent_tasks_are_turned_off_in_askhuman_settings_on_33bdc9, taskBlockedReasonRes("disabled"))
+        assertEquals(DesignR.string.askhuman_on_this_mac_has_to_run_as_a_login_item_4716ff, taskBlockedReasonRes("notReady"))
+        assertEquals(DesignR.string.this_mac_has_no_supported_terminal_or_codex_app_to_2c6c85, taskBlockedReasonRes("noTerminal"))
+        assertEquals(DesignR.string.this_mac_has_no_workspace_to_start_a_task_in_yet_aca4f6, taskBlockedReasonRes("noWorkspace"))
+        assertEquals(DesignR.string.no_agent_on_this_mac_is_ready_to_start_tasks, taskBlockedReasonRes("noAgent"))
+        assertEquals(DesignR.string.the_mac_did_not_answer_in_time, taskBlockedReasonRes("timeout"))
+        assertEquals(DesignR.string.the_mac_is_offline_try_again_when_it_is_back, taskBlockedReasonRes("Mac is offline"))
+        assertEquals(DesignR.string.this_mac_cannot_start_tasks_right_now, taskBlockedReasonRes("unknown"))
+        assertEquals(DesignR.string.this_mac_cannot_start_tasks_right_now, taskBlockedReasonRes(null))
+
+        assertEquals(DesignR.string.the_workspace_folder_no_longer_exists_on_the_mac, taskFailureReasonRes("workspaceGone"))
+        assertEquals(R.string.agents_workspace_expired, taskFailureReasonRes("workspaceExpired"))
+        assertEquals(DesignR.string.the_agent_on_the_mac_no_longer_offers_that_model_9693cd, taskFailureReasonRes("modelUnavailable"))
+        assertEquals(DesignR.string.that_model_needs_max_which_this_task_does_not_allow_c7a48f, taskFailureReasonRes("maxRequired"))
+        assertEquals(DesignR.string.a_selected_skill_is_no_longer_available_on_your_mac_5a7cd8, taskFailureReasonRes("skillUnavailable"))
+        assertEquals(DesignR.string.the_mac_did_not_accept_this_task, taskFailureReasonRes("invalid"))
+        assertEquals(DesignR.string.the_agent_could_not_be_started, taskFailureReasonRes(null))
+        assertNull(taskFailureReasonRes("Custom host diagnostic"))
     }
 
     // MARK: Fixtures

@@ -12,6 +12,8 @@ public struct Caps: Codable, Equatable, Sendable {
     @OmitFalse public var liveUpdate: Bool
     public var newTask: Bool
     @OmitFalse public var taskSkills: Bool
+    @OmitFalse public var taskWorkspacesManage: Bool
+    @OmitFalse public var taskWorkspaceBrowse: Bool
     public var interject: Bool
     public var watch: Bool
     /// The Mac serves the todo screen (`todo.*`). Macs from before it, and pairings stored before it,
@@ -79,7 +81,7 @@ public struct Caps: Codable, Equatable, Sendable {
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
-        taskSkills: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
+        taskSkills: Bool = false, taskWorkspacesManage: Bool = false, taskWorkspaceBrowse: Bool = false, inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
     ) {
         self.sessionMarks = sessionMarks
         self.assetPreview = assetPreview
@@ -95,6 +97,8 @@ public struct Caps: Codable, Equatable, Sendable {
         self.liveUpdate = liveUpdate
         self.newTask = newTask
         self.taskSkills = taskSkills
+        self.taskWorkspacesManage = taskWorkspacesManage
+        self.taskWorkspaceBrowse = taskWorkspaceBrowse
         self.interject = interject
         self.watch = watch
         self.todos = todos
@@ -112,6 +116,8 @@ public struct Caps: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         newTask = try c.decode(Bool.self, forKey: .newTask)
         taskSkills = try c.decodeIfPresent(Bool.self, forKey: .taskSkills) ?? false
+        taskWorkspacesManage = try c.decodeIfPresent(Bool.self, forKey: .taskWorkspacesManage) ?? false
+        taskWorkspaceBrowse = try c.decodeIfPresent(Bool.self, forKey: .taskWorkspaceBrowse) ?? false
         interject = try c.decode(Bool.self, forKey: .interject)
         watch = try c.decode(Bool.self, forKey: .watch)
         todos = try c.decodeIfPresent(Bool.self, forKey: .todos) ?? false
@@ -1837,16 +1843,157 @@ public struct TaskOptions: WireMessage {
     /// `ask`, `agentDefault` or `yolo`.
     public var permissionMode: String
     public var workspaces: [WorkspaceOption]
+    public var hiddenWorkspaces: [WorkspaceOption]?
     public var agents: [AgentOption]
+    public var browseSupported: Bool?
 
-    public init(enabled: Bool, blocked: String? = nil, permissionMode: String, workspaces: [WorkspaceOption], agents: [AgentOption], attachmentsSupported: Bool? = nil, reqId: String? = nil) {
+    public init(enabled: Bool, blocked: String? = nil, permissionMode: String, workspaces: [WorkspaceOption], hiddenWorkspaces: [WorkspaceOption]? = nil, agents: [AgentOption], attachmentsSupported: Bool? = nil, reqId: String? = nil, browseSupported: Bool? = nil) {
         self.reqId = reqId
         self.attachmentsSupported = attachmentsSupported
         self.enabled = enabled
         self.blocked = blocked
         self.permissionMode = permissionMode
         self.workspaces = workspaces
+        self.hiddenWorkspaces = hiddenWorkspaces
         self.agents = agents
+        self.browseSupported = browseSupported
+    }
+}
+
+public enum TaskWorkspaceEditOp: String, Codable, Equatable, Hashable, Sendable {
+    case pin
+    case unpin
+    case hide
+    case unhide
+    case forget
+}
+
+public struct TaskWorkspaceEdit: WireMessage {
+    public static let type = "task.workspace.edit"
+    public var clientMsgId: String
+    public var workspaceId: String
+    public var op: TaskWorkspaceEditOp
+
+    public init(clientMsgId: String, workspaceId: String, op: TaskWorkspaceEditOp) {
+        self.clientMsgId = clientMsgId
+        self.workspaceId = workspaceId
+        self.op = op
+    }
+}
+
+public struct TaskWorkspaceEditResult: WireMessage {
+    public static let type = "task.workspace.edit.result"
+    public var clientMsgId: String
+    public var workspaceId: String
+    public var op: TaskWorkspaceEditOp
+    public var ok: Bool
+    public var error: String?
+    public var workspaces: [WorkspaceOption]?
+    public var hiddenWorkspaces: [WorkspaceOption]?
+
+    public init(
+        clientMsgId: String, workspaceId: String, op: TaskWorkspaceEditOp, ok: Bool,
+        error: String? = nil, workspaces: [WorkspaceOption]? = nil, hiddenWorkspaces: [WorkspaceOption]? = nil
+    ) {
+        self.clientMsgId = clientMsgId
+        self.workspaceId = workspaceId
+        self.op = op
+        self.ok = ok
+        self.error = error
+        self.workspaces = workspaces
+        self.hiddenWorkspaces = hiddenWorkspaces
+    }
+}
+
+public struct WorkspaceBrowseEntry: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public var id: String { dirToken }
+    public var dirToken: String
+    public var label: String
+    public var hasChildren: Bool
+    public var isGitRepo: Bool
+    public var alreadyAdded: Bool
+
+    public init(dirToken: String, label: String, hasChildren: Bool = false, isGitRepo: Bool = false, alreadyAdded: Bool = false) {
+        self.dirToken = dirToken
+        self.label = label
+        self.hasChildren = hasChildren
+        self.isGitRepo = isGitRepo
+        self.alreadyAdded = alreadyAdded
+    }
+}
+
+public struct TaskWorkspaceBrowse: WireMessage {
+    public static let type = "task.workspace.browse"
+    public var reqId: String
+    public var dirToken: String?
+    public var query: String?
+
+    public init(reqId: String, dirToken: String? = nil, query: String? = nil) {
+        self.reqId = reqId
+        self.dirToken = dirToken
+        self.query = query
+    }
+}
+
+public struct TaskWorkspaceBrowseResult: WireMessage {
+    public static let type = "task.workspace.browse.result"
+    public var reqId: String
+    public var status: String
+    public var currentToken: String?
+    public var currentAlreadyAdded: Bool?
+    public var parentToken: String?
+    public var breadcrumb: [String]
+    public var entries: [WorkspaceBrowseEntry]
+    public var truncated: Bool?
+
+    public init(
+        reqId: String, status: String, currentToken: String? = nil, currentAlreadyAdded: Bool? = nil,
+        parentToken: String? = nil, breadcrumb: [String] = [], entries: [WorkspaceBrowseEntry] = [],
+        truncated: Bool? = nil
+    ) {
+        self.reqId = reqId
+        self.status = status
+        self.currentToken = currentToken
+        self.currentAlreadyAdded = currentAlreadyAdded
+        self.parentToken = parentToken
+        self.breadcrumb = breadcrumb
+        self.entries = entries
+        self.truncated = truncated
+    }
+}
+
+public struct TaskWorkspaceAdd: WireMessage {
+    public static let type = "task.workspace.add"
+    public var clientMsgId: String
+    public var dirToken: String
+    public var pin: Bool?
+
+    public init(clientMsgId: String, dirToken: String, pin: Bool? = nil) {
+        self.clientMsgId = clientMsgId
+        self.dirToken = dirToken
+        self.pin = pin
+    }
+}
+
+public struct TaskWorkspaceAddResult: WireMessage {
+    public static let type = "task.workspace.add.result"
+    public var clientMsgId: String
+    public var ok: Bool
+    public var error: String?
+    public var workspace: WorkspaceOption?
+    public var workspaces: [WorkspaceOption]?
+    public var hiddenWorkspaces: [WorkspaceOption]?
+
+    public init(
+        clientMsgId: String, ok: Bool, error: String? = nil, workspace: WorkspaceOption? = nil,
+        workspaces: [WorkspaceOption]? = nil, hiddenWorkspaces: [WorkspaceOption]? = nil
+    ) {
+        self.clientMsgId = clientMsgId
+        self.ok = ok
+        self.error = error
+        self.workspace = workspace
+        self.workspaces = workspaces
+        self.hiddenWorkspaces = hiddenWorkspaces
     }
 }
 
@@ -3142,7 +3289,7 @@ public enum MessageRegistry {
         AgentsSnapshot.self, AgentsDelta.self, FollowSet.self, FollowState.self, FollowEvent.self,
         WatchOpen.self, WatchClose.self, WatchFrame.self, WatchClosed.self, InterjectSend.self,
         InterjectAck.self, InterjectClear.self, InterjectQuery.self, InterjectState.self,
-        InterjectConsumed.self, TaskOptionsGet.self, TaskOptions.self, TaskTodosGet.self,
+        InterjectConsumed.self, TaskOptionsGet.self, TaskOptions.self, TaskWorkspaceEdit.self, TaskWorkspaceEditResult.self, TaskWorkspaceBrowse.self, TaskWorkspaceBrowseResult.self, TaskWorkspaceAdd.self, TaskWorkspaceAddResult.self, TaskTodosGet.self,
         TaskTodos.self, TaskSkillsGet.self, TaskSkills.self, TaskCreate.self, TaskStatus.self, SlotTake.self, SlotState.self,
         AwayState.self, AwaySet.self, AwaySessionSet.self, MarksState.self, SessionEdit.self, SessionEditResult.self,
         TodoProjectsGet.self, TodoProjects.self, TodoListGet.self, ProjectTodos.self, TodoOperation.self,

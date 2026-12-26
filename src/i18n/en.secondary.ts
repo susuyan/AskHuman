@@ -636,6 +636,13 @@ export default {
       show: "Show",
       hidden: "Hidden",
       forget: "Forget",
+      remoteBrowseTitle: "Allow paired devices to browse folders",
+      remoteBrowseDesc: "Only the folders listed below can be browsed from phones to add new workspaces. Hidden and build directories are skipped.",
+      remoteBrowseAddRoot: "Add allowed folder…",
+      remoteBrowseChooseRoot: "Choose an allowed folder",
+      remoteBrowseNoRoots: "No allowed folders yet. Add a parent directory such as ~/Projects to enable remote browsing.",
+      remoteBrowseRemoveRoot: "Remove",
+      remoteBrowseRootRejected: "Choose a subfolder instead of the filesystem root.",
     },
     cursorMax: {
       title: "Max mode for Cursor tasks",

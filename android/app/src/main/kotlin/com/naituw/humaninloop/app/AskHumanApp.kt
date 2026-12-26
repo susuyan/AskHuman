@@ -666,6 +666,8 @@ fun AskHumanApp(
                                 AgentsTabHost(
                                     session = session,
                                     draftStore = container.localStore.drafts,
+                                    lastWorkspaceByMac = if (session.mode.isDemo) emptyMap() else prefs.lastTaskWorkspaces,
+                                    onRememberWorkspace = container::setLastTaskWorkspace,
                                     selectedAgent = selectedAgent,
                                     selectedTaskId = selectedTaskId,
                                     showOverlayList = showAgentsOverlay,
@@ -967,6 +969,8 @@ fun AskHumanApp(
                     preferredMacId = req.preferredMacId,
                     initialWorkspaceId = req.workspaceId,
                     initialTodoId = req.todoId,
+                    lastWorkspaceByMac = if (session.mode.isDemo) emptyMap() else prefs.lastTaskWorkspaces,
+                    onRememberWorkspace = container::setLastTaskWorkspace,
                 )
             }
 
@@ -1289,6 +1293,8 @@ private fun InboxTabHost(
 private fun AgentsTabHost(
     session: ActiveSession,
     draftStore: DraftStore,
+    lastWorkspaceByMac: Map<String, String>,
+    onRememberWorkspace: (macId: String, workspaceId: String) -> Unit,
     selectedAgent: Pair<String, String>?,
     selectedTaskId: String?,
     showOverlayList: Boolean,
@@ -1328,6 +1334,8 @@ private fun AgentsTabHost(
                 task = engine.tasks.firstOrNull { it.id == selectedTaskId },
                 backend = session.backend,
                 draftStore = draftStore,
+                lastWorkspaceByMac = lastWorkspaceByMac,
+                onRememberWorkspace = onRememberWorkspace,
                 onBack = onClearDetail,
                 onOpenAgent = { macId, agentKey -> onSelectAgent(macId, agentKey) },
             )

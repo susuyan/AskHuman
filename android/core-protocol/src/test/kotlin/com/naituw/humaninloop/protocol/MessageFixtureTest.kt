@@ -62,9 +62,9 @@ class MessageFixtureTest {
             assertEquals("Round-trip mismatch for $label", body, normalized)
         }
 
-        // Verify exact 100% coverage of all 83 catalog message types.
-        assertEquals(83, MessageRegistry.allTypes.size)
-        assertEquals(84, MessageRegistry.allTypesIncludingTraffic.size)
+        // Verify exact 100% coverage of all 89 catalog message types.
+        assertEquals(89, MessageRegistry.allTypes.size)
+        assertEquals(90, MessageRegistry.allTypesIncludingTraffic.size)
         assertEquals(MessageRegistry.allTypes, seen)
     }
 

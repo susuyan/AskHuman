@@ -64,6 +64,10 @@ pub(crate) struct Live {
     pub interject_inflight: HashSet<String>,
     /// `session.edit` messages being applied (a title can take seconds); a repeat awaits the first answer.
     pub session_edit_inflight: HashSet<String>,
+    /// `task.workspace.edit` messages being applied; a repeat awaits the first answer.
+    pub workspace_edit_inflight: HashSet<String>,
+    /// `task.workspace.add` messages being applied; a repeat awaits the first answer.
+    pub workspace_add_inflight: HashSet<String>,
     /// `task.create` message → Agent session that showed up before the launcher returned.
     pub task_early: HashMap<String, String>,
 }

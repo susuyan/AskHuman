@@ -175,6 +175,8 @@ object MockData {
         liveUpdate = true,
         newTask = true,
         taskSkills = true,
+        taskWorkspacesManage = true,
+        taskWorkspaceBrowse = true,
         interject = true,
         watch = true,
         todos = true,
@@ -1069,6 +1071,7 @@ object MockData {
             permissionMode = "ask",
             workspaces = workspaces,
             agents = rawAgents,
+            browseSupported = true,
         )
     }
 

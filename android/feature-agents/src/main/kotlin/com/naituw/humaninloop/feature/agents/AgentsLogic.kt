@@ -2,6 +2,7 @@ package com.naituw.humaninloop.feature.agents
 
 import androidx.annotation.StringRes
 import com.naituw.humaninloop.design.CollaborationRailKind
+import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.EngineState
@@ -23,6 +24,7 @@ import com.naituw.humaninloop.protocol.TaskOptions
 import com.naituw.humaninloop.protocol.TaskSpeed
 import com.naituw.humaninloop.protocol.TodoOption
 import com.naituw.humaninloop.protocol.Wire
+import com.naituw.humaninloop.protocol.WorkspaceOption
 
 /**
  * Converts a wire [MarkView] into `:core-design`'s [SessionMarkDisplay].
@@ -526,6 +528,58 @@ internal val TaskProgress.isConfirmedRejection: Boolean
 internal fun taskDestinationId(pinnedId: String?, macs: List<MacState>): String? =
     pinnedId ?: AgentCapabilityGating.taskCapableMacs(macs).firstOrNull()?.id
 
+/**
+ * Resolves the active workspace ID once a Mac's [workspaces] arrive:
+ * 1. Keeps [currentId] when it is still offered (or when [preserveMissingCurrent] guards a
+ *    Todo-pinned launch from silently switching to an unrelated repository).
+ * 2. Falls back to [rememberedId] when still offered on this Mac.
+ * 3. Falls back to the first pinned workspace, then the first workspace overall.
+ */
+internal fun resolveTaskWorkspaceId(
+    currentId: String?,
+    rememberedId: String?,
+    workspaces: List<WorkspaceOption>,
+    preserveMissingCurrent: Boolean = false,
+): String? {
+    if (currentId != null && workspaces.any { it.id == currentId }) return currentId
+    if (currentId != null && preserveMissingCurrent) return currentId
+    return workspaces.firstOrNull { it.id == rememberedId }?.id
+        ?: workspaces.firstOrNull { it.pinned }?.id
+        ?: workspaces.firstOrNull()?.id
+}
+
+internal data class WorkspaceSection(
+    val pinned: Boolean,
+    val workspaces: List<WorkspaceOption>,
+)
+
+/** Filters workspaces by case-insensitive substring match on label or subtitle, preserving order. */
+internal fun filterWorkspaces(
+    workspaces: List<WorkspaceOption>,
+    query: String,
+): List<WorkspaceOption> {
+    val needle = query.trim()
+    if (needle.isEmpty()) return workspaces
+    return workspaces.filter { ws ->
+        ws.label.contains(needle, ignoreCase = true) ||
+            ws.subtitle.contains(needle, ignoreCase = true)
+    }
+}
+
+/** Splits filtered workspaces into non-empty Pinned and Recent sections while preserving Mac order. */
+internal fun groupWorkspaces(
+    workspaces: List<WorkspaceOption>,
+    query: String,
+): List<WorkspaceSection> {
+    val matching = filterWorkspaces(workspaces, query)
+    val pinned = matching.filter { it.pinned }
+    val recent = matching.filterNot { it.pinned }
+    return buildList {
+        if (pinned.isNotEmpty()) add(WorkspaceSection(pinned = true, workspaces = pinned))
+        if (recent.isNotEmpty()) add(WorkspaceSection(pinned = false, workspaces = recent))
+    }
+}
+
 /** A Todo launch may supply a project ID before the Mac reports its workspace IDs. */
 internal fun workspaceTodoId(requested: String?, initial: String?, todos: List<TodoOption>?): String? =
     requested?.takeIf { id -> id != initial || todos == null || todos.any { it.id == id } }
@@ -597,4 +651,49 @@ internal fun titleSyncSummary(states: List<String>): TitleSyncSummary = when {
     "done" !in states -> TitleSyncSummary.SAVED
     states.all { it == "done" } -> TitleSyncSummary.SYNCED
     else -> TitleSyncSummary.PARTIAL
+}
+
+/**
+ * Maps a `task.options` blocked code or load failure code to its localized string resource,
+ * matching iOS `TaskTexts.blocked(_:)`.
+ */
+@StringRes
+internal fun taskBlockedReasonRes(reason: String?): Int = when (reason) {
+    "disabled" -> DesignR.string.agent_tasks_are_turned_off_in_askhuman_settings_on_33bdc9
+    "notReady" -> DesignR.string.askhuman_on_this_mac_has_to_run_as_a_login_item_4716ff
+    "noTerminal" -> DesignR.string.this_mac_has_no_supported_terminal_or_codex_app_to_2c6c85
+    "noWorkspace" -> DesignR.string.this_mac_has_no_workspace_to_start_a_task_in_yet_aca4f6
+    "noAgent" -> DesignR.string.no_agent_on_this_mac_is_ready_to_start_tasks
+    "timeout" -> DesignR.string.the_mac_did_not_answer_in_time
+    "offline", "Mac is offline" -> DesignR.string.the_mac_is_offline_try_again_when_it_is_back
+    else -> DesignR.string.this_mac_cannot_start_tasks_right_now
+}
+
+/**
+ * Maps a known `task.status` rejection reason code to its localized string resource, matching iOS
+ * `TaskTexts.failure(_:)`. Returns `null` for unknown non-empty server text so custom messages pass
+ * through verbatim.
+ */
+@StringRes
+internal fun taskFailureReasonRes(reason: String?): Int? = when (reason) {
+    "connection" -> DesignR.string.the_connection_dropped_the_mac_may_or_may_not_have_93251d
+    "disabled", "notReady", "noTerminal", "noWorkspace", "noAgent", "timeout", "offline", "Mac is offline" ->
+        taskBlockedReasonRes(reason)
+    "workspaceGone" -> DesignR.string.the_workspace_folder_no_longer_exists_on_the_mac
+    "workspaceExpired" -> R.string.agents_workspace_expired
+    "agentNotReady" -> DesignR.string.the_agent_is_not_ready_on_the_mac
+    "permissionChanged" -> DesignR.string.the_permission_setting_on_the_mac_changed_open_the_538260
+    "todoGone" -> DesignR.string.that_todo_is_gone_from_the_mac
+    "modelUnavailable" -> DesignR.string.the_agent_on_the_mac_no_longer_offers_that_model_9693cd
+    "effortUnavailable" -> DesignR.string.that_effort_is_not_available_for_the_chosen_model_4c3586
+    "skillUnavailable" -> DesignR.string.a_selected_skill_is_no_longer_available_on_your_mac_5a7cd8
+    "attachment" -> DesignR.string.the_task_attachments_are_not_available_your_task_638070
+    "attachmentsUnsupported" -> DesignR.string.update_askhuman_on_this_mac_to_start_tasks_with_2d6507
+    "maxRequired" -> DesignR.string.that_model_needs_max_which_this_task_does_not_allow_c7a48f
+    "speedUnavailable" -> DesignR.string.that_speed_is_no_longer_available_on_the_mac_open_12cbf1
+    "markInvalid" -> DesignR.string.the_mac_did_not_accept_the_mark_of_this_task_check_43ab51
+    "terminalFailed" -> DesignR.string.the_mac_could_not_open_a_terminal_for_the_agent
+    "invalid", "empty" -> DesignR.string.the_mac_did_not_accept_this_task
+    null, "" -> DesignR.string.the_agent_could_not_be_started
+    else -> null
 }

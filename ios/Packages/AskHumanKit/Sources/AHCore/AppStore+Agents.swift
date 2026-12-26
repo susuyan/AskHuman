@@ -379,6 +379,28 @@ extension AppStore {
         state.macs.first { $0.id == macId }?.caps.taskSkills == true
     }
 
+    public func taskWorkspacesManageSupported(for macId: String) -> Bool {
+        state.macs.first { $0.id == macId }?.caps.taskWorkspacesManage == true
+    }
+
+    public func editTaskWorkspace(macId: String, workspaceId: String, op: TaskWorkspaceEditOp) async throws -> TaskWorkspaceEditResult {
+        try await backend.editTaskWorkspace(macId: macId, workspaceId: workspaceId, op: op)
+    }
+
+    public func taskWorkspaceBrowseSupported(for macId: String) -> Bool {
+        guard state.macs.first(where: { $0.id == macId })?.caps.taskWorkspaceBrowse == true,
+              case .ready(let options)? = state.taskOptions[macId] else { return false }
+        return options.browseSupported == true
+    }
+
+    public func browseTaskWorkspaces(macId: String, dirToken: String? = nil, query: String? = nil) async throws -> TaskWorkspaceBrowseResult {
+        try await backend.browseTaskWorkspaces(macId: macId, dirToken: dirToken, query: query)
+    }
+
+    public func addTaskWorkspace(macId: String, dirToken: String, pin: Bool = false) async throws -> TaskWorkspaceAddResult {
+        try await backend.addTaskWorkspace(macId: macId, dirToken: dirToken, pin: pin)
+    }
+
     public func taskSkillsState(for composer: TaskComposer) -> TaskSkillsState? {
         guard let key = taskSkillsKey(for: composer) else { return nil }
         return state.taskSkills[key]

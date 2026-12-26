@@ -1884,6 +1884,10 @@ export interface AgentTasksConfig {
   cursorMax: CursorMaxConfig;
   /** Per-Agent custom CLI launch commands (machine-local; never synced across Macs). */
   launchCommands?: Partial<Record<AgentKind, string>>;
+  /** Whether paired devices may browse `remoteBrowseRoots` to add new workspaces. */
+  remoteBrowseEnabled?: boolean;
+  /** Machine-local directories paired devices may browse when `remoteBrowseEnabled` is true. */
+  remoteBrowseRoots?: string[];
 }
 
 export interface LaunchCommandInspectResult {

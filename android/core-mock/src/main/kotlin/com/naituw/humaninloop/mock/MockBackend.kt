@@ -58,6 +58,12 @@ import com.naituw.humaninloop.protocol.ProjectTodos
 import com.naituw.humaninloop.protocol.RequestView
 import com.naituw.humaninloop.protocol.SessionExchange
 import com.naituw.humaninloop.protocol.SessionHistory
+import com.naituw.humaninloop.protocol.TaskWorkspaceAddResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceBrowseResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditOp
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditResult
+import com.naituw.humaninloop.protocol.WorkspaceBrowseEntry
+import com.naituw.humaninloop.protocol.WorkspaceOption
 import com.naituw.humaninloop.protocol.SessionMarkRules
 import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.SessionTitleLayer
@@ -879,9 +885,169 @@ class MockBackend(
                 )
                 return
             }
-            val opts = MockData.taskOptions(macId, clock.nowMs())
+            val existing = (_state.value.taskOptions[macId] as? TaskOptionsState.Ready)?.options
+            val opts = existing ?: MockData.taskOptions(macId, clock.nowMs())
             _state.value = _state.value.copy(
                 taskOptions = _state.value.taskOptions + (macId to TaskOptionsState.Ready(opts)),
+            )
+        }
+    }
+
+    override suspend fun editTaskWorkspace(
+        macId: String,
+        workspaceId: String,
+        op: TaskWorkspaceEditOp,
+    ): TaskWorkspaceEditResult {
+        return mutex.withLock {
+            val mac = _state.value.macs.firstOrNull { it.id == macId } ?: throw BackendException.UnknownMac()
+            if (mac.link != MacLink.ONLINE) throw BackendException.MacOffline()
+            if (!mac.caps.taskWorkspacesManage) throw BackendException.Rejected("unsupported")
+            val current = (_state.value.taskOptions[macId] as? TaskOptionsState.Ready)?.options
+                ?: throw BackendException.Rejected("workspaceExpired")
+            val visible = current.workspaces.toMutableList()
+            val hidden = current.hiddenWorkspaces.orEmpty().toMutableList()
+            when (op) {
+                TaskWorkspaceEditOp.PIN -> {
+                    val idx = visible.indexOfFirst { it.id == workspaceId }
+                    if (idx < 0) throw BackendException.Rejected("notFound")
+                    visible[idx] = visible[idx].copy(pinned = true)
+                }
+                TaskWorkspaceEditOp.UNPIN -> {
+                    val idx = visible.indexOfFirst { it.id == workspaceId }
+                    if (idx < 0) throw BackendException.Rejected("notFound")
+                    visible[idx] = visible[idx].copy(pinned = false)
+                }
+                TaskWorkspaceEditOp.HIDE -> {
+                    val idx = visible.indexOfFirst { it.id == workspaceId }
+                    if (idx < 0) throw BackendException.Rejected("notFound")
+                    hidden.add(visible.removeAt(idx))
+                }
+                TaskWorkspaceEditOp.UNHIDE -> {
+                    val idx = hidden.indexOfFirst { it.id == workspaceId }
+                    if (idx < 0) throw BackendException.Rejected("notFound")
+                    visible.add(hidden.removeAt(idx))
+                }
+                TaskWorkspaceEditOp.FORGET -> {
+                    val removed = visible.removeAll { it.id == workspaceId } || hidden.removeAll { it.id == workspaceId }
+                    if (!removed) throw BackendException.Rejected("notFound")
+                }
+            }
+            val sortedVisible = visible.sortedWith(
+                compareByDescending<WorkspaceOption> { it.pinned }
+                    .thenByDescending { it.lastUsedAt }
+                    .thenBy { it.id },
+            )
+            val hiddenOpt = hidden.takeIf { it.isNotEmpty() }
+            val updatedOptions = current.copy(
+                enabled = sortedVisible.isNotEmpty(),
+                blocked = if (sortedVisible.isEmpty()) "noWorkspace" else null,
+                workspaces = sortedVisible,
+                hiddenWorkspaces = hiddenOpt,
+                agents = if (current.agents.isEmpty() && sortedVisible.isNotEmpty()) {
+                    MockData.taskOptions(macId, clock.nowMs()).agents
+                } else {
+                    current.agents
+                },
+            )
+            _state.value = _state.value.copy(
+                taskOptions = _state.value.taskOptions + (macId to TaskOptionsState.Ready(updatedOptions)),
+            )
+            TaskWorkspaceEditResult(
+                clientMsgId = "mock-we-${++seq}",
+                workspaceId = workspaceId,
+                op = op,
+                ok = true,
+                workspaces = sortedVisible,
+                hiddenWorkspaces = hiddenOpt,
+            )
+        }
+    }
+
+    override suspend fun browseTaskWorkspaces(
+        macId: String,
+        dirToken: String?,
+        query: String?,
+    ): TaskWorkspaceBrowseResult {
+        return mutex.withLock {
+            val mac = _state.value.macs.firstOrNull { it.id == macId } ?: throw BackendException.UnknownMac()
+            if (mac.link != MacLink.ONLINE) throw BackendException.MacOffline()
+            if (!mac.caps.taskWorkspaceBrowse) throw BackendException.Rejected("unsupported")
+            val existingLabels = (_state.value.taskOptions[macId] as? TaskOptionsState.Ready)
+                ?.options?.workspaces.orEmpty().map { it.label }.toSet()
+            val needle = query?.trim().orEmpty()
+            fun matches(label: String) = needle.isEmpty() || label.contains(needle, ignoreCase = true)
+            when (dirToken) {
+                null -> TaskWorkspaceBrowseResult(
+                    reqId = "mock-wb-${++seq}",
+                    status = "ok",
+                    breadcrumb = emptyList(),
+                    entries = listOf(
+                        WorkspaceBrowseEntry("root-workspace", "Workspace", hasChildren = true, isGitRepo = false, alreadyAdded = false),
+                    ).filter { matches(it.label) },
+                )
+                "root-workspace" -> TaskWorkspaceBrowseResult(
+                    reqId = "mock-wb-${++seq}",
+                    status = "ok",
+                    currentToken = "root-workspace",
+                    currentAlreadyAdded = false,
+                    breadcrumb = listOf("Workspace"),
+                    entries = listOf(
+                        WorkspaceBrowseEntry("dir-mobile-app", "mobile-app", hasChildren = true, isGitRepo = true, alreadyAdded = "mobile-app" in existingLabels),
+                        WorkspaceBrowseEntry("dir-api-gateway", "api-gateway", hasChildren = false, isGitRepo = true, alreadyAdded = "api-gateway" in existingLabels),
+                    ).filter { matches(it.label) },
+                )
+                else -> throw BackendException.Rejected("expired")
+            }
+        }
+    }
+
+    override suspend fun addTaskWorkspace(
+        macId: String,
+        dirToken: String,
+        pin: Boolean,
+    ): TaskWorkspaceAddResult {
+        return mutex.withLock {
+            val mac = _state.value.macs.firstOrNull { it.id == macId } ?: throw BackendException.UnknownMac()
+            if (mac.link != MacLink.ONLINE) throw BackendException.MacOffline()
+            if (!mac.caps.taskWorkspaceBrowse) throw BackendException.Rejected("unsupported")
+            val label = when (dirToken) {
+                "root-workspace" -> "Workspace"
+                "dir-mobile-app" -> "mobile-app"
+                "dir-api-gateway" -> "api-gateway"
+                else -> throw BackendException.Rejected("expired")
+            }
+            val current = (_state.value.taskOptions[macId] as? TaskOptionsState.Ready)?.options
+                ?: MockData.taskOptions(macId, clock.nowMs())
+            val wsId = "ws-$dirToken"
+            val added = WorkspaceOption(
+                id = wsId,
+                label = label,
+                subtitle = if (dirToken == "root-workspace") "~" else "~/Workspace",
+                pinned = pin,
+                lastUsedAt = clock.nowMs(),
+            )
+            val visible = (current.workspaces.filterNot { it.id == wsId } + added).sortedWith(
+                compareByDescending<WorkspaceOption> { it.pinned }
+                    .thenByDescending { it.lastUsedAt }
+                    .thenBy { it.id },
+            )
+            val hidden = current.hiddenWorkspaces.orEmpty().filterNot { it.id == wsId }.takeIf { it.isNotEmpty() }
+            val updated = current.copy(
+                enabled = true,
+                blocked = null,
+                workspaces = visible,
+                hiddenWorkspaces = hidden,
+                agents = current.agents.ifEmpty { MockData.taskOptions(macId, clock.nowMs()).agents },
+            )
+            _state.value = _state.value.copy(
+                taskOptions = _state.value.taskOptions + (macId to TaskOptionsState.Ready(updated)),
+            )
+            TaskWorkspaceAddResult(
+                clientMsgId = "mock-wa-${++seq}",
+                ok = true,
+                workspace = added,
+                workspaces = visible,
+                hiddenWorkspaces = hidden,
             )
         }
     }

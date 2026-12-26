@@ -536,7 +536,9 @@ private fun StartingTaskRow(
                     "launched" -> stringResource(R.string.agents_waiting_for_agent)
                     "unmatched" -> stringResource(R.string.agents_check_mac)
                     "failed", "lost" -> when {
-                        task.isConfirmedRejection -> task.reason ?: stringResource(DesignR.string.the_task_was_not_started)
+                        task.isConfirmedRejection -> taskFailureReasonRes(task.reason)?.let { stringResource(it) }
+                            ?: task.reason?.takeIf { it.isNotBlank() }
+                            ?: stringResource(DesignR.string.the_task_was_not_started)
                         !task.canRetry -> stringResource(R.string.agents_check_mac)
                         !online -> stringResource(DesignR.string.mac_offline)
                         retryError != null -> retryError

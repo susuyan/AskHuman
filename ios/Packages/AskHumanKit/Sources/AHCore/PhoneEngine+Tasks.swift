@@ -34,6 +34,95 @@ extension PhoneEngine {
         taskOptions[macId] = .ready(options)
     }
 
+    static func workspaceEditKey(_ clientMsgId: String) -> String { "we|" + clientMsgId }
+
+    func onTaskWorkspaceEditResult(_ macId: String, _ result: TaskWorkspaceEditResult) {
+        deliverTodo(.workspaceEdit(result), key: Self.workspaceEditKey(result.clientMsgId), from: macId)
+    }
+
+    public func editTaskWorkspace(macId: String, workspaceId: String, op: TaskWorkspaceEditOp) async throws -> TaskWorkspaceEditResult {
+        let message = TaskWorkspaceEdit(clientMsgId: Bytes.newMsgId(), workspaceId: workspaceId, op: op)
+        let reply = try await todoRequest(
+            message, macId: macId, key: Self.workspaceEditKey(message.clientMsgId), timeout: Self.todoWriteTimeout,
+            supported: { $0.taskWorkspacesManage }
+        )
+        guard case .workspaceEdit(let result) = reply,
+              result.workspaceId == message.workspaceId,
+              result.op == message.op else {
+            throw BackendError.timedOut
+        }
+        guard result.ok else { throw BackendError.rejected(result.error ?? "rejected") }
+        var needsReload = false
+        if case .ready(var current)? = taskOptions[macId], let updated = result.workspaces {
+            if !current.enabled && current.blocked == "noWorkspace" && !updated.isEmpty {
+                needsReload = true
+            }
+            if current.enabled && updated.isEmpty {
+                current.enabled = false
+                current.blocked = "noWorkspace"
+            }
+            current.workspaces = updated
+            current.hiddenWorkspaces = result.hiddenWorkspaces?.isEmpty == false ? result.hiddenWorkspaces : nil
+            taskOptions[macId] = .ready(current)
+            publish()
+        }
+        if needsReload {
+            await loadTaskOptions(macId: macId)
+        }
+        return result
+    }
+
+    static func workspaceBrowseKey(_ reqId: String) -> String { "wb|" + reqId }
+    static func workspaceAddKey(_ clientMsgId: String) -> String { "wa|" + clientMsgId }
+
+    func onTaskWorkspaceBrowseResult(_ macId: String, _ result: TaskWorkspaceBrowseResult) {
+        deliverTodo(.workspaceBrowse(result), key: Self.workspaceBrowseKey(result.reqId), from: macId)
+    }
+
+    func onTaskWorkspaceAddResult(_ macId: String, _ result: TaskWorkspaceAddResult) {
+        deliverTodo(.workspaceAdd(result), key: Self.workspaceAddKey(result.clientMsgId), from: macId)
+    }
+
+    public func browseTaskWorkspaces(macId: String, dirToken: String? = nil, query: String? = nil) async throws -> TaskWorkspaceBrowseResult {
+        let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = TaskWorkspaceBrowse(
+            reqId: Bytes.newMsgId(),
+            dirToken: dirToken,
+            query: trimmed?.isEmpty == false ? trimmed : nil
+        )
+        let reply = try await todoRequest(
+            message, macId: macId, key: Self.workspaceBrowseKey(message.reqId), timeout: Self.todoReadTimeout,
+            supported: { $0.taskWorkspaceBrowse }
+        )
+        guard case .workspaceBrowse(let result) = reply else { throw BackendError.timedOut }
+        guard result.status == "ok" else { throw BackendError.rejected(result.status) }
+        return result
+    }
+
+    public func addTaskWorkspace(macId: String, dirToken: String, pin: Bool = false) async throws -> TaskWorkspaceAddResult {
+        let message = TaskWorkspaceAdd(clientMsgId: Bytes.newMsgId(), dirToken: dirToken, pin: pin ? true : nil)
+        let reply = try await todoRequest(
+            message, macId: macId, key: Self.workspaceAddKey(message.clientMsgId), timeout: Self.todoWriteTimeout,
+            supported: { $0.taskWorkspaceBrowse }
+        )
+        guard case .workspaceAdd(let result) = reply else { throw BackendError.timedOut }
+        guard result.ok else { throw BackendError.rejected(result.error ?? "rejected") }
+        var needsReload = false
+        if case .ready(var current)? = taskOptions[macId], let updated = result.workspaces {
+            if !current.enabled && current.blocked == "noWorkspace" && !updated.isEmpty {
+                needsReload = true
+            }
+            current.workspaces = updated
+            current.hiddenWorkspaces = result.hiddenWorkspaces?.isEmpty == false ? result.hiddenWorkspaces : nil
+            taskOptions[macId] = .ready(current)
+            publish()
+        }
+        if needsReload {
+            await loadTaskOptions(macId: macId)
+        }
+        return result
+    }
+
     func onTaskTodos(_ macId: String, _ message: TaskTodos) {
         taskTodos[EngineState.todosKey(macId: macId, workspaceId: message.workspaceId)] = message.todos
     }

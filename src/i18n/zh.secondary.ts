@@ -634,6 +634,13 @@ export default {
       show: "显示",
       hidden: "已隐藏",
       forget: "忘记",
+      remoteBrowseTitle: "允许已配对设备浏览指定目录",
+      remoteBrowseDesc: "手机端仅能浏览下方授权的根目录来添加新工作目录，且会自动跳过隐藏目录和构建产物目录。",
+      remoteBrowseAddRoot: "添加授权目录…",
+      remoteBrowseChooseRoot: "选择允许远程浏览的根目录",
+      remoteBrowseNoRoots: "暂未配置授权目录。添加类似 ~/Projects 的父目录后，手机端即可远程浏览并添加项目。",
+      remoteBrowseRemoveRoot: "移除",
+      remoteBrowseRootRejected: "不能直接授权磁盘根目录，请选择子文件夹。",
     },
     cursorMax: {
       title: "Cursor 任务的 Max 模式",

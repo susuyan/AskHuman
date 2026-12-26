@@ -710,6 +710,14 @@ class AppContainer(
         _preferences.value = updated
     }
 
+    fun setLastTaskWorkspace(macId: String, workspaceId: String) {
+        if (_activeSession.value.mode.isDemo) return
+        if (_preferences.value.lastTaskWorkspaces[macId] == workspaceId) return
+        updateLocalPreferences { current ->
+            current.copy(lastTaskWorkspaces = current.lastTaskWorkspaces + (macId to workspaceId))
+        }
+    }
+
     private fun loadQuickReplies(): List<String> {
         val raw = uiPrefs.getString(KEY_QUICK_REPLIES, null) ?: return emptyList()
         val parsed = runCatching {

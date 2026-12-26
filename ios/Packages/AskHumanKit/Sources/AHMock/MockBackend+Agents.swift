@@ -254,8 +254,138 @@ extension MockBackend {
             }
         }
         options.attachmentsSupported = offersTaskAttachments ? true : nil
+        if state.macs.first(where: { $0.id == macId })?.caps.taskWorkspaceBrowse == true {
+            options.browseSupported = true
+        }
         state.taskOptions[macId] = .ready(options)
         publish()
+    }
+
+    public func editTaskWorkspace(macId: String, workspaceId: String, op: TaskWorkspaceEditOp) async throws -> TaskWorkspaceEditResult {
+        guard let mac = state.macs.first(where: { $0.id == macId }) else { throw BackendError.macOffline }
+        guard mac.link == .online && !unreachable.contains(macId) else { throw BackendError.macOffline }
+        guard mac.caps.taskWorkspacesManage else { throw BackendError.rejected("unsupported") }
+        guard case .ready(var current)? = state.taskOptions[macId] else {
+            throw BackendError.rejected("workspaceExpired")
+        }
+        var visible = current.workspaces
+        var hidden = current.hiddenWorkspaces ?? []
+        switch op {
+        case .pin:
+            guard let idx = visible.firstIndex(where: { $0.id == workspaceId }) else { throw BackendError.rejected("notFound") }
+            visible[idx].pinned = true
+        case .unpin:
+            guard let idx = visible.firstIndex(where: { $0.id == workspaceId }) else { throw BackendError.rejected("notFound") }
+            visible[idx].pinned = false
+        case .hide:
+            guard let idx = visible.firstIndex(where: { $0.id == workspaceId }) else { throw BackendError.rejected("notFound") }
+            hidden.append(visible.remove(at: idx))
+        case .unhide:
+            guard let idx = hidden.firstIndex(where: { $0.id == workspaceId }) else { throw BackendError.rejected("notFound") }
+            visible.append(hidden.remove(at: idx))
+        case .forget:
+            let before = visible.count + hidden.count
+            visible.removeAll { $0.id == workspaceId }
+            hidden.removeAll { $0.id == workspaceId }
+            if visible.count + hidden.count == before { throw BackendError.rejected("notFound") }
+        }
+        visible.sort {
+            if $0.pinned != $1.pinned { return $0.pinned && !$1.pinned }
+            if $0.lastUsedAt != $1.lastUsedAt { return $0.lastUsedAt > $1.lastUsedAt }
+            return $0.id < $1.id
+        }
+        let hiddenOpt = hidden.isEmpty ? nil : hidden
+        current.workspaces = visible
+        current.hiddenWorkspaces = hiddenOpt
+        current.enabled = !visible.isEmpty
+        current.blocked = visible.isEmpty ? "noWorkspace" : nil
+        if current.agents.isEmpty && !visible.isEmpty {
+            current.agents = MockData.taskOptions(macId: macId, models: offersModels, maxControl: offersMaxControl).agents
+        }
+        state.taskOptions[macId] = .ready(current)
+        publish()
+        return TaskWorkspaceEditResult(
+            clientMsgId: Bytes.newMsgId(), workspaceId: workspaceId, op: op, ok: true,
+            workspaces: visible, hiddenWorkspaces: hiddenOpt
+        )
+    }
+
+    public func browseTaskWorkspaces(macId: String, dirToken: String? = nil, query: String? = nil) async throws -> TaskWorkspaceBrowseResult {
+        guard let mac = state.macs.first(where: { $0.id == macId }),
+              mac.link == .online && !unreachable.contains(macId) else { throw BackendError.macOffline }
+        guard mac.caps.taskWorkspaceBrowse else { throw BackendError.rejected("unsupported") }
+        let existingLabels: Set<String>
+        if case .ready(let opts)? = state.taskOptions[macId] {
+            existingLabels = Set(opts.workspaces.map(\.label))
+        } else {
+            existingLabels = []
+        }
+        let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        func matches(_ label: String) -> Bool { needle.isEmpty || label.localizedCaseInsensitiveContains(needle) }
+        switch dirToken {
+        case nil:
+            return TaskWorkspaceBrowseResult(
+                reqId: Bytes.newMsgId(), status: "ok", breadcrumb: [],
+                entries: [
+                    WorkspaceBrowseEntry(dirToken: "root-workspace", label: "Workspace", hasChildren: true, isGitRepo: false, alreadyAdded: false),
+                ].filter { matches($0.label) }
+            )
+        case "root-workspace":
+            return TaskWorkspaceBrowseResult(
+                reqId: Bytes.newMsgId(), status: "ok", currentToken: "root-workspace", currentAlreadyAdded: false,
+                breadcrumb: ["Workspace"],
+                entries: [
+                    WorkspaceBrowseEntry(dirToken: "dir-mobile-app", label: "mobile-app", hasChildren: true, isGitRepo: true, alreadyAdded: existingLabels.contains("mobile-app")),
+                    WorkspaceBrowseEntry(dirToken: "dir-api-gateway", label: "api-gateway", hasChildren: false, isGitRepo: true, alreadyAdded: existingLabels.contains("api-gateway")),
+                ].filter { matches($0.label) }
+            )
+        default:
+            throw BackendError.rejected("expired")
+        }
+    }
+
+    public func addTaskWorkspace(macId: String, dirToken: String, pin: Bool = false) async throws -> TaskWorkspaceAddResult {
+        guard let mac = state.macs.first(where: { $0.id == macId }),
+              mac.link == .online && !unreachable.contains(macId) else { throw BackendError.macOffline }
+        guard mac.caps.taskWorkspaceBrowse else { throw BackendError.rejected("unsupported") }
+        let label: String
+        switch dirToken {
+        case "root-workspace": label = "Workspace"
+        case "dir-mobile-app": label = "mobile-app"
+        case "dir-api-gateway": label = "api-gateway"
+        default: throw BackendError.rejected("expired")
+        }
+        var current: TaskOptions
+        if case .ready(let opts)? = state.taskOptions[macId] {
+            current = opts
+        } else {
+            current = MockData.taskOptions(macId: macId, models: offersModels, maxControl: offersMaxControl)
+        }
+        let wsId = "ws-\(dirToken)"
+        let added = WorkspaceOption(
+            id: wsId, label: label, subtitle: dirToken == "root-workspace" ? "~" : "~/Workspace",
+            pinned: pin, lastUsedAt: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        var visible = current.workspaces.filter { $0.id != wsId } + [added]
+        visible.sort {
+            if $0.pinned != $1.pinned { return $0.pinned && !$1.pinned }
+            if $0.lastUsedAt != $1.lastUsedAt { return $0.lastUsedAt > $1.lastUsedAt }
+            return $0.id < $1.id
+        }
+        let hidden = (current.hiddenWorkspaces ?? []).filter { $0.id != wsId }
+        let hiddenOpt = hidden.isEmpty ? nil : hidden
+        current.enabled = true
+        current.blocked = nil
+        current.workspaces = visible
+        current.hiddenWorkspaces = hiddenOpt
+        if current.agents.isEmpty {
+            current.agents = MockData.taskOptions(macId: macId, models: offersModels, maxControl: offersMaxControl).agents
+        }
+        state.taskOptions[macId] = .ready(current)
+        publish()
+        return TaskWorkspaceAddResult(
+            clientMsgId: Bytes.newMsgId(), ok: true, workspace: added, workspaces: visible, hiddenWorkspaces: hiddenOpt
+        )
     }
 
     public func loadTaskTodos(macId: String, workspaceId: String) async {

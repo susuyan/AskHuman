@@ -365,6 +365,7 @@ data class AppPreferences(
     val closedTrafficReminder: String? = null,
     val lastSelectedMacId: String? = null,
     val lastSelectedTab: String? = null,
+    val lastTaskWorkspaces: Map<String, String> = emptyMap(),
     val hasLaunched: Boolean = false,
 )
 

@@ -9,12 +9,15 @@ use std::future::Future;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::hostapi::{InterjectResult, QueueEdit, StagedFile, TaskLaunch};
+use super::hostapi::{
+    InterjectResult, QueueEdit, StagedFile, TaskLaunch, TaskWorkspaceAddOutcome,
+    TaskWorkspaceBrowseOutcome, TaskWorkspaceEditOutcome,
+};
 use super::{Actor, Cmd};
 use crate::agents::model_catalog::{valid_effort, valid_model_id};
 use crate::agents::skill_catalog::MAX_SKILLS_PER_TASK;
 use crate::ios::store::JournalLookup;
-use crate::ios::wire::{self, t};
+use crate::ios::wire::{self, t, Msg};
 
 /// The workspaces of the last `task.options` stay valid this long.
 const WORKSPACES_TTL_MS: i64 = 30 * 60 * 1000;
@@ -25,10 +28,44 @@ const MAX_INTERJECT_CHARS: usize = 20_000;
 const MAX_SKILL_NAME_CHARS: usize = 128;
 const TASK_SKILLS_BYTES: usize = 64 * 1024;
 
-/// Workspace ids a phone may name in `task.create`.
+/// Workspace ids a phone may name in `task.create` (visible) or `task.workspace.edit` (visible + hidden).
 pub(crate) struct WorkspaceMap {
     pub at: i64,
     pub paths: HashMap<String, String>,
+    pub hidden_paths: HashMap<String, String>,
+}
+
+const MAX_BROWSE_TOKENS: usize = 4096;
+
+/// Opaque session-scoped directory tokens minted for `task.workspace.browse` / `task.workspace.add`.
+pub(crate) struct BrowseTokenMap {
+    pub at: i64,
+    pub token_to_path: HashMap<String, String>,
+    pub path_to_token: HashMap<String, String>,
+}
+
+impl BrowseTokenMap {
+    fn new(now: i64) -> Self {
+        Self {
+            at: now,
+            token_to_path: HashMap::new(),
+            path_to_token: HashMap::new(),
+        }
+    }
+
+    fn mint(&mut self, path: &str) -> String {
+        if let Some(existing) = self.path_to_token.get(path) {
+            return existing.clone();
+        }
+        if self.token_to_path.len() >= MAX_BROWSE_TOKENS {
+            self.token_to_path.clear();
+            self.path_to_token.clear();
+        }
+        let token = uuid::Uuid::new_v4().simple().to_string()[..16].to_string();
+        self.token_to_path.insert(token.clone(), path.to_string());
+        self.path_to_token.insert(path.to_string(), token.clone());
+        token
+    }
 }
 
 /// A task that was started and is waiting for its Agent session.
@@ -418,6 +455,7 @@ impl Actor {
                     rt.workspaces = Some(WorkspaceMap {
                         at: now,
                         paths: choices.workspaces.clone(),
+                        hidden_paths: choices.hidden_workspaces.clone(),
                     });
                 }
                 if actor.mac_receiver(&phone).is_some() {
@@ -462,6 +500,269 @@ impl Actor {
             return None;
         }
         map.paths.get(workspace_id).cloned()
+    }
+
+    fn editable_workspace_path(
+        &self,
+        phone_id: &str,
+        workspace_id: &str,
+        op: wire::TaskWorkspaceEditOp,
+    ) -> Result<String, &'static str> {
+        let Some(map) = self.rt.get(phone_id).and_then(|rt| rt.workspaces.as_ref()) else {
+            return Err("workspaceExpired");
+        };
+        if self.now() - map.at > WORKSPACES_TTL_MS {
+            return Err("workspaceExpired");
+        }
+        let path = match op {
+            wire::TaskWorkspaceEditOp::Pin
+            | wire::TaskWorkspaceEditOp::Unpin
+            | wire::TaskWorkspaceEditOp::Hide => map.paths.get(workspace_id),
+            wire::TaskWorkspaceEditOp::Unhide => map.hidden_paths.get(workspace_id),
+            wire::TaskWorkspaceEditOp::Forget => map
+                .paths
+                .get(workspace_id)
+                .or_else(|| map.hidden_paths.get(workspace_id)),
+        };
+        path.cloned().ok_or("notFound")
+    }
+
+    pub(super) fn on_task_workspace_edit(&mut self, phone_id: &str, edit: wire::TaskWorkspaceEdit) {
+        if !self.host.caps().task_workspaces_manage {
+            self.send(
+                phone_id,
+                &wire::TaskWorkspaceEditResult::refused(&edit, "unsupported"),
+            );
+            return;
+        }
+        let id = edit.client_msg_id.clone();
+        let hash = body_hash(&edit.to_value());
+        if let Some(lookup) = self.replay_or_start(phone_id, &id, t::TASK_WORKSPACE_EDIT, &hash) {
+            match lookup {
+                JournalLookup::Replay(Some(result)) => {
+                    self.send_value(phone_id, &result.msg_type, result.body);
+                }
+                JournalLookup::Conflict => {
+                    self.send(
+                        phone_id,
+                        &wire::TaskWorkspaceEditResult::refused(&edit, "conflict"),
+                    );
+                }
+                _ if self.live.workspace_edit_inflight.contains(&id) => {
+                    // The first request is still running and will send the answer.
+                }
+                _ => {
+                    self.send(
+                        phone_id,
+                        &wire::TaskWorkspaceEditResult::refused(&edit, "interrupted"),
+                    );
+                }
+            }
+            return;
+        }
+        let path = match self.editable_workspace_path(phone_id, &edit.workspace_id, edit.op) {
+            Ok(path) => path,
+            Err(reason) => {
+                self.finish_workspace_edit(
+                    phone_id,
+                    TaskWorkspaceEditOutcome::refused(&edit, reason),
+                );
+                return;
+            }
+        };
+        self.live.workspace_edit_inflight.insert(id.clone());
+        let host = self.host.clone();
+        let phone = phone_id.to_string();
+        self.spawn_then(
+            async move { host.task_workspace_edit(&path, &edit).await },
+            move |actor, outcome| {
+                actor.live.workspace_edit_inflight.remove(&id);
+                actor.finish_workspace_edit(&phone, outcome);
+            },
+        );
+    }
+
+    fn finish_workspace_edit(&mut self, phone_id: &str, outcome: TaskWorkspaceEditOutcome) {
+        if outcome.result.ok {
+            let now = self.now();
+            if let Some(rt) = self.rt.get_mut(phone_id) {
+                rt.workspaces = Some(WorkspaceMap {
+                    at: now,
+                    paths: outcome.workspaces,
+                    hidden_paths: outcome.hidden_workspaces,
+                });
+            }
+        }
+        self.finish_journal(
+            &outcome.result.client_msg_id,
+            t::TASK_WORKSPACE_EDIT_RESULT,
+            &outcome.result,
+        );
+        self.send(phone_id, &outcome.result);
+    }
+
+    fn resolve_browse_token(&self, phone_id: &str, token: &str) -> Option<String> {
+        let map = self.rt.get(phone_id)?.browse_tokens.as_ref()?;
+        if self.now() - map.at > WORKSPACES_TTL_MS {
+            return None;
+        }
+        map.token_to_path.get(token).cloned()
+    }
+
+    pub(super) fn on_task_workspace_browse(
+        &mut self,
+        phone_id: &str,
+        req: wire::TaskWorkspaceBrowse,
+    ) {
+        if !self.host.caps().task_workspace_browse {
+            self.send(
+                phone_id,
+                &wire::TaskWorkspaceBrowseResult::failed(&req.req_id, "disabled"),
+            );
+            return;
+        }
+        let dir_path = match req.dir_token.as_deref() {
+            Some(token) => match self.resolve_browse_token(phone_id, token) {
+                Some(path) => Some(path),
+                None => {
+                    self.send(
+                        phone_id,
+                        &wire::TaskWorkspaceBrowseResult::failed(&req.req_id, "expired"),
+                    );
+                    return;
+                }
+            },
+            None => None,
+        };
+        let host = self.host.clone();
+        let phone = phone_id.to_string();
+        let req_id = req.req_id.clone();
+        let query = req.query.clone();
+        self.spawn_then(
+            async move {
+                host.task_workspace_browse(dir_path.as_deref(), query.as_deref())
+                    .await
+            },
+            move |actor, outcome| actor.finish_workspace_browse(&phone, &req_id, outcome),
+        );
+    }
+
+    fn finish_workspace_browse(
+        &mut self,
+        phone_id: &str,
+        req_id: &str,
+        outcome: TaskWorkspaceBrowseOutcome,
+    ) {
+        if outcome.status != "ok" {
+            self.send(
+                phone_id,
+                &wire::TaskWorkspaceBrowseResult::failed(req_id, &outcome.status),
+            );
+            return;
+        }
+        let now = self.now();
+        let Some(rt) = self.rt.get_mut(phone_id) else {
+            return;
+        };
+        let map = match rt.browse_tokens.as_mut() {
+            Some(existing) if now - existing.at <= WORKSPACES_TTL_MS => {
+                existing.at = now;
+                existing
+            }
+            _ => rt.browse_tokens.insert(BrowseTokenMap::new(now)),
+        };
+        let current_token = outcome.current_path.as_deref().map(|p| map.mint(p));
+        let parent_token = outcome.parent_path.as_deref().map(|p| map.mint(p));
+        let entries = outcome
+            .entries
+            .into_iter()
+            .map(|entry| wire::WorkspaceBrowseEntry {
+                dir_token: map.mint(&entry.path),
+                label: entry.label,
+                has_children: entry.has_children,
+                is_git_repo: entry.is_git_repo,
+                already_added: entry.already_added,
+            })
+            .collect();
+        self.send(
+            phone_id,
+            &wire::TaskWorkspaceBrowseResult {
+                req_id: req_id.to_string(),
+                status: "ok".to_string(),
+                current_token,
+                current_already_added: outcome.current_already_added,
+                parent_token,
+                breadcrumb: outcome.breadcrumb,
+                entries,
+                truncated: outcome.truncated.then_some(true),
+            },
+        );
+    }
+
+    pub(super) fn on_task_workspace_add(&mut self, phone_id: &str, add: wire::TaskWorkspaceAdd) {
+        if !self.host.caps().task_workspace_browse {
+            self.send(
+                phone_id,
+                &wire::TaskWorkspaceAddResult::refused(&add, "disabled"),
+            );
+            return;
+        }
+        let id = add.client_msg_id.clone();
+        let hash = body_hash(&add.to_value());
+        if let Some(lookup) = self.replay_or_start(phone_id, &id, t::TASK_WORKSPACE_ADD, &hash) {
+            match lookup {
+                JournalLookup::Replay(Some(result)) => {
+                    self.send_value(phone_id, &result.msg_type, result.body);
+                }
+                JournalLookup::Conflict => {
+                    self.send(
+                        phone_id,
+                        &wire::TaskWorkspaceAddResult::refused(&add, "conflict"),
+                    );
+                }
+                _ if self.live.workspace_add_inflight.contains(&id) => {}
+                _ => {
+                    self.send(
+                        phone_id,
+                        &wire::TaskWorkspaceAddResult::refused(&add, "interrupted"),
+                    );
+                }
+            }
+            return;
+        }
+        let Some(path) = self.resolve_browse_token(phone_id, &add.dir_token) else {
+            self.finish_workspace_add(phone_id, TaskWorkspaceAddOutcome::refused(&add, "expired"));
+            return;
+        };
+        self.live.workspace_add_inflight.insert(id.clone());
+        let host = self.host.clone();
+        let phone = phone_id.to_string();
+        self.spawn_then(
+            async move { host.task_workspace_add(&path, &add).await },
+            move |actor, outcome| {
+                actor.live.workspace_add_inflight.remove(&id);
+                actor.finish_workspace_add(&phone, outcome);
+            },
+        );
+    }
+
+    fn finish_workspace_add(&mut self, phone_id: &str, outcome: TaskWorkspaceAddOutcome) {
+        if outcome.result.ok {
+            let now = self.now();
+            if let Some(rt) = self.rt.get_mut(phone_id) {
+                rt.workspaces = Some(WorkspaceMap {
+                    at: now,
+                    paths: outcome.workspaces,
+                    hidden_paths: outcome.hidden_workspaces,
+                });
+            }
+        }
+        self.finish_journal(
+            &outcome.result.client_msg_id,
+            t::TASK_WORKSPACE_ADD_RESULT,
+            &outcome.result,
+        );
+        self.send(phone_id, &outcome.result);
     }
 
     pub(super) fn on_task_todos_get(&mut self, phone_id: &str, workspace_id: &str) {

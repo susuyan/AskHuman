@@ -42,11 +42,20 @@ const {
   taskWorkspaces,
   openReadinessIssue,
   openWorkspacePanel,
+  pickRemoteBrowseRoot,
+  removeRemoteBrowseRoot,
 } = ctx;
 // The window renders its pages once the config has loaded.
 const config = computed(() => ctx.config.value!);
 const enabled = computed(() => config.value.agentTasks.enabled);
 const selectedTerminal = computed(() => config.value.agentTasks.terminal ?? "system");
+const remoteBrowseEnabled = computed({
+  get: () => config.value.agentTasks.remoteBrowseEnabled === true,
+  set: (value: boolean) => {
+    config.value.agentTasks.remoteBrowseEnabled = value;
+  },
+});
+const remoteBrowseRoots = computed(() => config.value.agentTasks.remoteBrowseRoots ?? []);
 const rexSessionMode = computed(() => config.value.agentTasks.rexSessionMode ?? "by-workspace");
 const showRexUnavailable = computed(
   () => !unref(isWindows) && selectedTerminal.value === "rex" && rexAvailable?.value === false,
@@ -313,6 +322,45 @@ const launchAgents = computed(() => {
           {{ t("settings.agentTasks.manageWorkspaces") }}
         </button>
       </SRow>
+      <SRow
+        :title="t('settings.agentTasks.remoteBrowseTitle')"
+        :desc="t('settings.agentTasks.remoteBrowseDesc')"
+      >
+        <SSwitch
+          v-model="remoteBrowseEnabled"
+          :label="t('settings.agentTasks.remoteBrowseTitle')"
+          testid="remote-browse-switch"
+          @change="persist"
+        />
+      </SRow>
+      <template v-if="remoteBrowseEnabled">
+        <SRow
+          v-for="root in remoteBrowseRoots"
+          :key="root"
+          :title="root"
+          data-testid="remote-browse-root-row"
+        >
+          <button
+            class="btn"
+            type="button"
+            @click="removeRemoteBrowseRoot?.(root)"
+          >
+            {{ t("settings.agentTasks.remoteBrowseRemoveRoot") }}
+          </button>
+        </SRow>
+        <SRow
+          :desc="remoteBrowseRoots.length === 0 ? t('settings.agentTasks.remoteBrowseNoRoots') : undefined"
+        >
+          <button
+            class="btn"
+            type="button"
+            data-testid="remote-browse-add-root"
+            @click="pickRemoteBrowseRoot?.()"
+          >
+            {{ t("settings.agentTasks.remoteBrowseAddRoot") }}
+          </button>
+        </SRow>
+      </template>
     </SGroup>
 
     <SGroup v-if="launchAgents.length > 0" id="task-launch" :title="t('settings.ui.tasks.perAgent')">

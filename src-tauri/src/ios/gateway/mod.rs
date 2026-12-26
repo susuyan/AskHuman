@@ -86,9 +86,10 @@ use crate::daemon::away::{AwayOp, SessionSetting};
 
 use assets::Uploads;
 pub use hostapi::{
-    AgentEventInfo, AgentEventKind, AwayView, FrameData, InterjectResult, MacPairingRequest,
-    QueueEdit, RemoteReply, StagedFile, TaskChoices, TaskLaunch, TaskSkillsReply, TodoApplied,
-    TodoChoices, TodoPick,
+    AgentEventInfo, AgentEventKind, AwayView, FrameData, HostBrowseEntry, InterjectResult,
+    MacPairingRequest, QueueEdit, RemoteReply, StagedFile, TaskChoices, TaskLaunch,
+    TaskSkillsReply, TaskWorkspaceAddOutcome, TaskWorkspaceBrowseOutcome, TaskWorkspaceEditOutcome,
+    TodoApplied, TodoChoices, TodoPick,
 };
 pub use pairing::PairInfo;
 use requests::{DeliverRequest, Resolution};
@@ -317,6 +318,30 @@ pub trait Host: Send + Sync + 'static {
     /// Workspaces and Agents a new task can use.
     async fn task_choices(&self, _request: wire::TaskOptionsGet) -> TaskChoices {
         TaskChoices::blocked("agentDefault", "unsupported")
+    }
+    /// Applies one remote workspace management action (pin/unpin/hide/unhide/forget).
+    async fn task_workspace_edit(
+        &self,
+        _path: &str,
+        edit: &wire::TaskWorkspaceEdit,
+    ) -> TaskWorkspaceEditOutcome {
+        TaskWorkspaceEditOutcome::refused(edit, "unsupported")
+    }
+    /// Lists configured scoped browse roots (`dir_path == None`) or direct child directories.
+    async fn task_workspace_browse(
+        &self,
+        _dir_path: Option<&str>,
+        _query: Option<&str>,
+    ) -> TaskWorkspaceBrowseOutcome {
+        TaskWorkspaceBrowseOutcome::failed("disabled")
+    }
+    /// Adds a verified browsed directory to this Mac's workspaces list.
+    async fn task_workspace_add(
+        &self,
+        _path: &str,
+        add: &wire::TaskWorkspaceAdd,
+    ) -> TaskWorkspaceAddOutcome {
+        TaskWorkspaceAddOutcome::refused(add, "disabled")
     }
     /// Todos of the project a workspace belongs to.
     async fn task_todos(&self, _workspace: &str) -> TodoChoices {
@@ -1017,6 +1042,8 @@ pub(crate) struct PhoneRt {
     pub watches: Vec<watch::WatchRt>,
     /// Workspaces offered by the last `task.options`, valid for a while.
     pub workspaces: Option<tasks::WorkspaceMap>,
+    /// Opaque directory tokens minted during scoped remote workspace browsing.
+    pub browse_tokens: Option<tasks::BrowseTokenMap>,
 }
 
 impl PhoneRt {
@@ -1994,6 +2021,18 @@ impl Actor {
             t::TASK_OPTIONS_GET => {
                 let get = body!(wire::TaskOptionsGet);
                 self.on_task_options_get(phone_id, get)
+            }
+            t::TASK_WORKSPACE_EDIT => {
+                let edit = body!(wire::TaskWorkspaceEdit);
+                self.on_task_workspace_edit(phone_id, edit);
+            }
+            t::TASK_WORKSPACE_BROWSE => {
+                let req = body!(wire::TaskWorkspaceBrowse);
+                self.on_task_workspace_browse(phone_id, req);
+            }
+            t::TASK_WORKSPACE_ADD => {
+                let add = body!(wire::TaskWorkspaceAdd);
+                self.on_task_workspace_add(phone_id, add);
             }
             t::TASK_TODOS_GET => {
                 let get = body!(wire::TaskTodosGet);

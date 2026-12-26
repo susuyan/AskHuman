@@ -13,8 +13,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::requests::{AskSink, ConfirmSink};
 use super::{
-    FrameData, GatewayDeps, Host, InterjectResult, IosGateway, StagedFile, TaskChoices, TaskLaunch,
-    TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
+    FrameData, GatewayDeps, Host, HostBrowseEntry, InterjectResult, IosGateway, StagedFile,
+    TaskChoices, TaskLaunch, TaskSkillsReply, TaskWorkspaceAddOutcome, TaskWorkspaceBrowseOutcome,
+    TaskWorkspaceEditOutcome, TodoApplied, TodoChoices, TodoPick,
 };
 use crate::config::IosChannelConfig;
 use crate::ios::crypto::{self, KeyPair, PairContext};
@@ -511,6 +512,8 @@ impl Host for TestHost {
             live_update: false,
             new_task: true,
             task_skills: true,
+            task_workspaces_manage: true,
+            task_workspace_browse: true,
             interject: true,
             watch: true,
             todos: true,
@@ -718,6 +721,162 @@ impl Host for TestHost {
         self.choices.lock().unwrap().clone()
     }
 
+    async fn task_workspace_edit(
+        &self,
+        path: &str,
+        edit: &wire::TaskWorkspaceEdit,
+    ) -> TaskWorkspaceEditOutcome {
+        let mut choices = self.choices.lock().unwrap();
+        let mut visible = choices.options.workspaces.clone();
+        let mut hidden = choices
+            .options
+            .hidden_workspaces
+            .clone()
+            .unwrap_or_default();
+        match edit.op {
+            wire::TaskWorkspaceEditOp::Pin => {
+                let Some(item) = visible.iter_mut().find(|w| w.id == edit.workspace_id) else {
+                    return TaskWorkspaceEditOutcome::refused(edit, "notFound");
+                };
+                item.pinned = true;
+            }
+            wire::TaskWorkspaceEditOp::Unpin => {
+                let Some(item) = visible.iter_mut().find(|w| w.id == edit.workspace_id) else {
+                    return TaskWorkspaceEditOutcome::refused(edit, "notFound");
+                };
+                item.pinned = false;
+            }
+            wire::TaskWorkspaceEditOp::Hide => {
+                let Some(pos) = visible.iter().position(|w| w.id == edit.workspace_id) else {
+                    return TaskWorkspaceEditOutcome::refused(edit, "notFound");
+                };
+                let item = visible.remove(pos);
+                choices.workspaces.remove(&edit.workspace_id);
+                choices
+                    .hidden_workspaces
+                    .insert(edit.workspace_id.clone(), path.to_string());
+                hidden.push(item);
+            }
+            wire::TaskWorkspaceEditOp::Unhide => {
+                let Some(pos) = hidden.iter().position(|w| w.id == edit.workspace_id) else {
+                    return TaskWorkspaceEditOutcome::refused(edit, "notFound");
+                };
+                let item = hidden.remove(pos);
+                choices.hidden_workspaces.remove(&edit.workspace_id);
+                choices
+                    .workspaces
+                    .insert(edit.workspace_id.clone(), path.to_string());
+                visible.push(item);
+            }
+            wire::TaskWorkspaceEditOp::Forget => {
+                let before = visible.len() + hidden.len();
+                visible.retain(|w| w.id != edit.workspace_id);
+                hidden.retain(|w| w.id != edit.workspace_id);
+                if visible.len() + hidden.len() == before {
+                    return TaskWorkspaceEditOutcome::refused(edit, "notFound");
+                }
+                choices.workspaces.remove(&edit.workspace_id);
+                choices.hidden_workspaces.remove(&edit.workspace_id);
+            }
+        }
+        visible.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let hidden_opt = (!hidden.is_empty()).then_some(hidden);
+        choices.options.workspaces = visible.clone();
+        choices.options.hidden_workspaces = hidden_opt.clone();
+        TaskWorkspaceEditOutcome {
+            result: wire::TaskWorkspaceEditResult {
+                client_msg_id: edit.client_msg_id.clone(),
+                workspace_id: edit.workspace_id.clone(),
+                op: edit.op,
+                ok: true,
+                error: None,
+                workspaces: Some(visible),
+                hidden_workspaces: hidden_opt,
+            },
+            workspaces: choices.workspaces.clone(),
+            hidden_workspaces: choices.hidden_workspaces.clone(),
+        }
+    }
+
+    async fn task_workspace_browse(
+        &self,
+        dir_path: Option<&str>,
+        _query: Option<&str>,
+    ) -> TaskWorkspaceBrowseOutcome {
+        match dir_path {
+            None => TaskWorkspaceBrowseOutcome {
+                status: "ok".into(),
+                current_path: None,
+                current_already_added: None,
+                parent_path: None,
+                breadcrumb: Vec::new(),
+                entries: vec![HostBrowseEntry {
+                    path: "/tmp/roots".into(),
+                    label: "roots".into(),
+                    has_children: true,
+                    is_git_repo: false,
+                    already_added: false,
+                }],
+                truncated: false,
+            },
+            Some("/tmp/roots") => TaskWorkspaceBrowseOutcome {
+                status: "ok".into(),
+                current_path: Some("/tmp/roots".into()),
+                current_already_added: Some(false),
+                parent_path: None,
+                breadcrumb: vec!["roots".into()],
+                entries: vec![HostBrowseEntry {
+                    path: "/tmp/roots/newproj".into(),
+                    label: "newproj".into(),
+                    has_children: false,
+                    is_git_repo: true,
+                    already_added: false,
+                }],
+                truncated: false,
+            },
+            _ => TaskWorkspaceBrowseOutcome::failed("denied"),
+        }
+    }
+
+    async fn task_workspace_add(
+        &self,
+        path: &str,
+        add: &wire::TaskWorkspaceAdd,
+    ) -> TaskWorkspaceAddOutcome {
+        let mut choices = self.choices.lock().unwrap();
+        let ws = wire::WorkspaceOption {
+            id: "ws-added".into(),
+            label: std::path::Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("proj")
+                .to_string(),
+            subtitle: "~/roots".into(),
+            pinned: add.pin == Some(true),
+            last_used_at: BASE_MS + 1,
+        };
+        choices.workspaces.insert(ws.id.clone(), path.to_string());
+        choices.options.workspaces.retain(|w| w.id != ws.id);
+        choices.options.workspaces.insert(0, ws.clone());
+        TaskWorkspaceAddOutcome {
+            result: wire::TaskWorkspaceAddResult {
+                client_msg_id: add.client_msg_id.clone(),
+                ok: true,
+                error: None,
+                workspace: Some(ws),
+                workspaces: Some(choices.options.workspaces.clone()),
+                hidden_workspaces: choices.options.hidden_workspaces.clone(),
+            },
+            workspaces: choices.workspaces.clone(),
+            hidden_workspaces: choices.hidden_workspaces.clone(),
+        }
+    }
+
     async fn task_todos(&self, _workspace: &str) -> TodoChoices {
         self.todos.lock().unwrap().clone()
     }
@@ -897,6 +1056,7 @@ pub fn sample_choices() -> TaskChoices {
                 pinned: true,
                 last_used_at: BASE_MS,
             }],
+            hidden_workspaces: None,
             agents: vec![wire::AgentOption {
                 speed_control: None,
                 max_control: None,
@@ -910,8 +1070,10 @@ pub fn sample_choices() -> TaskChoices {
                 models: None,
                 default_model: None,
             }],
+            browse_supported: Some(true),
         },
         workspaces: HashMap::from([("ws1".to_string(), "/tmp/proj".to_string())]),
+        hidden_workspaces: HashMap::new(),
     }
 }
 

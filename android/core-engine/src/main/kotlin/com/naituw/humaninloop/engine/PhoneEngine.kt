@@ -79,6 +79,10 @@ import com.naituw.humaninloop.protocol.TaskSkillsGet
 import com.naituw.humaninloop.protocol.TaskStatus
 import com.naituw.humaninloop.protocol.TaskTodos
 import com.naituw.humaninloop.protocol.TaskTodosGet
+import com.naituw.humaninloop.protocol.TaskWorkspaceAddResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceBrowseResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditOp
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditResult
 import com.naituw.humaninloop.protocol.TodoAck
 import com.naituw.humaninloop.protocol.TodoChanged
 import com.naituw.humaninloop.protocol.TodoDetail
@@ -290,6 +294,9 @@ class PhoneEngine(
     internal data class QueryKey(val macId: String, val agentKey: String, val clientMsgId: String?)
     internal val interjectStateBoxes = HashMap<QueryKey, CompletableDeferred<InterjectState>>()
     internal val sessionEditBoxes = HashMap<String, CompletableDeferred<SessionEditResult>>()
+    internal val workspaceEditBoxes = HashMap<String, CompletableDeferred<TaskWorkspaceEditResult>>()
+    internal val workspaceBrowseBoxes = HashMap<String, CompletableDeferred<TaskWorkspaceBrowseResult>>()
+    internal val workspaceAddBoxes = HashMap<String, CompletableDeferred<TaskWorkspaceAddResult>>()
     internal val todoProjectsBoxes = HashMap<String, MutableList<CompletableDeferred<TodoProjects>>>()
     internal val todoListBoxes = HashMap<String, MutableList<CompletableDeferred<ProjectTodos>>>()
     internal val todoAckBoxes = HashMap<String, CompletableDeferred<TodoAck>>()
@@ -1710,6 +1717,12 @@ class PhoneEngine(
         interjectStateBoxes.clear()
         sessionEditBoxes.values.forEach { it.completeExceptionally(error) }
         sessionEditBoxes.clear()
+        workspaceEditBoxes.values.forEach { it.completeExceptionally(error) }
+        workspaceEditBoxes.clear()
+        workspaceBrowseBoxes.values.forEach { it.completeExceptionally(error) }
+        workspaceBrowseBoxes.clear()
+        workspaceAddBoxes.values.forEach { it.completeExceptionally(error) }
+        workspaceAddBoxes.clear()
         todoProjectsBoxes.values.flatten().forEach { it.completeExceptionally(error) }
         todoProjectsBoxes.clear()
         todoListBoxes.values.flatten().forEach { it.completeExceptionally(error) }
@@ -1821,6 +1834,24 @@ class PhoneEngine(
 
     override suspend fun loadTaskOptions(macId: String, forceReload: Boolean, agentKind: String?) =
         loadTaskOptionsImpl(macId, forceReload, agentKind)
+
+    override suspend fun editTaskWorkspace(
+        macId: String,
+        workspaceId: String,
+        op: TaskWorkspaceEditOp,
+    ): TaskWorkspaceEditResult = editTaskWorkspaceImpl(macId, workspaceId, op)
+
+    override suspend fun browseTaskWorkspaces(
+        macId: String,
+        dirToken: String?,
+        query: String?,
+    ): TaskWorkspaceBrowseResult = browseTaskWorkspacesImpl(macId, dirToken, query)
+
+    override suspend fun addTaskWorkspace(
+        macId: String,
+        dirToken: String,
+        pin: Boolean,
+    ): TaskWorkspaceAddResult = addTaskWorkspaceImpl(macId, dirToken, pin)
 
     override suspend fun loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Boolean) =
         loadTaskSkillsImpl(macId, workspaceId, agentKind, forceReload)

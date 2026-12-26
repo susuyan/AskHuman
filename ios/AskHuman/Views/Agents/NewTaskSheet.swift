@@ -79,7 +79,7 @@ private struct NewTaskForm: View {
                 if options.enabled {
                     fields(options)
                 } else {
-                    blockedSection(options.blocked)
+                    blockedSection(options)
                 }
             case .failed(let reason):
                 Section {
@@ -154,20 +154,38 @@ private struct NewTaskForm: View {
     @ViewBuilder
     private func fields(_ options: TaskOptions) -> some View {
         Section {
-            Picker("Workspace", selection: Binding(get: { composer.workspaceId ?? "" }, set: { store.selectTaskWorkspace($0) })) {
-                ForEach(options.workspaces) { workspace in
-                    VStack(alignment: .leading, spacing: 1) {
+            if store.taskWorkspacesManageSupported(for: composer.macId) || store.taskWorkspaceBrowseSupported(for: composer.macId) {
+                NavigationLink {
+                    WorkspacePickerScreen(composer: composer)
+                } label: {
+                    let current = options.workspaces.first { $0.id == composer.workspaceId }
+                    LabeledContent("Workspace") {
                         HStack(spacing: 4) {
-                            if workspace.pinned { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(.secondary) }
-                            Text(verbatim: workspace.label)
+                            if current?.pinned == true {
+                                Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(.secondary)
+                            }
+                            Text(verbatim: current?.label ?? String(localized: "Select a project"))
+                                .lineLimit(1)
                         }
-                        Text(verbatim: workspace.subtitle).font(.caption).foregroundStyle(.secondary)
                     }
-                    .tag(workspace.id)
                 }
+                .accessibilityIdentifier("task-workspace")
+            } else {
+                Picker("Workspace", selection: Binding(get: { composer.workspaceId ?? "" }, set: { store.selectTaskWorkspace($0) })) {
+                    ForEach(options.workspaces) { workspace in
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 4) {
+                                if workspace.pinned { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(.secondary) }
+                                Text(verbatim: workspace.label)
+                            }
+                            Text(verbatim: workspace.subtitle).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .tag(workspace.id)
+                    }
+                }
+                .pickerStyle(.navigationLink)
+                .accessibilityIdentifier("task-workspace")
             }
-            .pickerStyle(.navigationLink)
-            .accessibilityIdentifier("task-workspace")
         }
 
         Section {
@@ -567,10 +585,23 @@ private struct NewTaskForm: View {
         }
     }
 
-    private func blockedSection(_ reason: String?) -> some View {
+    private func blockedSection(_ options: TaskOptions) -> some View {
         Section {
-            Label(TaskTexts.blocked(reason), systemImage: "exclamationmark.triangle")
+            Label(TaskTexts.blocked(options.blocked), systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.orange)
+            if options.blocked == "noWorkspace",
+               store.taskWorkspaceBrowseSupported(for: composer.macId) {
+                NavigationLink("Browse Mac folders") {
+                    WorkspaceBrowseScreen(composer: composer)
+                }
+            }
+            if options.blocked == "noWorkspace",
+               store.taskWorkspacesManageSupported(for: composer.macId),
+               let hidden = options.hiddenWorkspaces, !hidden.isEmpty {
+                NavigationLink("Manage hidden workspaces") {
+                    WorkspacePickerScreen(composer: composer, initialShowHidden: true)
+                }
+            }
         }
     }
 
@@ -687,5 +718,375 @@ private struct PermissionChoiceRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct WorkspacePickerScreen: View {
+    let composer: TaskComposer
+    var initialShowHidden: Bool = false
+
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var showHidden: Bool
+    @State private var busyWorkspaceId: String?
+    @State private var editError: String?
+
+    init(composer: TaskComposer, initialShowHidden: Bool = false) {
+        self.composer = composer
+        self.initialShowHidden = initialShowHidden
+        self._showHidden = State(initialValue: initialShowHidden)
+    }
+
+    private var options: TaskOptions? {
+        guard case .ready(let opts)? = store.state.taskOptions[composer.macId] else { return nil }
+        return opts
+    }
+
+    private var canManage: Bool {
+        store.taskWorkspacesManageSupported(for: composer.macId)
+    }
+
+    private func matches(_ workspace: WorkspaceOption) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if needle.isEmpty { return true }
+        return workspace.label.localizedCaseInsensitiveContains(needle)
+            || workspace.subtitle.localizedCaseInsensitiveContains(needle)
+    }
+
+    var body: some View {
+        let visible = (options?.workspaces ?? []).filter(matches)
+        let pinned = visible.filter(\.pinned)
+        let recent = visible.filter { !$0.pinned }
+        let hidden = (options?.hiddenWorkspaces ?? []).filter(matches)
+
+        List {
+            if let editError {
+                Section {
+                    Label(editError, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+            }
+            if !pinned.isEmpty {
+                Section("Pinned") {
+                    ForEach(pinned) { workspace in workspaceRow(workspace) }
+                }
+            }
+            if !recent.isEmpty {
+                Section(pinned.isEmpty ? "" : "Recent projects") {
+                    ForEach(recent) { workspace in workspaceRow(workspace) }
+                }
+            }
+            if canManage, !hidden.isEmpty {
+                Section {
+                    DisclosureGroup(isExpanded: $showHidden) {
+                        ForEach(hidden) { workspace in hiddenWorkspaceRow(workspace) }
+                    } label: {
+                        Text("Hidden (\(hidden.count))")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if visible.isEmpty && (!canManage || hidden.isEmpty) {
+                Text("No results").foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Workspace")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "Search projects")
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if store.taskWorkspaceBrowseSupported(for: composer.macId) {
+                    NavigationLink {
+                        WorkspaceBrowseScreen(composer: composer) {
+                            dismiss()
+                        }
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                    }
+                    .disabled(busyWorkspaceId != nil)
+                }
+                Button {
+                    store.reloadTaskOptions()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(busyWorkspaceId != nil)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func workspaceRow(_ workspace: WorkspaceOption) -> some View {
+        let selected = composer.workspaceId == workspace.id
+        Button {
+            store.selectTaskWorkspace(workspace.id)
+            dismiss()
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        if workspace.pinned {
+                            Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(.secondary)
+                        }
+                        Text(verbatim: workspace.label).foregroundStyle(Color.primary)
+                    }
+                    if !workspace.subtitle.isEmpty {
+                        Text(verbatim: workspace.subtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                if busyWorkspaceId == workspace.id {
+                    ProgressView()
+                } else if selected {
+                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busyWorkspaceId != nil)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if canManage {
+                Button {
+                    performEdit(workspace.id, op: workspace.pinned ? .unpin : .pin)
+                } label: {
+                    Label(workspace.pinned ? "Unpin" : "Pin", systemImage: workspace.pinned ? "pin.slash" : "pin")
+                }
+                .tint(.orange)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if canManage {
+                Button(role: .destructive) {
+                    performEdit(workspace.id, op: .forget)
+                } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+                Button {
+                    performEdit(workspace.id, op: .hide)
+                } label: {
+                    Label("Hide", systemImage: "eye.slash")
+                }
+                .tint(.gray)
+            }
+        }
+        .contextMenu {
+            if canManage {
+                Button {
+                    performEdit(workspace.id, op: workspace.pinned ? .unpin : .pin)
+                } label: {
+                    Label(workspace.pinned ? "Unpin" : "Pin", systemImage: workspace.pinned ? "pin.slash" : "pin")
+                }
+                Button {
+                    performEdit(workspace.id, op: .hide)
+                } label: {
+                    Label("Hide", systemImage: "eye.slash")
+                }
+                Button(role: .destructive) {
+                    performEdit(workspace.id, op: .forget)
+                } label: {
+                    Label("Remove from list", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hiddenWorkspaceRow(_ workspace: WorkspaceOption) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: workspace.label).foregroundStyle(.secondary)
+                if !workspace.subtitle.isEmpty {
+                    Text(verbatim: workspace.subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            if busyWorkspaceId == workspace.id {
+                ProgressView()
+            } else {
+                Button("Unhide") {
+                    performEdit(workspace.id, op: .unhide)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                performEdit(workspace.id, op: .forget)
+            } label: {
+                Label("Remove", systemImage: "trash")
+            }
+        }
+    }
+
+    private func performEdit(_ workspaceId: String, op: TaskWorkspaceEditOp) {
+        guard busyWorkspaceId == nil else { return }
+        busyWorkspaceId = workspaceId
+        editError = nil
+        let macId = composer.macId
+        Task {
+            defer { busyWorkspaceId = nil }
+            do {
+                _ = try await store.editTaskWorkspace(macId: macId, workspaceId: workspaceId, op: op)
+            } catch {
+                editError = (error as? BackendError)?.userMessage ?? error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct WorkspaceBrowseScreen: View {
+    let composer: TaskComposer
+    var onFinished: (() -> Void)? = nil
+
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var currentToken: String?
+    @State private var query = ""
+    @State private var loading = true
+    @State private var addingToken: String?
+    @State private var result: TaskWorkspaceBrowseResult?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        let breadcrumb = result?.breadcrumb ?? []
+        List {
+            if let errorMessage {
+                Section {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+            }
+            if let activeToken = result?.currentToken, result?.currentAlreadyAdded != true {
+                Section {
+                    Button {
+                        add(token: activeToken, pin: false)
+                    } label: {
+                        Label("Use this folder", systemImage: "checkmark.circle")
+                    }
+                    .disabled(loading || addingToken != nil)
+                    Button {
+                        add(token: activeToken, pin: true)
+                    } label: {
+                        Label("Add & pin", systemImage: "pin")
+                    }
+                    .disabled(loading || addingToken != nil)
+                }
+            }
+            if loading {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Loading…").foregroundStyle(.secondary)
+                }
+            } else if let entries = result?.entries, !entries.isEmpty {
+                Section {
+                    ForEach(entries) { entry in
+                        HStack(spacing: 10) {
+                            Button {
+                                if entry.hasChildren {
+                                    query = ""
+                                    Task { await fetch(dirToken: entry.dirToken, filter: "") }
+                                } else if !entry.alreadyAdded {
+                                    add(token: entry.dirToken, pin: false)
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: entry.isGitRepo ? "folder.fill.badge.gearshape" : "folder")
+                                        .foregroundStyle(entry.isGitRepo ? Color.accentColor : Color.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(verbatim: entry.label).foregroundStyle(Color.primary)
+                                        if entry.isGitRepo || entry.alreadyAdded {
+                                            Text(entry.alreadyAdded ? "Added" : "Git")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                    if entry.hasChildren {
+                                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(addingToken != nil)
+                            if addingToken == entry.dirToken {
+                                ProgressView()
+                            } else if !entry.alreadyAdded {
+                                Button {
+                                    add(token: entry.dirToken, pin: false)
+                                } label: {
+                                    Image(systemName: "plus.circle.fill")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(addingToken != nil)
+                            }
+                        }
+                    }
+                } footer: {
+                    if result?.truncated == true {
+                        Text("Showing the first 100 folders. Filter to narrow results.")
+                    }
+                }
+            } else {
+                Text("No subfolders here.").foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle(breadcrumb.isEmpty ? "Browse Mac folders" : breadcrumb.joined(separator: " / "))
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "Filter folders")
+        .onChange(of: query) { _, next in
+            Task { await fetch(dirToken: currentToken, filter: next) }
+        }
+        .toolbar {
+            if !breadcrumb.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        let parent = breadcrumb.count <= 1 ? nil : result?.parentToken
+                        query = ""
+                        Task { await fetch(dirToken: parent, filter: "") }
+                    } label: {
+                        Image(systemName: "arrow.up.to.line")
+                    }
+                    .disabled(loading || addingToken != nil)
+                }
+            }
+        }
+        .task { await fetch(dirToken: nil, filter: "") }
+    }
+
+    private func fetch(dirToken: String?, filter: String) async {
+        loading = true
+        errorMessage = nil
+        do {
+            result = try await store.browseTaskWorkspaces(
+                macId: composer.macId, dirToken: dirToken, query: filter.isEmpty ? nil : filter
+            )
+            currentToken = dirToken
+        } catch {
+            errorMessage = (error as? BackendError)?.userMessage ?? error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func add(token: String, pin: Bool) {
+        guard addingToken == nil else { return }
+        addingToken = token
+        errorMessage = nil
+        let macId = composer.macId
+        Task {
+            defer { addingToken = nil }
+            do {
+                let res = try await store.addTaskWorkspace(macId: macId, dirToken: token, pin: pin)
+                if let ws = res.workspace {
+                    store.selectTaskWorkspace(ws.id)
+                }
+                dismiss()
+                onFinished?()
+            } catch {
+                errorMessage = (error as? BackendError)?.userMessage ?? error.localizedDescription
+            }
+        }
     }
 }

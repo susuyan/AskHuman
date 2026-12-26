@@ -59,12 +59,13 @@ pub fn list() -> Vec<Workspace> {
     load().workspaces
 }
 
-/// Merge a bounded cold scan into the persistent index and return launchable entries.
-pub fn refresh() -> Vec<Workspace> {
+/// Merge a bounded cold scan into the persistent index and return all existing entries,
+/// including hidden workspaces so callers can surface or unhide them.
+pub fn refresh_all() -> Vec<Workspace> {
     let Ok(_lock) = WorkspaceLock::acquire() else {
         return list()
             .into_iter()
-            .filter(|workspace| !workspace.hidden)
+            .filter(|workspace| Path::new(&workspace.path).is_dir())
             .collect();
     };
     let existing_state = load();
@@ -130,7 +131,12 @@ pub fn refresh() -> Vec<Workspace> {
     };
     prune_activity(&mut state, now);
     let _ = save(&state);
-    workspaces.into_iter().filter(|w| !w.hidden).collect()
+    workspaces
+}
+
+/// Merge a bounded cold scan into the persistent index and return launchable entries.
+pub fn refresh() -> Vec<Workspace> {
+    refresh_all().into_iter().filter(|w| !w.hidden).collect()
 }
 
 pub fn add(path: &Path, pinned: bool) -> Result<Workspace, String> {

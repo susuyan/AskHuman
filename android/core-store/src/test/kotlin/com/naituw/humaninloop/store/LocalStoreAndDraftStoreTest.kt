@@ -91,8 +91,16 @@ class LocalStoreAndDraftStoreTest {
         assertEquals(AppPreferences(), reopened.preferences())
         assertTrue(reopened.history().isEmpty())
 
-        val updatedPrefs = reopened.updatePreferences { it.copy(themeMode = "dark", language = "zh-CN", hasLaunched = true) }
+        val updatedPrefs = reopened.updatePreferences {
+            it.copy(
+                themeMode = "dark",
+                language = "zh-CN",
+                lastTaskWorkspaces = mapOf(macId to "ws-1"),
+                hasLaunched = true,
+            )
+        }
         assertEquals("dark", updatedPrefs.themeMode)
+        assertEquals(mapOf(macId to "ws-1"), updatedPrefs.lastTaskWorkspaces)
         assertEquals(updatedPrefs, LocalStore(root).preferences())
     }
 
@@ -158,8 +166,13 @@ class LocalStoreAndDraftStoreTest {
         val staged = store.draftFiles("$macA|unsubmitted")
         staged.mkdirs()
         File(staged, "sample").writeText("pending")
+        store.updatePreferences {
+            it.copy(themeMode = "dark", lastTaskWorkspaces = mapOf(macA to "ws-a", macB to "ws-b"))
+        }
         store.forget(macA)
         val reopened = LocalStore(root)
+        assertEquals(mapOf(macB to "ws-b"), reopened.preferences().lastTaskWorkspaces)
+        assertEquals("dark", reopened.preferences().themeMode)
         assertFalse(reopened.hasDraft("$macA|rA"))
         assertFalse(staged.exists())
         assertTrue(reopened.hasDraft("$macB|rB"))
@@ -172,6 +185,8 @@ class LocalStoreAndDraftStoreTest {
         assertEquals(ledger, LocalStore(root).trafficLedger())
         store.forgetAll()
         val cleared = LocalStore(root)
+        assertTrue(cleared.preferences().lastTaskWorkspaces.isEmpty())
+        assertEquals("dark", cleared.preferences().themeMode)
         assertTrue(cleared.outboxItems().isEmpty())
         assertTrue(cleared.history().isEmpty())
         assertFalse(cleared.hasDraft("$macB|rB"))

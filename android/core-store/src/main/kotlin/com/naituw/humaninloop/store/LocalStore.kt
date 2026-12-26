@@ -144,6 +144,14 @@ class LocalStore(
             cachedHistory = kept
         }
         removeTitleTimelines { it.macId == macId }
+        lock.withLock {
+            val current = cachedPreferences ?: preferencesFile.load() ?: AppPreferences()
+            if (macId in current.lastTaskWorkspaces) {
+                val updated = current.copy(lastTaskWorkspaces = current.lastTaskWorkspaces - macId)
+                cachedPreferences = updated
+                preferencesFile.save(updated)
+            }
+        }
     }
 
     /** Clear private Mac data and keep preferences and traffic counters. */
@@ -157,6 +165,12 @@ class LocalStore(
             java.nio.file.Files.deleteIfExists(titleTimelinesFile.file.toPath())
             cachedHistory = emptyList()
             cachedTitleTimelines = emptyList()
+            val current = cachedPreferences ?: preferencesFile.load() ?: AppPreferences()
+            if (current.lastTaskWorkspaces.isNotEmpty()) {
+                val updated = current.copy(lastTaskWorkspaces = emptyMap())
+                cachedPreferences = updated
+                preferencesFile.save(updated)
+            }
         }
     }
 

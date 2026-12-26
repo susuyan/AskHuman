@@ -167,6 +167,12 @@ object Wire {
 
         const val TASK_OPTIONS_GET = "task.options.get"
         const val TASK_OPTIONS = "task.options"
+        const val TASK_WORKSPACE_EDIT = "task.workspace.edit"
+        const val TASK_WORKSPACE_EDIT_RESULT = "task.workspace.edit.result"
+        const val TASK_WORKSPACE_BROWSE = "task.workspace.browse"
+        const val TASK_WORKSPACE_BROWSE_RESULT = "task.workspace.browse.result"
+        const val TASK_WORKSPACE_ADD = "task.workspace.add"
+        const val TASK_WORKSPACE_ADD_RESULT = "task.workspace.add.result"
         const val TASK_TODOS_GET = "task.todos.get"
         const val TASK_TODOS = "task.todos"
         const val TASK_SKILLS_GET = "task.skills.get"

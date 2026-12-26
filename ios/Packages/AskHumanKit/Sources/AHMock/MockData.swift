@@ -24,7 +24,7 @@ public enum MockData {
         now: Date = Date(), link: MacLink = .online, knowTodos: Bool = true, pickTodos: Bool = false, awayMode: Bool = false,
         annotations: Bool = false, attachmentAnnotations: Bool = false, htmlAnnotations: Bool = false,
         sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
-        assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true,
+        assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true, taskWorkspacesManage: Bool = true, taskWorkspaceBrowse: Bool = true,
         inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
     ) -> [MacState] {
         [
@@ -35,7 +35,7 @@ public enum MockData {
                     away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
                     htmlAnnotations: htmlAnnotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
-                    notes: notes, taskSkills: taskSkills, inlineAssets: inlineAssets, messageRefs: messageRefs,
+                    notes: notes, taskSkills: taskSkills, taskWorkspacesManage: taskWorkspacesManage, taskWorkspaceBrowse: taskWorkspaceBrowse, inlineAssets: inlineAssets, messageRefs: messageRefs,
                     sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),

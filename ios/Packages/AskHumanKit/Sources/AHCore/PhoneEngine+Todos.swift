@@ -20,6 +20,9 @@ enum TodoReply: Sendable {
     case attachmentLink(AssetLink)
     case detail(TodoDetail)
     case sessionEdit(SessionEditResult)
+    case workspaceEdit(TaskWorkspaceEditResult)
+    case workspaceBrowse(TaskWorkspaceBrowseResult)
+    case workspaceAdd(TaskWorkspaceAddResult)
 }
 
 extension PhoneEngine {

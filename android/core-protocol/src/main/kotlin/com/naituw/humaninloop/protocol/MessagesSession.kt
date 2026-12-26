@@ -16,6 +16,8 @@ data class Caps(
     val liveUpdate: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val newTask: Boolean,
     val taskSkills: Boolean = false,
+    val taskWorkspacesManage: Boolean = false,
+    val taskWorkspaceBrowse: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val interject: Boolean,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val watch: Boolean,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val todos: Boolean = false,

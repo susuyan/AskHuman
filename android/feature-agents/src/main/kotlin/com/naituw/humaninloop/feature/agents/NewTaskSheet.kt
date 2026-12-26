@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -23,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
@@ -30,9 +33,13 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -104,7 +111,10 @@ import com.naituw.humaninloop.protocol.SkillOption
 import com.naituw.humaninloop.protocol.SkillScope
 import com.naituw.humaninloop.protocol.TaskCreate
 import com.naituw.humaninloop.protocol.TaskSpeed
+import com.naituw.humaninloop.protocol.TaskWorkspaceBrowseResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditOp
 import com.naituw.humaninloop.protocol.Wire
+import com.naituw.humaninloop.protocol.WorkspaceOption
 import com.naituw.humaninloop.store.DraftStore
 import com.naituw.humaninloop.store.NewTaskDraft
 import kotlinx.coroutines.CancellationException
@@ -131,6 +141,8 @@ fun NewTaskSheet(
     draftStore: DraftStore? = null,
     rejectedDraft: TaskDraft? = null,
     rejectedTaskId: String? = null,
+    lastWorkspaceByMac: Map<String, String> = emptyMap(),
+    onRememberWorkspace: ((macId: String, workspaceId: String) -> Unit)? = null,
 ) {
     val session = agentsViewModel(backend)
     var submitting by remember { mutableStateOf(false) }
@@ -158,6 +170,8 @@ fun NewTaskSheet(
             draftStore = draftStore,
             rejectedDraft = rejectedDraft,
             rejectedTaskId = rejectedTaskId,
+            lastWorkspaceByMac = lastWorkspaceByMac,
+            onRememberWorkspace = onRememberWorkspace,
             submitting = submitting,
             onSubmitting = { submitting = it },
         )
@@ -177,6 +191,8 @@ private fun NewTaskFormContent(
     draftStore: DraftStore?,
     rejectedDraft: TaskDraft?,
     rejectedTaskId: String?,
+    lastWorkspaceByMac: Map<String, String>,
+    onRememberWorkspace: ((macId: String, workspaceId: String) -> Unit)?,
     submitting: Boolean,
     onSubmitting: (Boolean) -> Unit,
 ) {
@@ -262,6 +278,9 @@ private fun NewTaskFormContent(
         selectedPermission = choice.permission
     }
 
+    var showWorkspacePicker by remember { mutableStateOf(false) }
+    var workspacePickerShowHidden by remember { mutableStateOf(false) }
+    var showWorkspaceBrowser by remember { mutableStateOf(false) }
     var showSkillPicker by remember { mutableStateOf(false) }
     var showMarkPresetPicker by remember { mutableStateOf(false) }
     var errorMessage by remember(editor) { mutableStateOf<String?>(null) }
@@ -284,10 +303,18 @@ private fun NewTaskFormContent(
     }
 
     // Populate default workspace, agent, and permission once options arrive.
-    LaunchedEffect(editor, options) {
+    val rememberedWorkspaceId = lastWorkspaceByMac[ownerId]
+    LaunchedEffect(editor, options, rememberedWorkspaceId) {
         val opts = options ?: return@LaunchedEffect
-        if (selectedWorkspaceId == null) {
-            selectedWorkspaceId = opts.workspaces.firstOrNull()?.id
+        val resolvedWorkspaceId = resolveTaskWorkspaceId(
+            currentId = selectedWorkspaceId,
+            rememberedId = rememberedWorkspaceId,
+            workspaces = opts.workspaces,
+            preserveMissingCurrent = originTodo != null && selectedWorkspaceId == initialWorkspaceId,
+        )
+        if (resolvedWorkspaceId != selectedWorkspaceId) {
+            selectedWorkspaceId = resolvedWorkspaceId
+            if (requestedTodoId != originTodo) requestedTodoId = null
         }
         if (selectedAgentKind == null) {
             selectAgent(opts.agents.firstOrNull { it.ready }?.kind ?: opts.agents.firstOrNull()?.kind)
@@ -379,6 +406,66 @@ private fun NewTaskFormContent(
         selectedWorkspaceId != null && selectedWorkspace == null -> TaskIssue.OPTIONS
         selectedAgentKind != null && selectedAgent == null -> TaskIssue.OPTIONS
         else -> payload?.let { taskIssue(engineState, ownerId, it) }
+    }
+
+    val canManageWorkspaces = selectedMac?.caps?.taskWorkspacesManage == true
+    val canBrowseWorkspaces = selectedMac?.caps?.taskWorkspaceBrowse == true && options?.browseSupported == true
+    val macSupportsBrowseCap = selectedMac?.caps?.taskWorkspaceBrowse == true
+    val workspaceEditFailedMsg = stringResource(R.string.agents_workspace_edit_failed)
+    if (showWorkspacePicker && options != null) {
+        WorkspacePickerSheet(
+            workspaces = options.workspaces,
+            hiddenWorkspaces = options.hiddenWorkspaces.orEmpty(),
+            selectedWorkspaceId = selectedWorkspaceId,
+            canManage = canManageWorkspaces,
+            canBrowse = canBrowseWorkspaces,
+            showBrowseDisabledHint = macSupportsBrowseCap && !canBrowseWorkspaces,
+            initialShowHidden = workspacePickerShowHidden,
+            onSelect = { id ->
+                if (selectedWorkspaceId != id) {
+                    selectedWorkspaceId = id
+                    if (requestedTodoId != originTodo) requestedTodoId = null
+                }
+                showWorkspacePicker = false
+            },
+            onOpenBrowser = {
+                showWorkspacePicker = false
+                workspacePickerShowHidden = false
+                showWorkspaceBrowser = true
+            },
+            onManage = { workspaceId, op ->
+                val macId = selectedMacId ?: return@WorkspacePickerSheet workspaceEditFailedMsg
+                try {
+                    backend.editTaskWorkspace(macId, workspaceId, op)
+                    null
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    error.message ?: workspaceEditFailedMsg
+                }
+            },
+            onRefresh = {
+                val macId = selectedMacId ?: return@WorkspacePickerSheet
+                scope.launch { load { backend.loadTaskOptions(macId, forceReload = true) } }
+            },
+            onDismiss = {
+                showWorkspacePicker = false
+                workspacePickerShowHidden = false
+            },
+        )
+    }
+
+    if (showWorkspaceBrowser && selectedMacId != null) {
+        WorkspaceBrowseSheet(
+            macId = selectedMacId!!,
+            backend = backend,
+            onAdded = { added ->
+                selectedWorkspaceId = added.id
+                if (requestedTodoId != originTodo) requestedTodoId = null
+                showWorkspaceBrowser = false
+            },
+            onDismiss = { showWorkspaceBrowser = false },
+        )
     }
 
     if (showSkillPicker) {
@@ -503,7 +590,11 @@ private fun NewTaskFormContent(
 
             is TaskOptionsState.Failed -> {
                 AHCard(tint = colors.danger) {
-                    Text(optionsState.message, style = AskHumanTextStyles.footnote, color = colors.dangerInk)
+                    Text(
+                        text = stringResource(taskBlockedReasonRes(optionsState.message)),
+                        style = AskHumanTextStyles.footnote,
+                        color = colors.dangerInk,
+                    )
                     TextButton(
                         onClick = {
                             selectedMacId?.let { id ->
@@ -521,23 +612,35 @@ private fun NewTaskFormContent(
                 if (!opts.enabled) {
                     AHCard(tint = colors.warning) {
                         Text(
-                            text = opts.blocked ?: stringResource(DesignR.string.agent_tasks_are_turned_off_in_askhuman_settings_on_33bdc9),
+                            text = stringResource(taskBlockedReasonRes(opts.blocked)),
                             style = AskHumanTextStyles.footnote,
                             color = colors.warningInk,
                         )
+                        if (opts.blocked == "noWorkspace" && canBrowseWorkspaces) {
+                            TextButton(
+                                onClick = { showWorkspaceBrowser = true },
+                                enabled = !submitting,
+                            ) {
+                                Text(stringResource(R.string.agents_browse_workspaces_title))
+                            }
+                        }
+                        if (opts.blocked == "noWorkspace" && canManageWorkspaces && !opts.hiddenWorkspaces.isNullOrEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    workspacePickerShowHidden = true
+                                    showWorkspacePicker = true
+                                },
+                                enabled = !submitting,
+                            ) {
+                                Text(stringResource(R.string.agents_manage_hidden_workspaces))
+                            }
+                        }
                     }
                 } else {
-                    DropdownPickerRow(
-                        label = stringResource(DesignR.string.workspace),
-                        value = selectedWorkspace?.label ?: selectedWorkspaceId ?: stringResource(DesignR.string.select_a_project),
-                        options = opts.workspaces.map { it.id to "${it.label} (${it.subtitle})" },
-                        enabled = !submitting,
-                        onSelect = {
-                            if (selectedWorkspaceId != it) {
-                                selectedWorkspaceId = it
-                                if (requestedTodoId != originTodo) requestedTodoId = null
-                            }
-                        },
+                    WorkspaceSelectorRow(
+                        selectedWorkspace = selectedWorkspace,
+                        enabled = !submitting && opts.workspaces.isNotEmpty(),
+                        onClick = { showWorkspacePicker = true },
                     )
 
                     AgentOptionSelector(
@@ -950,6 +1053,7 @@ private fun NewTaskFormContent(
                                         return@launch
                                     }
                                     val taskId = backend.createTask(ownerId, draft)
+                                    onRememberWorkspace?.invoke(ownerId, draft.workspaceId)
                                     editor.finishTask()
                                     onTaskCreated(taskId, draft)
                                 } catch (error: CancellationException) {
@@ -1048,6 +1152,728 @@ private fun AgentOptionSelector(
                             }
                             if (chosen) {
                                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSelectorRow(
+    selectedWorkspace: WorkspaceOption?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = AskHumanTheme.colors
+    AHCard(
+        padding = 12.dp,
+        modifier = Modifier.semantics { testTag = "new-task-workspace-row" },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled, onClick = onClick),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(DesignR.string.workspace),
+                    style = AskHumanTextStyles.caption2,
+                    color = colors.secondaryForeground,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (selectedWorkspace?.pinned == true) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = stringResource(R.string.agents_pinned_workspaces),
+                            tint = colors.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = selectedWorkspace?.label ?: stringResource(DesignR.string.select_a_project),
+                        style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.Medium),
+                        color = if (selectedWorkspace != null) colors.heading else colors.secondaryForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                selectedWorkspace?.subtitle?.takeIf { it.isNotBlank() }?.let { subtitle ->
+                    Text(
+                        text = subtitle,
+                        style = AskHumanTextStyles.caption2,
+                        color = colors.secondaryForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = colors.secondaryForeground)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspacePickerSheet(
+    workspaces: List<WorkspaceOption>,
+    hiddenWorkspaces: List<WorkspaceOption>,
+    selectedWorkspaceId: String?,
+    canManage: Boolean,
+    canBrowse: Boolean,
+    showBrowseDisabledHint: Boolean,
+    initialShowHidden: Boolean,
+    onSelect: (String) -> Unit,
+    onOpenBrowser: () -> Unit,
+    onManage: suspend (workspaceId: String, op: TaskWorkspaceEditOp) -> String?,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = AskHumanTheme.colors
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var showHidden by remember(initialShowHidden) { mutableStateOf(initialShowHidden) }
+    var busyWorkspaceId by remember { mutableStateOf<String?>(null) }
+    var editError by remember { mutableStateOf<String?>(null) }
+    val sections = remember(workspaces, query) { groupWorkspaces(workspaces, query) }
+    val filteredHidden = remember(hiddenWorkspaces, query) { filterWorkspaces(hiddenWorkspaces, query) }
+    val showSectionHeaders = sections.size > 1 || sections.singleOrNull()?.pinned == true
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    fun runEdit(workspaceId: String, op: TaskWorkspaceEditOp) {
+        if (busyWorkspaceId != null) return
+        busyWorkspaceId = workspaceId
+        editError = null
+        scope.launch {
+            try {
+                val err = onManage(workspaceId, op)
+                if (err != null) editError = err
+            } finally {
+                busyWorkspaceId = null
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.groupedBackground,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(DesignR.string.workspace),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.heading,
+                    modifier = Modifier.weight(1f),
+                )
+                if (canBrowse) {
+                    TextButton(
+                        onClick = onOpenBrowser,
+                        enabled = busyWorkspaceId == null,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.agents_browse_workspaces))
+                    }
+                }
+                IconButton(onClick = onRefresh, enabled = busyWorkspaceId == null) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.agents_refresh_workspaces_cd),
+                    )
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(DesignR.string.done))
+                }
+            }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text(stringResource(DesignR.string.search_projects)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.agents_clear_search_cd),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { testTag = "new-task-workspace-search" },
+            )
+
+            editError?.let { err ->
+                Text(
+                    text = err,
+                    style = AskHumanTextStyles.footnote,
+                    color = colors.dangerInk,
+                )
+            }
+
+            if (sections.isEmpty() && (!canManage || filteredHidden.isEmpty())) {
+                AHCard(padding = 14.dp) {
+                    Text(
+                        text = stringResource(DesignR.string.no_results),
+                        style = AskHumanTextStyles.footnote,
+                        color = colors.secondaryForeground,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    sections.forEach { section ->
+                        if (showSectionHeaders) {
+                            item(key = "ws-section-${section.pinned}") {
+                                Text(
+                                    text = stringResource(
+                                        if (section.pinned) R.string.agents_pinned_workspaces
+                                        else DesignR.string.recent_projects,
+                                    ),
+                                    style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.secondaryForeground,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
+                        items(section.workspaces, key = { it.id }) { workspace ->
+                            val picked = workspace.id == selectedWorkspaceId
+                            val rowBusy = busyWorkspaceId == workspace.id
+                            var menuExpanded by remember(workspace.id) { mutableStateOf(false) }
+                            AHCard(
+                                padding = 10.dp,
+                                tint = if (picked) colors.accent else null,
+                                modifier = Modifier
+                                    .clickable(enabled = busyWorkspaceId == null) { onSelect(workspace.id) }
+                                    .semantics { testTag = "workspace-option-${workspace.id}" },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            if (workspace.pinned) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PushPin,
+                                                    contentDescription = stringResource(R.string.agents_pinned_workspaces),
+                                                    tint = if (picked) colors.accent else colors.secondaryForeground,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = workspace.label,
+                                                style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.heading,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (workspace.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = workspace.subtitle,
+                                                style = AskHumanTextStyles.caption2,
+                                                color = colors.secondaryForeground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (rowBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else if (picked) {
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.accent)
+                                    }
+                                    if (canManage) {
+                                        Box {
+                                            IconButton(
+                                                onClick = { menuExpanded = true },
+                                                enabled = busyWorkspaceId == null,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .semantics { testTag = "workspace-actions-${workspace.id}" },
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MoreVert,
+                                                    contentDescription = stringResource(R.string.agents_workspace_actions_cd),
+                                                    tint = colors.secondaryForeground,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = menuExpanded,
+                                                onDismissRequest = { menuExpanded = false },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            stringResource(
+                                                                if (workspace.pinned) R.string.agents_workspace_unpin
+                                                                else R.string.agents_workspace_pin,
+                                                            ),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        runEdit(
+                                                            workspace.id,
+                                                            if (workspace.pinned) TaskWorkspaceEditOp.UNPIN else TaskWorkspaceEditOp.PIN,
+                                                        )
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.agents_workspace_hide)) },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        runEdit(workspace.id, TaskWorkspaceEditOp.HIDE)
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            stringResource(R.string.agents_workspace_forget),
+                                                            color = colors.dangerInk,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        runEdit(workspace.id, TaskWorkspaceEditOp.FORGET)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (canManage && filteredHidden.isNotEmpty()) {
+                        item(key = "ws-hidden-toggle") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showHidden = !showHidden }
+                                    .padding(top = 8.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.agents_hidden_workspaces_count, filteredHidden.size),
+                                    style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.secondaryForeground,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = colors.secondaryForeground,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        if (showHidden || query.isNotBlank()) {
+                            items(filteredHidden, key = { "hidden-${it.id}" }) { workspace ->
+                                val rowBusy = busyWorkspaceId == workspace.id
+                                AHCard(padding = 10.dp) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = workspace.label,
+                                                style = AskHumanTextStyles.subheadline,
+                                                color = colors.secondaryForeground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (workspace.subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = workspace.subtitle,
+                                                    style = AskHumanTextStyles.caption2,
+                                                    color = colors.secondaryForeground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        if (rowBusy) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        } else {
+                                            TextButton(
+                                                onClick = { runEdit(workspace.id, TaskWorkspaceEditOp.UNHIDE) },
+                                                enabled = busyWorkspaceId == null,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            ) {
+                                                Text(stringResource(R.string.agents_workspace_unhide))
+                                            }
+                                            IconButton(
+                                                onClick = { runEdit(workspace.id, TaskWorkspaceEditOp.FORGET) },
+                                                enabled = busyWorkspaceId == null,
+                                                modifier = Modifier.size(30.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = stringResource(R.string.agents_workspace_forget),
+                                                    tint = colors.dangerInk,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (showBrowseDisabledHint) {
+                        item(key = "ws-browse-disabled-hint") {
+                            Text(
+                                text = stringResource(R.string.agents_browse_disabled_hint),
+                                style = AskHumanTextStyles.caption2,
+                                color = colors.secondaryForeground,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceBrowseSheet(
+    macId: String,
+    backend: RemoteBackend,
+    onAdded: (WorkspaceOption) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = AskHumanTheme.colors
+    val scope = rememberCoroutineScope()
+    val browseFailedMsg = stringResource(R.string.agents_browse_failed)
+    var currentToken by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var addingToken by remember { mutableStateOf<String?>(null) }
+    var result by remember { mutableStateOf<TaskWorkspaceBrowseResult?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    suspend fun fetch(dirToken: String?, filter: String) {
+        loading = true
+        errorMessage = null
+        try {
+            result = backend.browseTaskWorkspaces(macId, dirToken, filter.trim().ifEmpty { null })
+            currentToken = dirToken
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            errorMessage = error.message ?: browseFailedMsg
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(macId) {
+        fetch(null, "")
+    }
+
+    fun addFolder(token: String, pin: Boolean) {
+        if (addingToken != null) return
+        addingToken = token
+        errorMessage = null
+        scope.launch {
+            try {
+                val res = backend.addTaskWorkspace(macId, token, pin = pin)
+                res.workspace?.let(onAdded) ?: onDismiss()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                errorMessage = error.message ?: browseFailedMsg
+            } finally {
+                addingToken = null
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.groupedBackground,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val breadcrumb = result?.breadcrumb.orEmpty()
+                if (breadcrumb.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            val targetParent = if (breadcrumb.size <= 1) null else result?.parentToken
+                            query = ""
+                            scope.launch { fetch(targetParent, "") }
+                        },
+                        enabled = !loading && addingToken == null,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.agents_browse_up_cd),
+                        )
+                    }
+                }
+                Text(
+                    text = if (breadcrumb.isEmpty()) {
+                        stringResource(R.string.agents_browse_workspaces_title)
+                    } else {
+                        breadcrumb.joinToString(" / ")
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.heading,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(DesignR.string.done))
+                }
+            }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { next ->
+                    query = next
+                    scope.launch { fetch(currentToken, next) }
+                },
+                placeholder = { Text(stringResource(R.string.agents_browse_filter_placeholder)) },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = {
+                            query = ""
+                            scope.launch { fetch(currentToken, "") }
+                        }) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.agents_clear_search_cd),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { testTag = "new-task-workspace-browse-search" },
+            )
+
+            val activeDirToken = result?.currentToken
+            if (activeDirToken != null && result?.currentAlreadyAdded != true) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { addFolder(activeDirToken, pin = false) },
+                        enabled = !loading && addingToken == null,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.agents_browse_select_current))
+                    }
+                    OutlinedButton(
+                        onClick = { addFolder(activeDirToken, pin = true) },
+                        enabled = !loading && addingToken == null,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.agents_browse_pin_current))
+                    }
+                }
+            }
+
+            errorMessage?.let { err ->
+                Text(err, style = AskHumanTextStyles.footnote, color = colors.dangerInk)
+            }
+
+            when {
+                loading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            stringResource(R.string.agents_loading_mac_options),
+                            style = AskHumanTextStyles.footnote,
+                            color = colors.secondaryForeground,
+                        )
+                    }
+                }
+                result?.entries.isNullOrEmpty() -> {
+                    AHCard(padding = 14.dp) {
+                        Text(
+                            text = stringResource(R.string.agents_browse_empty),
+                            style = AskHumanTextStyles.footnote,
+                            color = colors.secondaryForeground,
+                        )
+                    }
+                }
+                else -> {
+                    val entries = result?.entries.orEmpty()
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(entries, key = { it.dirToken }) { entry ->
+                            val rowBusy = addingToken == entry.dirToken
+                            AHCard(
+                                padding = 10.dp,
+                                modifier = Modifier
+                                    .clickable(enabled = !loading && addingToken == null) {
+                                        if (entry.hasChildren) {
+                                            query = ""
+                                            scope.launch { fetch(entry.dirToken, "") }
+                                        } else if (!entry.alreadyAdded) {
+                                            addFolder(entry.dirToken, pin = false)
+                                        }
+                                    }
+                                    .semantics { testTag = "workspace-browse-${entry.label}" },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = if (entry.isGitRepo) colors.accent else colors.secondaryForeground,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.label,
+                                            style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.heading,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (entry.isGitRepo || entry.alreadyAdded) {
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            FlowChipRow {
+                                                if (entry.isGitRepo) {
+                                                    AHChip(text = stringResource(R.string.agents_browse_git), tint = colors.accent)
+                                                }
+                                                if (entry.alreadyAdded) {
+                                                    AHChip(text = stringResource(R.string.agents_browse_added))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (rowBusy) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        if (!entry.alreadyAdded) {
+                                            IconButton(
+                                                onClick = { addFolder(entry.dirToken, pin = false) },
+                                                enabled = addingToken == null,
+                                                modifier = Modifier.size(32.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = stringResource(R.string.agents_browse_select_current),
+                                                    tint = colors.accent,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        if (entry.hasChildren) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = colors.secondaryForeground,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (result?.truncated == true) {
+                            item(key = "ws-browse-truncated") {
+                                Text(
+                                    text = stringResource(R.string.agents_browse_truncated),
+                                    style = AskHumanTextStyles.caption2,
+                                    color = colors.secondaryForeground,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
                             }
                         }
                     }
@@ -1227,6 +2053,8 @@ fun TaskProgressScreen(
     onOpenAgent: (macId: String, agentKey: String) -> Unit,
     modifier: Modifier = Modifier,
     draftStore: DraftStore? = null,
+    lastWorkspaceByMac: Map<String, String> = emptyMap(),
+    onRememberWorkspace: ((macId: String, workspaceId: String) -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
@@ -1255,6 +2083,8 @@ fun TaskProgressScreen(
             draftStore = draftStore,
             rejectedDraft = draft,
             rejectedTaskId = rejected.id,
+            lastWorkspaceByMac = lastWorkspaceByMac,
+            onRememberWorkspace = onRememberWorkspace,
             onDismiss = { editing = false },
             onTaskCreated = {
                 editing = false
@@ -1386,10 +2216,13 @@ fun TaskProgressScreen(
             if (task.stage == "failed" && !failed && !task.canRetry) {
                 Text(stringResource(R.string.agents_check_mac), color = colors.warningInk)
             }
-            if (failed && !task.reason.isNullOrBlank()) {
+            if (failed) {
+                val failureMessage = taskFailureReasonRes(task.reason)?.let { stringResource(it) }
+                    ?: task.reason?.takeIf { it.isNotBlank() }
+                    ?: stringResource(DesignR.string.the_agent_could_not_be_started)
                 AHCard(tint = colors.danger) {
                     Text(
-                        text = task.reason!!,
+                        text = failureMessage,
                         style = AskHumanTextStyles.footnote,
                         color = colors.dangerInk,
                     )

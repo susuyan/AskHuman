@@ -360,12 +360,131 @@ data class TaskOptions(
     val blocked: String? = null,
     val permissionMode: String,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val workspaces: List<WorkspaceOption>,
+    val hiddenWorkspaces: List<WorkspaceOption>? = null,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val agents: List<AgentOption>,
+    val browseSupported: Boolean? = null,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 
     companion object {
         const val TYPE = Wire.T.TASK_OPTIONS
+    }
+}
+
+@Serializable
+enum class TaskWorkspaceEditOp {
+    @SerialName("pin")
+    PIN,
+
+    @SerialName("unpin")
+    UNPIN,
+
+    @SerialName("hide")
+    HIDE,
+
+    @SerialName("unhide")
+    UNHIDE,
+
+    @SerialName("forget")
+    FORGET,
+}
+
+@Serializable
+data class TaskWorkspaceEdit(
+    val clientMsgId: String,
+    val workspaceId: String,
+    val op: TaskWorkspaceEditOp,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.TASK_WORKSPACE_EDIT
+    }
+}
+
+@Serializable
+data class TaskWorkspaceEditResult(
+    val clientMsgId: String,
+    val workspaceId: String,
+    val op: TaskWorkspaceEditOp,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val ok: Boolean,
+    val error: String? = null,
+    val workspaces: List<WorkspaceOption>? = null,
+    val hiddenWorkspaces: List<WorkspaceOption>? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.TASK_WORKSPACE_EDIT_RESULT
+    }
+}
+
+@Serializable
+data class WorkspaceBrowseEntry(
+    val dirToken: String,
+    val label: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val hasChildren: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val isGitRepo: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val alreadyAdded: Boolean = false,
+)
+
+@Serializable
+data class TaskWorkspaceBrowse(
+    val reqId: String,
+    val dirToken: String? = null,
+    val query: String? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.TASK_WORKSPACE_BROWSE
+    }
+}
+
+@Serializable
+data class TaskWorkspaceBrowseResult(
+    val reqId: String,
+    val status: String,
+    val currentToken: String? = null,
+    val currentAlreadyAdded: Boolean? = null,
+    val parentToken: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val breadcrumb: List<String> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val entries: List<WorkspaceBrowseEntry> = emptyList(),
+    val truncated: Boolean? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.TASK_WORKSPACE_BROWSE_RESULT
+    }
+}
+
+@Serializable
+data class TaskWorkspaceAdd(
+    val clientMsgId: String,
+    val dirToken: String,
+    val pin: Boolean? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.TASK_WORKSPACE_ADD
+    }
+}
+
+@Serializable
+data class TaskWorkspaceAddResult(
+    val clientMsgId: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val ok: Boolean,
+    val error: String? = null,
+    val workspace: WorkspaceOption? = null,
+    val workspaces: List<WorkspaceOption>? = null,
+    val hiddenWorkspaces: List<WorkspaceOption>? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.TASK_WORKSPACE_ADD_RESULT
     }
 }
 

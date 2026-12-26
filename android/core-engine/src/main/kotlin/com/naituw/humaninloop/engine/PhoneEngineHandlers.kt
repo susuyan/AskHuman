@@ -74,6 +74,13 @@ import com.naituw.humaninloop.protocol.TaskSkillsGet
 import com.naituw.humaninloop.protocol.TaskStatus
 import com.naituw.humaninloop.protocol.TaskTodos
 import com.naituw.humaninloop.protocol.TaskTodosGet
+import com.naituw.humaninloop.protocol.TaskWorkspaceAdd
+import com.naituw.humaninloop.protocol.TaskWorkspaceAddResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceBrowse
+import com.naituw.humaninloop.protocol.TaskWorkspaceBrowseResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceEdit
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditOp
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditResult
 import com.naituw.humaninloop.protocol.TodoAck
 import com.naituw.humaninloop.protocol.TodoChanged
 import com.naituw.humaninloop.protocol.TodoDetail
@@ -146,6 +153,18 @@ internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain,
             }
 
             TaskOptions.TYPE -> onTaskOptions(macId, plain.body(TaskOptions.serializer(), TaskOptions.TYPE))
+            TaskWorkspaceEditResult.TYPE -> onTaskWorkspaceEditResult(
+                macId,
+                plain.body(TaskWorkspaceEditResult.serializer(), TaskWorkspaceEditResult.TYPE),
+            )
+            TaskWorkspaceBrowseResult.TYPE -> onTaskWorkspaceBrowseResult(
+                macId,
+                plain.body(TaskWorkspaceBrowseResult.serializer(), TaskWorkspaceBrowseResult.TYPE),
+            )
+            TaskWorkspaceAddResult.TYPE -> onTaskWorkspaceAddResult(
+                macId,
+                plain.body(TaskWorkspaceAddResult.serializer(), TaskWorkspaceAddResult.TYPE),
+            )
             TaskSkills.TYPE -> onTaskSkills(macId, plain.body(TaskSkills.serializer(), TaskSkills.TYPE))
             TaskTodos.TYPE -> onTaskTodos(macId, plain.body(TaskTodos.serializer(), TaskTodos.TYPE))
             TaskStatus.TYPE -> onTaskStatus(macId, plain.body(TaskStatus.serializer(), TaskStatus.TYPE))
@@ -1153,6 +1172,154 @@ private suspend fun PhoneEngine.onTaskOptions(macId: String, options: TaskOption
     }
 }
 
+internal suspend fun PhoneEngine.editTaskWorkspaceImpl(
+    macId: String,
+    workspaceId: String,
+    op: TaskWorkspaceEditOp,
+): TaskWorkspaceEditResult {
+    val edit = TaskWorkspaceEdit(Bytes.newMsgId(), workspaceId, op)
+    val deferred = CompletableDeferred<TaskWorkspaceEditResult>()
+    mutex.withLock {
+        val rt = macs[macId] ?: throw BackendException.UnknownMac()
+        if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
+        if (!rt.caps.taskWorkspacesManage) throw BackendException.Rejected("unsupported")
+        workspaceEditBoxes["$macId|${edit.clientMsgId}"] = deferred
+    }
+    var reloadOptions = false
+    val res = try {
+        if (!sendTyped(TaskWorkspaceEdit.serializer(), edit, macId)) {
+            throw BackendException.MacOffline()
+        }
+        val reply = withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() }
+            ?: throw BackendException.TimedOut()
+        if (!reply.ok) throw BackendException.Rejected(reply.error ?: "rejected")
+        mutex.withLock {
+            val current = (taskOptions[macId] as? TaskOptionsState.Ready)?.options
+            if (current != null && reply.workspaces != null) {
+                val updatedWorkspaces = reply.workspaces!!
+                val updatedHidden = reply.hiddenWorkspaces?.takeIf { it.isNotEmpty() }
+                if (!current.enabled && current.blocked == "noWorkspace" && updatedWorkspaces.isNotEmpty()) {
+                    reloadOptions = true
+                }
+                val nowBlocked = if (current.enabled && updatedWorkspaces.isEmpty()) "noWorkspace" else current.blocked
+                val nowEnabled = current.enabled && updatedWorkspaces.isNotEmpty()
+                taskOptions[macId] = TaskOptionsState.Ready(
+                    current.copy(
+                        enabled = nowEnabled,
+                        blocked = nowBlocked,
+                        workspaces = updatedWorkspaces,
+                        hiddenWorkspaces = updatedHidden,
+                    ),
+                )
+                publishLocked()
+            }
+        }
+        reply
+    } finally {
+        mutex.withLock { workspaceEditBoxes.remove("$macId|${edit.clientMsgId}") }
+    }
+    if (reloadOptions) {
+        loadTaskOptionsImpl(macId, forceReload = false, agentKind = null)
+    }
+    return res
+}
+
+private suspend fun PhoneEngine.onTaskWorkspaceEditResult(macId: String, res: TaskWorkspaceEditResult) {
+    mutex.withLock {
+        workspaceEditBoxes.remove("$macId|${res.clientMsgId}")?.complete(res)
+    }
+}
+
+internal suspend fun PhoneEngine.browseTaskWorkspacesImpl(
+    macId: String,
+    dirToken: String?,
+    query: String?,
+): TaskWorkspaceBrowseResult {
+    val req = TaskWorkspaceBrowse(
+        reqId = Bytes.newMsgId(),
+        dirToken = dirToken,
+        query = query?.trim()?.takeIf { it.isNotEmpty() },
+    )
+    val deferred = CompletableDeferred<TaskWorkspaceBrowseResult>()
+    mutex.withLock {
+        val rt = macs[macId] ?: throw BackendException.UnknownMac()
+        if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
+        if (!rt.caps.taskWorkspaceBrowse) throw BackendException.Rejected("unsupported")
+        workspaceBrowseBoxes["$macId|${req.reqId}"] = deferred
+    }
+    return try {
+        if (!sendTyped(TaskWorkspaceBrowse.serializer(), req, macId)) {
+            throw BackendException.MacOffline()
+        }
+        val reply = withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() }
+            ?: throw BackendException.TimedOut()
+        if (reply.status != "ok") throw BackendException.Rejected(reply.status)
+        reply
+    } finally {
+        mutex.withLock { workspaceBrowseBoxes.remove("$macId|${req.reqId}") }
+    }
+}
+
+private suspend fun PhoneEngine.onTaskWorkspaceBrowseResult(macId: String, res: TaskWorkspaceBrowseResult) {
+    mutex.withLock {
+        workspaceBrowseBoxes.remove("$macId|${res.reqId}")?.complete(res)
+    }
+}
+
+internal suspend fun PhoneEngine.addTaskWorkspaceImpl(
+    macId: String,
+    dirToken: String,
+    pin: Boolean,
+): TaskWorkspaceAddResult {
+    val add = TaskWorkspaceAdd(Bytes.newMsgId(), dirToken, pin = true.takeIf { pin })
+    val deferred = CompletableDeferred<TaskWorkspaceAddResult>()
+    mutex.withLock {
+        val rt = macs[macId] ?: throw BackendException.UnknownMac()
+        if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
+        if (!rt.caps.taskWorkspaceBrowse) throw BackendException.Rejected("unsupported")
+        workspaceAddBoxes["$macId|${add.clientMsgId}"] = deferred
+    }
+    var reloadOptions = false
+    val res = try {
+        if (!sendTyped(TaskWorkspaceAdd.serializer(), add, macId)) {
+            throw BackendException.MacOffline()
+        }
+        val reply = withTimeoutOrNull(config.replyTimeoutMs) { deferred.await() }
+            ?: throw BackendException.TimedOut()
+        if (!reply.ok) throw BackendException.Rejected(reply.error ?: "rejected")
+        mutex.withLock {
+            val current = (taskOptions[macId] as? TaskOptionsState.Ready)?.options
+            if (current != null && reply.workspaces != null) {
+                val updatedWorkspaces = reply.workspaces!!
+                val updatedHidden = reply.hiddenWorkspaces?.takeIf { it.isNotEmpty() }
+                if (!current.enabled && current.blocked == "noWorkspace" && updatedWorkspaces.isNotEmpty()) {
+                    reloadOptions = true
+                }
+                taskOptions[macId] = TaskOptionsState.Ready(
+                    current.copy(
+                        workspaces = updatedWorkspaces,
+                        hiddenWorkspaces = updatedHidden,
+                    ),
+                )
+                publishLocked()
+            }
+        }
+        reply
+    } finally {
+        mutex.withLock { workspaceAddBoxes.remove("$macId|${add.clientMsgId}") }
+    }
+    if (reloadOptions) {
+        loadTaskOptionsImpl(macId, forceReload = false, agentKind = null)
+    }
+    return res
+}
+
+private suspend fun PhoneEngine.onTaskWorkspaceAddResult(macId: String, res: TaskWorkspaceAddResult) {
+    mutex.withLock {
+        workspaceAddBoxes.remove("$macId|${res.clientMsgId}")?.complete(res)
+    }
+}
+
 internal suspend fun PhoneEngine.loadTaskSkillsImpl(macId: String, workspaceId: String, agentKind: String, forceReload: Boolean) {
     val key = TaskSkillsKey(macId, workspaceId, agentKind)
     val reqId = Bytes.newMsgId()
@@ -1379,7 +1546,7 @@ internal fun PhoneEngine.cancelPendingForMacLocked(macId: String) {
     }
     for (key in uploadChannels.keys.filter { it.startsWith("$macId|") }) uploadChannels.remove(key)?.close(error)
     for (key in downloads.keys.filter { it.macId == macId }) downloads.remove(key)?.deferred?.completeExceptionally(error)
-    for (boxes in listOf(sessionEditBoxes, historySessionBoxes, historyExchangeBoxes)) {
+    for (boxes in listOf(sessionEditBoxes, workspaceEditBoxes, workspaceBrowseBoxes, workspaceAddBoxes, historySessionBoxes, historyExchangeBoxes)) {
         for (key in boxes.keys.filter { it.startsWith("$macId|") }) boxes.remove(key)?.completeExceptionally(error)
     }
     for (key in interjectStateBoxes.keys.filter { it.macId == macId }) {

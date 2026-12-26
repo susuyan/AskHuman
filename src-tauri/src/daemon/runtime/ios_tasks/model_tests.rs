@@ -721,7 +721,9 @@ fn the_options_message_stays_far_below_the_wire_limit_for_the_largest_lists() {
         blocked: None,
         permission_mode: "ask".into(),
         workspaces: Vec::new(),
+        hidden_workspaces: None,
         agents: agent_options(&probes, "ask", Lang::En, &found),
+        browse_supported: None,
     };
     let size = serde_json::to_vec(&options).unwrap().len();
     assert!(size <= MODELS_BYTES_BUDGET + 16 * 1024, "{size}");

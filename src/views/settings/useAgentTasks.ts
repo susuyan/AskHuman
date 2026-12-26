@@ -283,6 +283,39 @@ export function useAgentTasks(
     }
   }
 
+  async function pickRemoteBrowseRoot() {
+    if (!config.value || taskSettingsBusy.value) return;
+    taskSettingsMessage.value = "";
+    try {
+      const selection = await openDialog({
+        directory: true,
+        multiple: false,
+        title: t("settings.agentTasks.remoteBrowseChooseRoot"),
+      });
+      const raw = Array.isArray(selection) ? selection[0] : selection;
+      if (!raw) return;
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed === "/" || /^[a-zA-Z]:[\\/]?$/.test(trimmed)) {
+        taskSettingsMessage.value = t("settings.agentTasks.remoteBrowseRootRejected");
+        return;
+      }
+      const existing = config.value.agentTasks.remoteBrowseRoots ?? [];
+      if (!existing.includes(trimmed)) {
+        config.value.agentTasks.remoteBrowseRoots = [...existing, trimmed];
+        await persist();
+      }
+    } catch (e) {
+      taskSettingsMessage.value = String(e);
+    }
+  }
+
+  async function removeRemoteBrowseRoot(path: string) {
+    if (!config.value) return;
+    const existing = config.value.agentTasks.remoteBrowseRoots ?? [];
+    config.value.agentTasks.remoteBrowseRoots = existing.filter((item) => item !== path);
+    await persist();
+  }
+
   function agentReadiness(kind: AgentKind): AgentTaskReadiness | null {
     return readiness.value.find((item) => item.kind === kind) ?? null;
   }
@@ -306,6 +339,8 @@ export function useAgentTasks(
     toggleAgentTasks,
     confirmEnableAgentTasks,
     pickTaskWorkspace,
+    pickRemoteBrowseRoot,
+    removeRemoteBrowseRoot,
     mutateTaskWorkspace,
     openWorkspacePanel,
     closeWorkspacePanel,

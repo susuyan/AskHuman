@@ -7,7 +7,10 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::ios::wire::{SkillDeliveryMode, SkillOption, TaskOptions, TodoList, TodoOption};
+use crate::ios::wire::{
+    SkillDeliveryMode, SkillOption, TaskOptions, TaskWorkspaceAdd, TaskWorkspaceAddResult,
+    TaskWorkspaceEdit, TaskWorkspaceEditResult, TodoList, TodoOption,
+};
 
 /// One Watch frame as the daemon computes it.
 #[derive(Debug, Clone)]
@@ -67,8 +70,10 @@ pub struct StagedFile {
 #[derive(Debug, Clone)]
 pub struct TaskChoices {
     pub options: TaskOptions,
-    /// Workspace id (hash of the canonical path) → absolute path.
+    /// Workspace id (hash of the canonical path) → absolute path (visible/launchable only).
     pub workspaces: HashMap<String, String>,
+    /// Hidden workspace id → absolute path (editable for unhide/forget, never launchable).
+    pub hidden_workspaces: HashMap<String, String>,
 }
 
 impl TaskChoices {
@@ -82,9 +87,86 @@ impl TaskChoices {
                 blocked: Some(reason.to_string()),
                 permission_mode: permission_mode.to_string(),
                 workspaces: Vec::new(),
+                hidden_workspaces: None,
                 agents: Vec::new(),
+                browse_supported: None,
             },
             workspaces: HashMap::new(),
+            hidden_workspaces: HashMap::new(),
+        }
+    }
+}
+
+/// Outcome of a remote `task.workspace.edit` operation plus updated workspace maps.
+#[derive(Debug, Clone)]
+pub struct TaskWorkspaceEditOutcome {
+    pub result: TaskWorkspaceEditResult,
+    pub workspaces: HashMap<String, String>,
+    pub hidden_workspaces: HashMap<String, String>,
+}
+
+impl TaskWorkspaceEditOutcome {
+    pub fn refused(edit: &TaskWorkspaceEdit, error: &str) -> Self {
+        Self {
+            result: TaskWorkspaceEditResult::refused(edit, error),
+            workspaces: HashMap::new(),
+            hidden_workspaces: HashMap::new(),
+        }
+    }
+}
+
+/// One candidate directory returned by the host during scoped remote workspace browsing.
+/// The gateway mints opaque tokens for each path and never puts raw paths on the wire.
+#[derive(Debug, Clone)]
+pub struct HostBrowseEntry {
+    pub path: String,
+    pub label: String,
+    pub has_children: bool,
+    pub is_git_repo: bool,
+    pub already_added: bool,
+}
+
+/// Host outcome for `task.workspace.browse`.
+#[derive(Debug, Clone)]
+pub struct TaskWorkspaceBrowseOutcome {
+    /// `ok`, `disabled`, `denied`, or `failed`.
+    pub status: String,
+    pub current_path: Option<String>,
+    pub current_already_added: Option<bool>,
+    pub parent_path: Option<String>,
+    pub breadcrumb: Vec<String>,
+    pub entries: Vec<HostBrowseEntry>,
+    pub truncated: bool,
+}
+
+impl TaskWorkspaceBrowseOutcome {
+    pub fn failed(status: &str) -> Self {
+        Self {
+            status: status.to_string(),
+            current_path: None,
+            current_already_added: None,
+            parent_path: None,
+            breadcrumb: Vec::new(),
+            entries: Vec::new(),
+            truncated: false,
+        }
+    }
+}
+
+/// Host outcome for `task.workspace.add`, plus updated workspace maps when `result.ok`.
+#[derive(Debug, Clone)]
+pub struct TaskWorkspaceAddOutcome {
+    pub result: TaskWorkspaceAddResult,
+    pub workspaces: HashMap<String, String>,
+    pub hidden_workspaces: HashMap<String, String>,
+}
+
+impl TaskWorkspaceAddOutcome {
+    pub fn refused(add: &TaskWorkspaceAdd, error: &str) -> Self {
+        Self {
+            result: TaskWorkspaceAddResult::refused(add, error),
+            workspaces: HashMap::new(),
+            hidden_workspaces: HashMap::new(),
         }
     }
 }

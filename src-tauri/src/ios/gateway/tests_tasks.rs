@@ -1612,3 +1612,182 @@ async fn task_attachments_are_bounded_even_when_all_uploads_are_complete() {
     );
     assert!(fx.host.launches.lock().unwrap().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn remote_workspace_edits_update_maps_replay_and_guard_hidden_launches() {
+    let (fx, mut phone) = with_agent().await;
+    // Before task.options is loaded, edits fail with workspaceExpired.
+    let expired_edit = wire::TaskWorkspaceEdit {
+        client_msg_id: "we-expired".into(),
+        workspace_id: "ws1".into(),
+        op: wire::TaskWorkspaceEditOp::Unpin,
+    };
+    phone.send(&expired_edit).await;
+    let res: wire::TaskWorkspaceEditResult = phone.recv_body(t::TASK_WORKSPACE_EDIT_RESULT).await;
+    assert!(!res.ok);
+    assert_eq!(res.error.as_deref(), Some("workspaceExpired"));
+
+    load_options(&mut phone).await;
+
+    // Unpin ws1, replay same id idempotently, and detect conflict on changed op.
+    let unpin = wire::TaskWorkspaceEdit {
+        client_msg_id: "we-unpin".into(),
+        workspace_id: "ws1".into(),
+        op: wire::TaskWorkspaceEditOp::Unpin,
+    };
+    phone.send(&unpin).await;
+    let unpinned: wire::TaskWorkspaceEditResult =
+        phone.recv_body(t::TASK_WORKSPACE_EDIT_RESULT).await;
+    assert!(unpinned.ok);
+    assert!(!unpinned.workspaces.as_ref().unwrap()[0].pinned);
+
+    phone.send(&unpin).await;
+    let replayed: wire::TaskWorkspaceEditResult =
+        phone.recv_body(t::TASK_WORKSPACE_EDIT_RESULT).await;
+    assert_eq!(replayed, unpinned);
+
+    let conflict_edit = wire::TaskWorkspaceEdit {
+        op: wire::TaskWorkspaceEditOp::Pin,
+        ..unpin.clone()
+    };
+    phone.send(&conflict_edit).await;
+    let conflict: wire::TaskWorkspaceEditResult =
+        phone.recv_body(t::TASK_WORKSPACE_EDIT_RESULT).await;
+    assert!(!conflict.ok);
+    assert_eq!(conflict.error.as_deref(), Some("conflict"));
+
+    // Hide ws1: removed from launchable paths and moved to hiddenWorkspaces.
+    phone
+        .send(&wire::TaskWorkspaceEdit {
+            client_msg_id: "we-hide".into(),
+            workspace_id: "ws1".into(),
+            op: wire::TaskWorkspaceEditOp::Hide,
+        })
+        .await;
+    let hidden: wire::TaskWorkspaceEditResult =
+        phone.recv_body(t::TASK_WORKSPACE_EDIT_RESULT).await;
+    assert!(hidden.ok);
+    assert!(hidden.workspaces.as_ref().unwrap().is_empty());
+    assert_eq!(hidden.hidden_workspaces.as_ref().unwrap().len(), 1);
+
+    // Hidden workspace cannot be launched with task.create.
+    phone.send(&create("hidden-launch", "do it")).await;
+    let rejected = status(&mut phone).await;
+    assert_eq!(rejected.stage, "failed");
+    assert_eq!(rejected.reason.as_deref(), Some("workspaceExpired"));
+    assert!(fx.host.launches.lock().unwrap().is_empty());
+
+    // Unhide ws1: returns to launchable list and can be forgotten.
+    phone
+        .send(&wire::TaskWorkspaceEdit {
+            client_msg_id: "we-unhide".into(),
+            workspace_id: "ws1".into(),
+            op: wire::TaskWorkspaceEditOp::Unhide,
+        })
+        .await;
+    let unhidden: wire::TaskWorkspaceEditResult =
+        phone.recv_body(t::TASK_WORKSPACE_EDIT_RESULT).await;
+    assert!(unhidden.ok);
+    assert_eq!(unhidden.workspaces.as_ref().unwrap().len(), 1);
+    assert!(unhidden.hidden_workspaces.is_none());
+
+    phone
+        .send(&wire::TaskWorkspaceEdit {
+            client_msg_id: "we-forget".into(),
+            workspace_id: "ws1".into(),
+            op: wire::TaskWorkspaceEditOp::Forget,
+        })
+        .await;
+    let forgotten: wire::TaskWorkspaceEditResult =
+        phone.recv_body(t::TASK_WORKSPACE_EDIT_RESULT).await;
+    assert!(forgotten.ok);
+    assert!(forgotten.workspaces.as_ref().unwrap().is_empty());
+    assert!(forgotten.hidden_workspaces.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_workspace_browse_and_add_use_opaque_tokens_replay_and_unlock_launch() {
+    let (fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+
+    // Unknown token fails as expired without touching host.
+    phone
+        .send(&wire::TaskWorkspaceBrowse {
+            req_id: "wb-bad".into(),
+            dir_token: Some("nonexistent-token".into()),
+            query: None,
+        })
+        .await;
+    let expired: wire::TaskWorkspaceBrowseResult =
+        phone.recv_body(t::TASK_WORKSPACE_BROWSE_RESULT).await;
+    assert_eq!(expired.status, "expired");
+
+    // Browse configured roots -> drill down -> get child token.
+    phone
+        .send(&wire::TaskWorkspaceBrowse {
+            req_id: "wb-roots".into(),
+            dir_token: None,
+            query: None,
+        })
+        .await;
+    let roots: wire::TaskWorkspaceBrowseResult =
+        phone.recv_body(t::TASK_WORKSPACE_BROWSE_RESULT).await;
+    assert_eq!(roots.status, "ok");
+    assert!(roots.breadcrumb.is_empty());
+    assert_eq!(roots.entries.len(), 1);
+    let root_token = roots.entries[0].dir_token.clone();
+    assert!(!root_token.contains('/'));
+
+    phone
+        .send(&wire::TaskWorkspaceBrowse {
+            req_id: "wb-child".into(),
+            dir_token: Some(root_token),
+            query: None,
+        })
+        .await;
+    let children: wire::TaskWorkspaceBrowseResult =
+        phone.recv_body(t::TASK_WORKSPACE_BROWSE_RESULT).await;
+    assert_eq!(children.status, "ok");
+    assert_eq!(children.breadcrumb, vec!["roots".to_string()]);
+    assert_eq!(children.entries[0].label, "newproj");
+    assert!(children.entries[0].is_git_repo);
+    let child_token = children.entries[0].dir_token.clone();
+
+    // Add child workspace (pinned), verify replay & conflict, and verify immediate task.create works.
+    let add = wire::TaskWorkspaceAdd {
+        client_msg_id: "wa-1".into(),
+        dir_token: child_token,
+        pin: Some(true),
+    };
+    phone.send(&add).await;
+    let added: wire::TaskWorkspaceAddResult = phone.recv_body(t::TASK_WORKSPACE_ADD_RESULT).await;
+    assert!(added.ok);
+    assert_eq!(added.workspace.as_ref().unwrap().id, "ws-added");
+    assert!(added.workspace.as_ref().unwrap().pinned);
+
+    phone.send(&add).await;
+    let replayed: wire::TaskWorkspaceAddResult =
+        phone.recv_body(t::TASK_WORKSPACE_ADD_RESULT).await;
+    assert_eq!(replayed, added);
+
+    phone
+        .send(&wire::TaskWorkspaceAdd {
+            pin: Some(false),
+            ..add.clone()
+        })
+        .await;
+    let conflict: wire::TaskWorkspaceAddResult =
+        phone.recv_body(t::TASK_WORKSPACE_ADD_RESULT).await;
+    assert!(!conflict.ok);
+    assert_eq!(conflict.error.as_deref(), Some("conflict"));
+
+    let mut launch = create("launch-added", "check repo");
+    launch.workspace_id = "ws-added".into();
+    phone.send(&launch).await;
+    assert_eq!(status(&mut phone).await.stage, "accepted");
+    assert_eq!(status(&mut phone).await.stage, "launched");
+    assert_eq!(
+        fx.host.launches.lock().unwrap()[0].workspace,
+        "/tmp/roots/newproj"
+    );
+}

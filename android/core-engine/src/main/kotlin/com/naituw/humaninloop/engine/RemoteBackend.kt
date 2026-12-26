@@ -13,6 +13,10 @@ import com.naituw.humaninloop.protocol.SessionHistory
 import com.naituw.humaninloop.protocol.SessionTitleChange
 import com.naituw.humaninloop.protocol.SessionTitleView
 import com.naituw.humaninloop.protocol.TodoAck
+import com.naituw.humaninloop.protocol.TaskWorkspaceAddResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceBrowseResult
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditOp
+import com.naituw.humaninloop.protocol.TaskWorkspaceEditResult
 import com.naituw.humaninloop.protocol.TodoDetail
 import com.naituw.humaninloop.protocol.TodoOperation
 import com.naituw.humaninloop.protocol.TodoProjects
@@ -162,6 +166,21 @@ interface RemoteBackend {
 
     // Tasks & Slot
     suspend fun loadTaskOptions(macId: String, forceReload: Boolean = false, agentKind: String? = null)
+    suspend fun editTaskWorkspace(
+        macId: String,
+        workspaceId: String,
+        op: TaskWorkspaceEditOp,
+    ): TaskWorkspaceEditResult = throw BackendException.Rejected("unsupported")
+    suspend fun browseTaskWorkspaces(
+        macId: String,
+        dirToken: String? = null,
+        query: String? = null,
+    ): TaskWorkspaceBrowseResult = throw BackendException.Rejected("unsupported")
+    suspend fun addTaskWorkspace(
+        macId: String,
+        dirToken: String,
+        pin: Boolean = false,
+    ): TaskWorkspaceAddResult = throw BackendException.Rejected("unsupported")
     suspend fun loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Boolean = false)
     suspend fun loadTaskTodos(macId: String, workspaceId: String)
     suspend fun createTask(

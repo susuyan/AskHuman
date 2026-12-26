@@ -380,7 +380,7 @@ public actor MockBackend: RemoteBackend {
                     sessionHistoryMacs: [.sessionHistory, .sessionNotes, .historyPictures, .find].contains(scenario) ? [MockData.homeMacId] : [],
                     historyPictureMacs: scenario == .historyPictures ? [MockData.homeMacId] : [],
                     assetPreviewMacs: scenario == .previews || scenario == .historyPictures ? [MockData.homeMacId] : [],
-                    notes: scenario.servesNotes, taskSkills: scenario != .outdated,
+                    notes: scenario.servesNotes, taskSkills: scenario != .outdated, taskWorkspacesManage: scenario != .outdated, taskWorkspaceBrowse: scenario != .outdated,
                     inlineAssets: scenario == .inlineAssets || scenario == .demo, messageRefs: scenario == .todoCollab,
                     sessionMarks: scenario == .marks
                 ), inbox: scenario == .marks ? MockData.naming(sessionsOf: inbox) : inbox,

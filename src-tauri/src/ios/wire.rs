@@ -211,6 +211,12 @@ pub mod t {
 
     pub const TASK_OPTIONS_GET: &str = "task.options.get";
     pub const TASK_OPTIONS: &str = "task.options";
+    pub const TASK_WORKSPACE_EDIT: &str = "task.workspace.edit";
+    pub const TASK_WORKSPACE_EDIT_RESULT: &str = "task.workspace.edit.result";
+    pub const TASK_WORKSPACE_BROWSE: &str = "task.workspace.browse";
+    pub const TASK_WORKSPACE_BROWSE_RESULT: &str = "task.workspace.browse.result";
+    pub const TASK_WORKSPACE_ADD: &str = "task.workspace.add";
+    pub const TASK_WORKSPACE_ADD_RESULT: &str = "task.workspace.add.result";
     pub const TASK_TODOS_GET: &str = "task.todos.get";
     pub const TASK_TODOS: &str = "task.todos";
     pub const TASK_SKILLS_GET: &str = "task.skills.get";
@@ -308,6 +314,14 @@ pub struct Caps {
     pub new_task: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub task_skills: bool,
+    /// The Mac takes `task.workspace.edit` to pin, unpin, hide, unhide, or forget task workspaces
+    /// and includes `hiddenWorkspaces` on `task.options` when any exist. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub task_workspaces_manage: bool,
+    /// The Mac understands `task.workspace.browse` and `task.workspace.add` for scoped remote
+    /// workspace discovery (active only when `TaskOptions::browse_supported == Some(true)`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub task_workspace_browse: bool,
     pub interject: bool,
     pub watch: bool,
     /// The Mac serves `todo.*` (docs/specs/ios-todos.md I7). Older Macs do not send it.
@@ -1508,9 +1522,156 @@ pub struct TaskOptions {
     /// `ask`, `agentDefault` or `yolo`.
     pub permission_mode: String,
     pub workspaces: Vec<WorkspaceOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_workspaces: Option<Vec<WorkspaceOption>>,
     pub agents: Vec<AgentOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browse_supported: Option<bool>,
 }
 msg!(TaskOptions, t::TASK_OPTIONS);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskWorkspaceEditOp {
+    Pin,
+    Unpin,
+    Hide,
+    Unhide,
+    Forget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorkspaceEdit {
+    pub client_msg_id: String,
+    pub workspace_id: String,
+    pub op: TaskWorkspaceEditOp,
+}
+msg!(TaskWorkspaceEdit, t::TASK_WORKSPACE_EDIT);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorkspaceEditResult {
+    pub client_msg_id: String,
+    pub workspace_id: String,
+    pub op: TaskWorkspaceEditOp,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<WorkspaceOption>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_workspaces: Option<Vec<WorkspaceOption>>,
+}
+msg!(TaskWorkspaceEditResult, t::TASK_WORKSPACE_EDIT_RESULT);
+
+impl TaskWorkspaceEditResult {
+    pub fn refused(edit: &TaskWorkspaceEdit, error: &str) -> Self {
+        Self {
+            client_msg_id: edit.client_msg_id.clone(),
+            workspace_id: edit.workspace_id.clone(),
+            op: edit.op,
+            ok: false,
+            error: Some(error.to_string()),
+            workspaces: None,
+            hidden_workspaces: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceBrowseEntry {
+    pub dir_token: String,
+    pub label: String,
+    pub has_children: bool,
+    pub is_git_repo: bool,
+    pub already_added: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorkspaceBrowse {
+    pub req_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+msg!(TaskWorkspaceBrowse, t::TASK_WORKSPACE_BROWSE);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorkspaceBrowseResult {
+    pub req_id: String,
+    /// `ok`, `disabled`, `expired`, `denied`, or `failed`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_already_added: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_token: Option<String>,
+    pub breadcrumb: Vec<String>,
+    pub entries: Vec<WorkspaceBrowseEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+}
+msg!(TaskWorkspaceBrowseResult, t::TASK_WORKSPACE_BROWSE_RESULT);
+
+impl TaskWorkspaceBrowseResult {
+    pub fn failed(req_id: &str, status: &str) -> Self {
+        Self {
+            req_id: req_id.to_string(),
+            status: status.to_string(),
+            current_token: None,
+            current_already_added: None,
+            parent_token: None,
+            breadcrumb: Vec::new(),
+            entries: Vec::new(),
+            truncated: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorkspaceAdd {
+    pub client_msg_id: String,
+    pub dir_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<bool>,
+}
+msg!(TaskWorkspaceAdd, t::TASK_WORKSPACE_ADD);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorkspaceAddResult {
+    pub client_msg_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<WorkspaceOption>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_workspaces: Option<Vec<WorkspaceOption>>,
+}
+msg!(TaskWorkspaceAddResult, t::TASK_WORKSPACE_ADD_RESULT);
+
+impl TaskWorkspaceAddResult {
+    pub fn refused(add: &TaskWorkspaceAdd, error: &str) -> Self {
+        Self {
+            client_msg_id: add.client_msg_id.clone(),
+            ok: false,
+            error: Some(error.to_string()),
+            workspace: None,
+            workspaces: None,
+            hidden_workspaces: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2784,6 +2945,12 @@ registry!(
     InterjectConsumed,
     TaskOptionsGet,
     TaskOptions,
+    TaskWorkspaceEdit,
+    TaskWorkspaceEditResult,
+    TaskWorkspaceBrowse,
+    TaskWorkspaceBrowseResult,
+    TaskWorkspaceAdd,
+    TaskWorkspaceAddResult,
     TaskTodosGet,
     TaskTodos,
     TaskSkillsGet,
@@ -3190,6 +3357,8 @@ mod tests {
             live_update: false,
             new_task: true,
             task_skills: false,
+            task_workspaces_manage: false,
+            task_workspace_browse: false,
             interject: true,
             watch: true,
             todos: true,
@@ -3316,6 +3485,8 @@ mod tests {
             live_update: false,
             new_task: true,
             task_skills: false,
+            task_workspaces_manage: false,
+            task_workspace_browse: false,
             interject: true,
             watch: true,
             todos: true,
@@ -3481,6 +3652,8 @@ mod tests {
             live_update: false,
             new_task: true,
             task_skills: false,
+            task_workspaces_manage: false,
+            task_workspace_browse: false,
             interject: true,
             watch: true,
             todos: true,
@@ -3753,6 +3926,8 @@ mod tests {
             live_update: false,
             new_task: true,
             task_skills: false,
+            task_workspaces_manage: false,
+            task_workspace_browse: false,
             interject: true,
             watch: true,
             todos: true,
@@ -3910,6 +4085,8 @@ mod tests {
             live_update: false,
             new_task: true,
             task_skills: false,
+            task_workspaces_manage: false,
+            task_workspace_browse: false,
             interject: true,
             watch: true,
             todos: true,

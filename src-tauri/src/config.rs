@@ -735,6 +735,12 @@ pub struct AgentTasksConfig {
     pub rex_session_mode: RexSessionMode,
     /// How Cursor's Max mode is treated when a Cursor task is started (docs/specs/cursor-max-control.md §6).
     pub cursor_max: CursorMaxConfig,
+    /// Whether paired devices may browse `remote_browse_roots` to add new workspaces.
+    #[serde(default)]
+    pub remote_browse_enabled: bool,
+    /// Machine-local root directories paired devices may browse when `remote_browse_enabled` is true.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_browse_roots: Vec<String>,
 }
 
 fn deserialize_launch_commands<'de, D: serde::Deserializer<'de>>(
@@ -769,6 +775,8 @@ impl Default for AgentTasksConfig {
             terminal: AgentTaskTerminal::System,
             rex_session_mode: RexSessionMode::ByWorkspace,
             cursor_max: CursorMaxConfig::default(),
+            remote_browse_enabled: false,
+            remote_browse_roots: Vec::new(),
         }
     }
 }

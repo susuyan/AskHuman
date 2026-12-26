@@ -106,6 +106,9 @@ public protocol RemoteBackend: AnyObject, Sendable {
     // tasks
     /// Asks a Mac for the workspaces and Agents a new task may use (answer lands in the state).
     func loadTaskOptions(macId: String, forceReload: Bool, agentKind: String?) async
+    func editTaskWorkspace(macId: String, workspaceId: String, op: TaskWorkspaceEditOp) async throws -> TaskWorkspaceEditResult
+    func browseTaskWorkspaces(macId: String, dirToken: String?, query: String?) async throws -> TaskWorkspaceBrowseResult
+    func addTaskWorkspace(macId: String, dirToken: String, pin: Bool) async throws -> TaskWorkspaceAddResult
     func loadTaskSkills(macId: String, workspaceId: String, agentKind: String, forceReload: Bool) async
     func loadTaskTodos(macId: String, workspaceId: String) async
     /// Sends a new task; returns its id (the progress is in `EngineState.tasks`).
@@ -184,6 +187,18 @@ public extension RemoteBackend {
 
     func loadTaskOptions(macId: String, forceReload: Bool = false, agentKind: String? = nil) async {
         await loadTaskOptions(macId: macId, forceReload: forceReload, agentKind: agentKind)
+    }
+
+    func editTaskWorkspace(macId: String, workspaceId: String, op: TaskWorkspaceEditOp) async throws -> TaskWorkspaceEditResult {
+        throw BackendError.rejected("unsupported")
+    }
+
+    func browseTaskWorkspaces(macId: String, dirToken: String? = nil, query: String? = nil) async throws -> TaskWorkspaceBrowseResult {
+        throw BackendError.rejected("unsupported")
+    }
+
+    func addTaskWorkspace(macId: String, dirToken: String, pin: Bool = false) async throws -> TaskWorkspaceAddResult {
+        throw BackendError.rejected("unsupported")
     }
 
     func prioritizeRequest(macId: String, requestId: String) async {}

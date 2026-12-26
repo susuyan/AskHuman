@@ -479,6 +479,30 @@ impl Host for DaemonHost {
         }
     }
 
+    async fn task_workspace_edit(
+        &self,
+        path: &str,
+        edit: &wire::TaskWorkspaceEdit,
+    ) -> crate::ios::gateway::TaskWorkspaceEditOutcome {
+        ios_tasks::edit_workspace(path, edit).await
+    }
+
+    async fn task_workspace_browse(
+        &self,
+        dir_path: Option<&str>,
+        query: Option<&str>,
+    ) -> crate::ios::gateway::TaskWorkspaceBrowseOutcome {
+        ios_tasks::browse_workspaces(dir_path, query).await
+    }
+
+    async fn task_workspace_add(
+        &self,
+        path: &str,
+        add: &wire::TaskWorkspaceAdd,
+    ) -> crate::ios::gateway::TaskWorkspaceAddOutcome {
+        ios_tasks::add_workspace(path, add).await
+    }
+
     async fn task_todos(&self, workspace: &str) -> TodoChoices {
         let workspace = workspace.to_string();
         tokio::task::spawn_blocking(move || ios_tasks::todos(&workspace))
@@ -668,6 +692,8 @@ pub(super) fn desktop_caps() -> Caps {
         live_update: true,
         new_task: true,
         task_skills: true,
+        task_workspaces_manage: true,
+        task_workspace_browse: true,
         interject: true,
         watch: true,
         todos: true,

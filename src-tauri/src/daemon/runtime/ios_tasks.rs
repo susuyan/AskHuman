@@ -22,9 +22,14 @@ use crate::codex_desktop::{self, LaunchTarget};
 use crate::config::AgentTaskPermission;
 use crate::integrations::agent_launch::{self, AgentReadiness, LaunchPermission, LaunchRecord};
 use crate::integrations::agent_start::{self, LaunchStatuses};
-use crate::ios::gateway::{TaskChoices, TaskLaunch, TaskSkillsReply, TodoChoices};
+use crate::ios::gateway::{
+    HostBrowseEntry, TaskChoices, TaskLaunch, TaskSkillsReply, TaskWorkspaceAddOutcome,
+    TaskWorkspaceBrowseOutcome, TaskWorkspaceEditOutcome, TodoChoices,
+};
 use crate::ios::wire::{
-    self, AgentOption, DefaultModel, ModelOption, TaskOptions, TodoOption, WorkspaceOption,
+    self, AgentOption, DefaultModel, ModelOption, TaskOptions, TaskWorkspaceAdd,
+    TaskWorkspaceAddResult, TaskWorkspaceEdit, TaskWorkspaceEditOp, TaskWorkspaceEditResult,
+    TodoOption, WorkspaceOption,
 };
 
 /// Longest todo text sent to the phone; the full text stays on the Mac and is resolved by id.
@@ -381,16 +386,24 @@ pub(super) async fn choices_with(
     // The workspace scan and the Agent probes (login-shell lookups that can take seconds on a slow
     // shell) are independent; run side by side so the phone's 15 s wait is spent once, not twice.
     let (workspaces, probes) = tokio::join!(
-        tokio::task::spawn_blocking(crate::agents::workspaces::refresh),
+        tokio::task::spawn_blocking(crate::agents::workspaces::refresh_all),
         tokio::task::spawn_blocking(probe_agents),
     );
-    let workspaces = workspaces.unwrap_or_default();
+    let all_workspaces = workspaces.unwrap_or_default();
     let probes = probes.unwrap_or_else(|_| AgentProbes {
         readiness: Vec::new(),
         statuses: LaunchStatuses::read(),
     });
-    if workspaces.is_empty() {
-        return TaskChoices::blocked(mode, "noWorkspace");
+    let browse_supported = has_valid_browse_roots(&config).then_some(true);
+    let (visible_workspaces, visible_ids, hidden_workspaces, hidden_ids) =
+        split_workspace_options(all_workspaces);
+    let hidden_opt = (!hidden_workspaces.is_empty()).then_some(hidden_workspaces);
+    if visible_workspaces.is_empty() {
+        let mut blocked = TaskChoices::blocked(mode, "noWorkspace");
+        blocked.options.hidden_workspaces = hidden_opt;
+        blocked.options.browse_supported = browse_supported;
+        blocked.hidden_workspaces = hidden_ids;
+        return blocked;
     }
     // Only Agents that can be started get a model list; the lists come from the cache and are
     // asked for side by side, so the wait is spent once whatever the number of Agents.
@@ -416,23 +429,12 @@ pub(super) async fn choices_with(
         );
     }
     if !agents.iter().any(|agent| agent.ready) {
-        return TaskChoices::blocked(mode, "noAgent");
+        let mut blocked = TaskChoices::blocked(mode, "noAgent");
+        blocked.options.hidden_workspaces = hidden_opt;
+        blocked.options.browse_supported = browse_supported;
+        blocked.hidden_workspaces = hidden_ids;
+        return blocked;
     }
-    let mut ids = HashMap::new();
-    let workspaces = workspaces
-        .into_iter()
-        .map(|workspace| {
-            let id = workspace_id(&workspace.path);
-            ids.insert(id.clone(), workspace.path.clone());
-            WorkspaceOption {
-                id,
-                subtitle: parent_label(&workspace.path),
-                label: workspace.label,
-                pinned: workspace.pinned,
-                last_used_at: workspace.last_used_at as i64 * 1000,
-            }
-        })
-        .collect();
     TaskChoices {
         options: TaskOptions {
             req_id: None,
@@ -440,11 +442,392 @@ pub(super) async fn choices_with(
             enabled: true,
             blocked: None,
             permission_mode: mode.to_string(),
-            workspaces,
+            workspaces: visible_workspaces,
+            hidden_workspaces: hidden_opt,
             agents,
+            browse_supported,
         },
-        workspaces: ids,
+        workspaces: visible_ids,
+        hidden_workspaces: hidden_ids,
     }
+}
+
+fn split_workspace_options(
+    items: Vec<crate::agents::workspaces::Workspace>,
+) -> (
+    Vec<WorkspaceOption>,
+    HashMap<String, String>,
+    Vec<WorkspaceOption>,
+    HashMap<String, String>,
+) {
+    let mut visible = Vec::new();
+    let mut visible_ids = HashMap::new();
+    let mut hidden = Vec::new();
+    let mut hidden_ids = HashMap::new();
+    for workspace in items {
+        let id = workspace_id(&workspace.path);
+        let option = WorkspaceOption {
+            id: id.clone(),
+            subtitle: parent_label(&workspace.path),
+            label: workspace.label,
+            pinned: workspace.pinned,
+            last_used_at: workspace.last_used_at as i64 * 1000,
+        };
+        if workspace.hidden {
+            hidden_ids.insert(id, workspace.path);
+            hidden.push(option);
+        } else {
+            visible_ids.insert(id, workspace.path);
+            visible.push(option);
+        }
+    }
+    (visible, visible_ids, hidden, hidden_ids)
+}
+
+/// Applies one remote workspace management action (pin/unpin/hide/unhide/forget) on this Mac.
+pub(super) async fn edit_workspace(
+    path: &str,
+    edit: &TaskWorkspaceEdit,
+) -> TaskWorkspaceEditOutcome {
+    let config = AppConfig::load_without_secrets();
+    if !config.agent_tasks.enabled {
+        return TaskWorkspaceEditOutcome::refused(edit, "disabled");
+    }
+    let path_owned = path.to_string();
+    let edit_owned = edit.clone();
+    tokio::task::spawn_blocking(move || {
+        let res = match edit_owned.op {
+            TaskWorkspaceEditOp::Pin => crate::agents::workspaces::set_pinned(&path_owned, true),
+            TaskWorkspaceEditOp::Unpin => crate::agents::workspaces::set_pinned(&path_owned, false),
+            TaskWorkspaceEditOp::Hide => crate::agents::workspaces::set_hidden(&path_owned, true),
+            TaskWorkspaceEditOp::Unhide => {
+                crate::agents::workspaces::set_hidden(&path_owned, false)
+            }
+            TaskWorkspaceEditOp::Forget => crate::agents::workspaces::forget(&path_owned),
+        };
+        if let Err(err) = res {
+            let code = if err.contains("not found") {
+                "notFound"
+            } else {
+                "failed"
+            };
+            return TaskWorkspaceEditOutcome::refused(&edit_owned, code);
+        }
+        let existing: Vec<_> = crate::agents::workspaces::list()
+            .into_iter()
+            .filter(|w| Path::new(&w.path).is_dir())
+            .collect();
+        let (visible, visible_ids, hidden, hidden_ids) = split_workspace_options(existing);
+        TaskWorkspaceEditOutcome {
+            result: TaskWorkspaceEditResult {
+                client_msg_id: edit_owned.client_msg_id,
+                workspace_id: edit_owned.workspace_id,
+                op: edit_owned.op,
+                ok: true,
+                error: None,
+                workspaces: Some(visible),
+                hidden_workspaces: (!hidden.is_empty()).then_some(hidden),
+            },
+            workspaces: visible_ids,
+            hidden_workspaces: hidden_ids,
+        }
+    })
+    .await
+    .unwrap_or_else(|_| TaskWorkspaceEditOutcome::refused(edit, "failed"))
+}
+
+const MAX_BROWSE_ENTRIES: usize = 100;
+const MAX_BROWSE_DEPTH: usize = 12;
+
+fn is_skipped_browse_name(name: &str) -> bool {
+    if name.is_empty() || name.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name,
+        "node_modules"
+            | "target"
+            | "build"
+            | "dist"
+            | "DerivedData"
+            | "__pycache__"
+            | "Pods"
+            | "vendor"
+    )
+}
+
+fn dir_label(path: &Path) -> String {
+    path.file_name()
+        .and_then(|v| v.to_str())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| path.to_string_lossy().to_string())
+}
+
+fn canonical_browse_roots(raw_roots: &[String]) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut roots = Vec::new();
+    for raw in raw_roots {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(canonical) = std::fs::canonicalize(trimmed) else {
+            continue;
+        };
+        // Never allow the filesystem root (e.g. `/` or `C:\`) to be exposed remotely.
+        if !canonical.is_dir() || canonical.parent().is_none() {
+            continue;
+        }
+        let key = crate::path_identity::key(&canonical.to_string_lossy());
+        if seen.insert(key) {
+            roots.push(canonical);
+        }
+    }
+    roots
+}
+
+fn has_valid_browse_roots(config: &AppConfig) -> bool {
+    config.agent_tasks.enabled
+        && config.agent_tasks.remote_browse_enabled
+        && !canonical_browse_roots(&config.agent_tasks.remote_browse_roots).is_empty()
+}
+
+fn matching_browse_root<'a>(canonical: &Path, roots: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    roots.iter().find(|root| canonical.starts_with(root))
+}
+
+fn has_browsable_children(dir: &Path, root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten().take(64) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_skipped_browse_name(&name) {
+            continue;
+        }
+        if let Ok(canonical) = std::fs::canonicalize(entry.path()) {
+            if canonical.is_dir() && canonical.starts_with(root) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_git_repo_dir(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
+fn browse_workspaces_with(
+    enabled: bool,
+    raw_roots: &[String],
+    known_visible_keys: &std::collections::HashSet<String>,
+    dir_path: Option<&str>,
+    query: Option<&str>,
+) -> TaskWorkspaceBrowseOutcome {
+    if !enabled {
+        return TaskWorkspaceBrowseOutcome::failed("disabled");
+    }
+    let roots = canonical_browse_roots(raw_roots);
+    if roots.is_empty() {
+        return TaskWorkspaceBrowseOutcome::failed("disabled");
+    }
+    let needle = query.unwrap_or("").trim().to_lowercase();
+    let matches_query = |label: &str| needle.is_empty() || label.to_lowercase().contains(&needle);
+
+    let Some(raw_dir) = dir_path else {
+        let mut entries: Vec<HostBrowseEntry> = roots
+            .iter()
+            .filter_map(|root| {
+                let label = dir_label(root);
+                if !matches_query(&label) {
+                    return None;
+                }
+                let path_str = root.to_string_lossy().to_string();
+                let key = crate::path_identity::key(&path_str);
+                Some(HostBrowseEntry {
+                    path: path_str,
+                    label,
+                    has_children: has_browsable_children(root, root),
+                    is_git_repo: is_git_repo_dir(root),
+                    already_added: known_visible_keys.contains(&key),
+                })
+            })
+            .collect();
+        entries.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+        let truncated = entries.len() > MAX_BROWSE_ENTRIES;
+        entries.truncate(MAX_BROWSE_ENTRIES);
+        return TaskWorkspaceBrowseOutcome {
+            status: "ok".to_string(),
+            current_path: None,
+            current_already_added: None,
+            parent_path: None,
+            breadcrumb: Vec::new(),
+            entries,
+            truncated,
+        };
+    };
+
+    let Ok(canonical_dir) = std::fs::canonicalize(raw_dir) else {
+        return TaskWorkspaceBrowseOutcome::failed("denied");
+    };
+    if !canonical_dir.is_dir() {
+        return TaskWorkspaceBrowseOutcome::failed("denied");
+    }
+    let Some(root) = matching_browse_root(&canonical_dir, &roots) else {
+        return TaskWorkspaceBrowseOutcome::failed("denied");
+    };
+    let rel = canonical_dir.strip_prefix(root).unwrap_or(Path::new(""));
+    let depth = rel.components().count();
+    if depth > MAX_BROWSE_DEPTH {
+        return TaskWorkspaceBrowseOutcome::failed("denied");
+    }
+    let mut breadcrumb = vec![dir_label(root)];
+    for comp in rel.components() {
+        breadcrumb.push(comp.as_os_str().to_string_lossy().to_string());
+    }
+    let parent_path = if depth == 0 {
+        None
+    } else {
+        canonical_dir
+            .parent()
+            .filter(|p| p.starts_with(root))
+            .map(|p| p.to_string_lossy().to_string())
+    };
+    let current_path_str = canonical_dir.to_string_lossy().to_string();
+    let current_key = crate::path_identity::key(&current_path_str);
+
+    let Ok(read_dir) = std::fs::read_dir(&canonical_dir) else {
+        return TaskWorkspaceBrowseOutcome::failed("denied");
+    };
+    let mut entries = Vec::new();
+    let mut seen_children = std::collections::HashSet::new();
+    for item in read_dir.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if is_skipped_browse_name(&name) || !matches_query(&name) {
+            continue;
+        }
+        let Ok(child_canonical) = std::fs::canonicalize(item.path()) else {
+            continue;
+        };
+        if !child_canonical.is_dir() || !child_canonical.starts_with(root) {
+            continue;
+        }
+        let child_str = child_canonical.to_string_lossy().to_string();
+        let child_key = crate::path_identity::key(&child_str);
+        if !seen_children.insert(child_key.clone()) {
+            continue;
+        }
+        let child_has_children =
+            depth + 1 < MAX_BROWSE_DEPTH && has_browsable_children(&child_canonical, root);
+        entries.push(HostBrowseEntry {
+            path: child_str,
+            label: name,
+            has_children: child_has_children,
+            is_git_repo: is_git_repo_dir(&child_canonical),
+            already_added: known_visible_keys.contains(&child_key),
+        });
+    }
+    entries.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    let truncated = entries.len() > MAX_BROWSE_ENTRIES;
+    entries.truncate(MAX_BROWSE_ENTRIES);
+    TaskWorkspaceBrowseOutcome {
+        status: "ok".to_string(),
+        current_path: Some(current_path_str),
+        current_already_added: Some(known_visible_keys.contains(&current_key)),
+        parent_path,
+        breadcrumb,
+        entries,
+        truncated,
+    }
+}
+
+pub(super) async fn browse_workspaces(
+    dir_path: Option<&str>,
+    query: Option<&str>,
+) -> TaskWorkspaceBrowseOutcome {
+    let config = AppConfig::load_without_secrets();
+    let enabled = config.agent_tasks.enabled && config.agent_tasks.remote_browse_enabled;
+    let roots = config.agent_tasks.remote_browse_roots;
+    let dir_owned = dir_path.map(str::to_string);
+    let query_owned = query.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        let known: std::collections::HashSet<String> = crate::agents::workspaces::list()
+            .into_iter()
+            .filter(|w| !w.hidden)
+            .map(|w| crate::path_identity::key(&w.path))
+            .collect();
+        browse_workspaces_with(
+            enabled,
+            &roots,
+            &known,
+            dir_owned.as_deref(),
+            query_owned.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| TaskWorkspaceBrowseOutcome::failed("failed"))
+}
+
+pub(super) async fn add_workspace(path: &str, add: &TaskWorkspaceAdd) -> TaskWorkspaceAddOutcome {
+    let config = AppConfig::load_without_secrets();
+    if !config.agent_tasks.enabled || !config.agent_tasks.remote_browse_enabled {
+        return TaskWorkspaceAddOutcome::refused(add, "disabled");
+    }
+    let roots = config.agent_tasks.remote_browse_roots;
+    let path_owned = path.to_string();
+    let add_owned = add.clone();
+    tokio::task::spawn_blocking(move || {
+        let valid_roots = canonical_browse_roots(&roots);
+        if valid_roots.is_empty() {
+            return TaskWorkspaceAddOutcome::refused(&add_owned, "disabled");
+        }
+        let Ok(canonical) = std::fs::canonicalize(&path_owned) else {
+            return TaskWorkspaceAddOutcome::refused(&add_owned, "denied");
+        };
+        if !canonical.is_dir() || matching_browse_root(&canonical, &valid_roots).is_none() {
+            return TaskWorkspaceAddOutcome::refused(&add_owned, "denied");
+        }
+        let pin = add_owned.pin == Some(true);
+        let Ok(added) = crate::agents::workspaces::add(&canonical, pin) else {
+            return TaskWorkspaceAddOutcome::refused(&add_owned, "failed");
+        };
+        if added.hidden {
+            let _ = crate::agents::workspaces::set_hidden(&added.path, false);
+        }
+        let existing: Vec<_> = crate::agents::workspaces::list()
+            .into_iter()
+            .filter(|w| Path::new(&w.path).is_dir())
+            .collect();
+        let (visible, visible_ids, hidden, hidden_ids) = split_workspace_options(existing);
+        let added_id = workspace_id(&added.path);
+        let added_opt = visible
+            .iter()
+            .find(|w| w.id == added_id)
+            .cloned()
+            .unwrap_or(WorkspaceOption {
+                id: added_id,
+                subtitle: parent_label(&added.path),
+                label: added.label,
+                pinned: added.pinned || pin,
+                last_used_at: added.last_used_at as i64 * 1000,
+            });
+        TaskWorkspaceAddOutcome {
+            result: TaskWorkspaceAddResult {
+                client_msg_id: add_owned.client_msg_id,
+                ok: true,
+                error: None,
+                workspace: Some(added_opt),
+                workspaces: Some(visible),
+                hidden_workspaces: (!hidden.is_empty()).then_some(hidden),
+            },
+            workspaces: visible_ids,
+            hidden_workspaces: hidden_ids,
+        }
+    })
+    .await
+    .unwrap_or_else(|_| TaskWorkspaceAddOutcome::refused(add, "failed"))
 }
 
 /// The TODOs of the project a workspace belongs to, with the same row cap as the phone's todo tab.
@@ -1157,5 +1540,52 @@ mod tests {
             super::super::session_edit::apply_launch_mark(&state, AgentKind::Claude, "s1", "L1");
             assert_eq!(session_marks::get(AgentKind::Claude, "s1"), Some(mark));
         });
+    }
+
+    #[test]
+    fn scoped_browse_enforces_roots_filters_dotfiles_and_blocks_symlink_escape() {
+        let base = tempfile::tempdir().unwrap();
+        let allowed = base.path().join("projects");
+        let outside = base.path().join("outside");
+        std::fs::create_dir_all(allowed.join("app-one").join(".git")).unwrap();
+        std::fs::create_dir_all(allowed.join("app-two").join("sub")).unwrap();
+        std::fs::create_dir_all(allowed.join(".ssh")).unwrap();
+        std::fs::create_dir_all(allowed.join("node_modules")).unwrap();
+        std::fs::write(allowed.join("README.md"), "file").unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, allowed.join("escape-link")).unwrap();
+
+        let roots = vec![allowed.to_string_lossy().to_string(), "/".to_string()];
+        let canonical = canonical_browse_roots(&roots);
+        assert_eq!(canonical.len(), 1);
+
+        let known = std::collections::HashSet::new();
+        assert_eq!(
+            browse_workspaces_with(false, &roots, &known, None, None).status,
+            "disabled"
+        );
+
+        let root_list = browse_workspaces_with(true, &roots, &known, None, None);
+        assert_eq!(root_list.status, "ok");
+        assert_eq!(root_list.entries.len(), 1);
+        assert_eq!(root_list.entries[0].label, "projects");
+
+        let children =
+            browse_workspaces_with(true, &roots, &known, Some(&root_list.entries[0].path), None);
+        assert_eq!(children.status, "ok");
+        assert_eq!(children.breadcrumb, vec!["projects".to_string()]);
+        let labels: Vec<&str> = children.entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, vec!["app-one", "app-two"]);
+        assert!(children.entries[0].is_git_repo);
+        assert!(!children.entries[1].is_git_repo);
+        assert!(children.entries[1].has_children);
+
+        // Outside path is denied even if passed directly.
+        assert_eq!(
+            browse_workspaces_with(true, &roots, &known, Some(&outside.to_string_lossy()), None)
+                .status,
+            "denied"
+        );
     }
 }
