@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Cancel
@@ -37,16 +36,11 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -73,6 +67,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHDetailTopHeader
+import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
@@ -85,6 +82,7 @@ import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.design.linkPromptTargetFor
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.design.markdown.NativeMarkdownFindState
 import com.naituw.humaninloop.design.markdown.NativeMarkdownView
 import com.naituw.humaninloop.design.markdown.countNativeMarkdownMatches
@@ -162,7 +160,6 @@ fun HistoryDetailScreen(
  * Overload accepting an immutable [AppUiSnapshot] and [RemoteBackend] directly for decoupled
  * navigation hosts, previews, and tests.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryDetailScreen(
     entry: HistoryEntry,
@@ -177,6 +174,7 @@ fun HistoryDetailScreen(
 ) {
     val colors = AskHumanTheme.colors
     val scrollState = rememberScrollState()
+    val isScrolled = rememberIsHeaderScrolled(scrollState)
 
     // Hydrated Mac-side exchange (pictures, full Q&A selections, attachment annotations, inline assets).
     var exchange by remember(entry.id) { mutableStateOf<SessionExchange?>(null) }
@@ -386,48 +384,36 @@ fun HistoryDetailScreen(
         snapshot.engine.macs.firstOrNull { it.id == entry.macId }?.effectiveIcon
     }
     val canBrowseSessionHistory = !entry.request.agentKey.isNullOrBlank()
+    val sessionTitle = remember(entry.request.sessionTitle) { SessionTitle.clean(entry.request.sessionTitle) }
+    val headerSubtitle = remember(entry, sessionTitle) {
+        if (sessionTitle != null) {
+            listOf(entry.request.agent.label, entry.request.project.name)
+                .filter { it.isNotBlank() }
+                .joinToString(" \u00b7 ")
+        } else {
+            listOf(entry.request.project.name, entry.macName)
+                .filter { it.isNotBlank() }
+                .joinToString(" \u00b7 ")
+        }.takeIf { it.isNotBlank() }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.groupedBackground,
         topBar = {
             Column {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = colors.surface,
-                        titleContentColor = colors.heading,
-                    ),
-                    navigationIcon = {
-                        if (onBack != null) {
-                            IconButton(onClick = onBack) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = stringResource(HistoryR.string.history_back),
-                                )
-                            }
-                        }
-                    },
-                    title = {
-                        Text(
-                            text = entry.request.agent.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
+                AHDetailTopHeader(
+                    title = sessionTitle ?: entry.request.agent.label,
+                    subtitle = headerSubtitle,
+                    isScrolled = isScrolled,
+                    onBack = onBack,
+                    backContentDescription = stringResource(HistoryR.string.history_back),
+                    onTitleClick = { showSessionInfo = true },
                     actions = {
-                        if (canBrowseSessionHistory) {
-                            IconButton(
-                                onClick = { showSessionHistory = true },
-                                modifier = Modifier.semantics { testTag = "history-session-history-button" },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = stringResource(DesignR.string.session_history),
-                                )
-                            }
-                        }
-                        IconButton(
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.Search,
+                            contentDescription = stringResource(DesignR.string.find),
+                            active = findState.isOpen,
                             onClick = {
                                 if (findState.isOpen) {
                                     findState = HistoryFindState()
@@ -438,10 +424,21 @@ fun HistoryDetailScreen(
                                 }
                             },
                             modifier = Modifier.semantics { testTag = "history-find-button" },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = stringResource(DesignR.string.find),
+                        )
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.Info,
+                            contentDescription = stringResource(DesignR.string.session_info),
+                            active = showSessionInfo,
+                            onClick = { showSessionInfo = true },
+                            modifier = Modifier.semantics { testTag = "history-session-info-button" },
+                        )
+                        if (canBrowseSessionHistory) {
+                            AHGlassIconButton(
+                                icon = Icons.Rounded.History,
+                                contentDescription = stringResource(DesignR.string.session_history),
+                                active = showSessionHistory,
+                                onClick = { showSessionHistory = true },
+                                modifier = Modifier.semantics { testTag = "history-session-history-button" },
                             )
                         }
                     },
@@ -1151,7 +1148,7 @@ private fun HistoryAskReplaySection(
                     }
 
                     if (!replyText.isNullOrBlank()) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                        AHInsetDivider(startIndent = 0.dp)
                         val (rOffset, _) = nativeCursor.allocate(replyText, findState.query, findState.caseSensitive)
                         FindableText(
                             text = replyText,
@@ -1300,7 +1297,7 @@ private fun HistoryConfirmReplaySection(
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                AHInsetDivider(startIndent = 0.dp)
             }
 
             val bodyMd = confirm.detail.bodyMd.trim()
@@ -1355,7 +1352,7 @@ private fun HistoryConfirmReplaySection(
                     )
                 }
                 if (confirm.choices.isNotEmpty()) {
-                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                    AHInsetDivider(startIndent = 0.dp)
                     confirm.choices.forEach { choice ->
                         val matched = summary != null && summary.contains(choice.label, ignoreCase = true)
                         Row(
@@ -1425,7 +1422,7 @@ private fun HistoryAnnotationsCard(
 
             groups.forEachIndexed { groupIdx, group ->
                 if (groupIdx > 0) {
-                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                    AHInsetDivider(startIndent = 0.dp)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

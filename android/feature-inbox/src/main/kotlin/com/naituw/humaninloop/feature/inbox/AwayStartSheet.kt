@@ -33,7 +33,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,13 +58,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
+import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
@@ -98,7 +99,9 @@ fun AwayToolbarButton(
     val isOn = away.isGlobal
     val label = stringResource(if (isOn) DesignR.string.end_away_mode else DesignR.string.away_mode)
 
-    IconButton(
+    AHGlassIconButton(
+        icon = if (isOn) Icons.Rounded.DarkMode else Icons.Outlined.DarkMode,
+        contentDescription = label,
         onClick = {
             if (isOn) {
                 ending = true
@@ -112,39 +115,11 @@ fun AwayToolbarButton(
             }
         },
         enabled = !ending,
-        modifier = modifier.semantics {
-            testTag = "away-moon"
-            contentDescription = label
-        },
-    ) {
-        if (ending) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = colors.awayTint,
-            )
-        } else if (isOn) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .background(colors.awayTint, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DarkMode,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        } else {
-            Icon(
-                imageVector = Icons.Outlined.DarkMode,
-                contentDescription = null,
-                tint = colors.foreground,
-            )
-        }
-    }
+        active = isOn,
+        activeTint = colors.awayTint,
+        loading = ending,
+        modifier = modifier.semantics { testTag = "away-moon" },
+    )
 
     if (showEndError) {
         AwayEndErrorDialog(onDismiss = { showEndError = false })
@@ -160,6 +135,7 @@ fun InboxAwayStrip(
     away: AwayOverview,
     backend: RemoteBackend,
     modifier: Modifier = Modifier,
+    bottomPadding: Dp = 6.dp,
 ) {
     val scope = rememberCoroutineScope()
     var ending by remember { mutableStateOf(false) }
@@ -188,6 +164,7 @@ fun InboxAwayStrip(
             }
         },
         modifier = modifier,
+        bottomPadding = bottomPadding,
     )
 
     if (showEndError) {
@@ -521,7 +498,7 @@ fun AwayStartSheet(
 
                             away.macs.forEachIndexed { index, mac ->
                                 if (index > 0) {
-                                    HorizontalDivider(color = colors.separator)
+                                    AHInsetDivider(startIndent = 34.dp)
                                 }
                                 AwayMacPickerRow(
                                     mac = mac,

@@ -39,7 +39,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -78,6 +77,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
@@ -567,27 +567,27 @@ private fun DeveloperDiagnosticsSheetContent(
                 label = stringResource(R.string.ms_dev_phase),
                 value = phaseText,
             )
-            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+            AHInsetDivider(startIndent = 0.dp)
             InspectorRow(
                 label = stringResource(DesignR.string.broker),
                 value = engine.brokerHost ?: "—",
             )
-            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+            AHInsetDivider(startIndent = 0.dp)
             InspectorRow(
                 label = stringResource(R.string.ms_dev_foreground),
                 value = "ui=${engine.uiForeground} · svc=${engine.serviceActive} (pref=$backgroundServiceEnabled)",
             )
-            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+            AHInsetDivider(startIndent = 0.dp)
             InspectorRow(
                 label = stringResource(R.string.ms_dev_macs_summary),
                 value = "$onlineMacs / ${engine.macs.size} online",
             )
-            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+            AHInsetDivider(startIndent = 0.dp)
             InspectorRow(
                 label = stringResource(R.string.ms_dev_inbox_agents),
                 value = "${engine.inbox.size} / ${engine.agents.size} / ${engine.watches.size}",
             )
-            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+            AHInsetDivider(startIndent = 0.dp)
             InspectorRow(
                 label = stringResource(R.string.ms_dev_history_rev),
                 value = "v${engine.historyRevision} · $appVersion${activeRoute?.let { " · $it" }.orEmpty()}",

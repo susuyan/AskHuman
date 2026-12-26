@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -54,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
@@ -464,7 +464,7 @@ fun TodoEditSheet(
             }
 
             if (!canWrite) {
-                HorizontalDivider(color = colors.separator)
+                AHInsetDivider(startIndent = 0.dp)
                 Text(
                     text = stringResource(R.string.todos_can_be_changed_when_the_mac_is_reachable),
                     color = colors.secondaryForeground,

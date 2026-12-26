@@ -2,6 +2,7 @@ package com.naituw.humaninloop.feature.agents
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,15 +10,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -37,15 +36,12 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -65,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHRootTopHeader
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
@@ -79,6 +76,7 @@ import com.naituw.humaninloop.design.CollaborationChip
 import com.naituw.humaninloop.design.CollaborationRail
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FlowChipRow
+import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.NoticeBanner
 import com.naituw.humaninloop.design.R as DesignR
@@ -88,7 +86,10 @@ import com.naituw.humaninloop.design.ShimmerText
 import com.naituw.humaninloop.design.SkeletonRows
 import com.naituw.humaninloop.design.StatusDot
 import com.naituw.humaninloop.design.SyncState
-import com.naituw.humaninloop.design.SyncTitle
+import com.naituw.humaninloop.design.computeContentBottomClearanceDp
+import com.naituw.humaninloop.design.mixedWith
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
+import com.naituw.humaninloop.design.resolveCardBorderColor
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.AwayOverview
 import com.naituw.humaninloop.engine.EngineState
@@ -120,6 +121,7 @@ fun AgentsScreen(
     showAwayStrip: Boolean = true,
 ) {
     val colors = AskHumanTheme.colors
+    val floatingBarInset = LocalFloatingTabBarInset.current
     val scope = rememberCoroutineScope()
     var selectedMacFilter by remember { mutableStateOf<String?>(null) }
     var filterMenuExpanded by remember { mutableStateOf(false) }
@@ -147,40 +149,40 @@ fun AgentsScreen(
         SyncStatus.RECONNECTING -> SyncState.Reconnecting
         SyncStatus.REFUSED -> SyncState.Refused
     }
+    val listState = rememberLazyListState()
+    val isScrolled = rememberIsHeaderScrolled(listState)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.groupedBackground,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.groupedBackground),
-                title = {
-                    SyncTitle(
-                        title = stringResource(DesignR.string.agents),
-                        syncState = syncState,
-                    )
-                },
+            AHRootTopHeader(
+                title = stringResource(DesignR.string.agents),
+                isScrolled = isScrolled,
+                syncState = syncState,
                 actions = {
                     if (engineState.macs.size > 1) {
                         Box {
-                            IconButton(
+                            AHGlassIconButton(
+                                icon = Icons.Rounded.FilterList,
+                                contentDescription = stringResource(R.string.agents_filter_by_mac_cd),
                                 onClick = { filterMenuExpanded = true },
+                                active = selectedMacFilter != null,
                                 modifier = Modifier.semantics { testTag = "agents-mac-filter" },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.FilterList,
-                                    contentDescription = stringResource(R.string.agents_filter_by_mac_cd),
-                                    tint = if (selectedMacFilter != null) colors.accent else colors.foreground,
-                                )
-                            }
+                            )
                             DropdownMenu(
                                 expanded = filterMenuExpanded,
                                 onDismissRequest = { filterMenuExpanded = false },
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.agents_all_macs)) },
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.agents_all_macs),
+                                            fontWeight = if (selectedMacFilter == null) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
                                     trailingIcon = if (selectedMacFilter == null) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null) }
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent) }
                                     } else {
                                         null
                                     },
@@ -190,11 +192,23 @@ fun AgentsScreen(
                                     },
                                 )
                                 engineState.macs.forEach { mac ->
+                                    val macSelected = selectedMacFilter == mac.id
                                     DropdownMenuItem(
-                                        text = { Text(mac.name) },
-                                        leadingIcon = { Icon(Icons.Rounded.Computer, contentDescription = null) },
-                                        trailingIcon = if (selectedMacFilter == mac.id) {
-                                            { Icon(Icons.Rounded.Check, contentDescription = null) }
+                                        text = {
+                                            Text(
+                                                text = mac.name,
+                                                fontWeight = if (macSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Computer,
+                                                contentDescription = null,
+                                                tint = if (macSelected) colors.accent else colors.secondaryForeground,
+                                            )
+                                        },
+                                        trailingIcon = if (macSelected) {
+                                            { Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent) }
                                         } else {
                                             null
                                         },
@@ -208,7 +222,10 @@ fun AgentsScreen(
                         }
                     }
 
-                    IconButton(
+                    AHGlassIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.agents_refresh_cd),
+                        loading = refreshing,
                         onClick = {
                             scope.launch {
                                 refreshing = true
@@ -219,38 +236,25 @@ fun AgentsScreen(
                                 }
                             }
                         },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.agents_refresh_cd),
-                            tint = colors.foreground,
+                        modifier = Modifier.semantics { testTag = "agents-refresh" },
+                    )
+
+                    if (canStartTask) {
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = stringResource(DesignR.string.new_task),
+                            onClick = { onOpenNewTask(selectedMacFilter) },
+                            modifier = Modifier.semantics { testTag = "agents-new-task" },
                         )
                     }
                 },
             )
         },
-        floatingActionButton = {
-            if (canStartTask) {
-                FloatingActionButton(
-                    onClick = { onOpenNewTask(selectedMacFilter) },
-                    containerColor = colors.accent,
-                    contentColor = Color.White,
-                    modifier = Modifier
-                        .padding(bottom = if (awayOverview.isGlobal) 84.dp else 0.dp)
-                        .semantics { testTag = "agents-new-task-fab" },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = stringResource(DesignR.string.new_task),
-                    )
-                }
-            }
-        },
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding()),
         ) {
             PullToRefreshBox(
                 isRefreshing = refreshing,
@@ -266,15 +270,15 @@ fun AgentsScreen(
                 },
                 modifier = Modifier.fillMaxSize(),
             ) {
-                val hasActiveAway = awayOverview.isGlobal || awayOverview.sessionAway > 0
-                val bottomPad = when {
-                    hasActiveAway && canStartTask -> 168.dp
-                    hasActiveAway || canStartTask -> 112.dp
-                    else -> 24.dp
-                }
+                val bottomPad = innerPadding.calculateBottomPadding() + computeContentBottomClearanceDp(
+                    floatingBarInsetDp = floatingBarInset.value,
+                    awayStripVisible = awayOverview.isGlobal,
+                    extraPaddingDp = 20f,
+                ).dp
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = bottomPad),
+                    contentPadding = PaddingValues(top = 6.dp, bottom = bottomPad),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (engineState.syncStatus == SyncStatus.REFUSED) {
@@ -326,7 +330,16 @@ fun AgentsScreen(
                     } else {
                         for (section in sections) {
                             item(key = "header-${section.kind.name}") {
-                                AgentSectionHeader(kind = section.kind)
+                                val count = if (section.kind == AgentSectionKind.STARTING) {
+                                    section.startingTasks.size
+                                } else {
+                                    section.rows.size
+                                }
+                                AgentSectionHeader(
+                                    kind = section.kind,
+                                    count = count,
+                                    hasHumanAttention = section.rows.any { it.requiresHumanAttention },
+                                )
                             }
                             if (section.kind == AgentSectionKind.STARTING) {
                                 items(
@@ -400,7 +413,11 @@ fun AgentsScreen(
 }
 
 @Composable
-private fun AgentSectionHeader(kind: AgentSectionKind) {
+private fun AgentSectionHeader(
+    kind: AgentSectionKind,
+    count: Int,
+    hasHumanAttention: Boolean,
+) {
     val colors = AskHumanTheme.colors
     val title = when (kind) {
         AgentSectionKind.STARTING -> stringResource(DesignR.string.starting)
@@ -409,15 +426,36 @@ private fun AgentSectionHeader(kind: AgentSectionKind) {
         AgentSectionKind.IDLE -> stringResource(DesignR.string.idle)
         AgentSectionKind.ENDED -> stringResource(DesignR.string.ended)
     }
-    val tint = when (kind) {
-        AgentSectionKind.WAITING -> colors.attentionOrange
-        AgentSectionKind.WORKING -> colors.accent
+    val titleTint = when {
+        kind == AgentSectionKind.WAITING && hasHumanAttention -> colors.attentionOrange
         else -> colors.secondaryForeground
+    }
+    val dotColor = when {
+        kind == AgentSectionKind.WAITING && hasHumanAttention -> colors.attentionOrange
+        kind == AgentSectionKind.WORKING || kind == AgentSectionKind.STARTING -> colors.accent
+        else -> colors.systemGray
     }
     SectionHeader(
         title = title,
-        tint = tint,
-        modifier = Modifier.padding(top = 6.dp),
+        tint = titleTint,
+        trailing = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                StatusDot(color = dotColor, size = 6.dp)
+                Text(
+                    text = count.toString(),
+                    color = colors.secondaryForeground,
+                    style = AskHumanTextStyles.caption2.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    maxLines = 1,
+                )
+            }
+        },
+        modifier = Modifier.padding(top = 8.dp),
     )
 }
 
@@ -512,16 +550,34 @@ private fun AgentTreeRowItem(
     val canEditMarks = markBlockReason == null
     val editDisabledReason = localizedMarkEditBlockReason(markBlockReason, mac?.name)
     val markDisplay = remember(mark) { mark?.toMarkDisplay() }
-    val rowSurface = if (selected) colors.accent.copy(alpha = 0.14f) else colors.secondaryGroupedBackground
+    val rowSurface = if (selected) {
+        colors.secondaryGroupedBackground.mixedWith(colors.accent, 0.12f)
+    } else {
+        colors.secondaryGroupedBackground
+    }
+    val cardShape = RoundedCornerShape(AskHumanRadii.card)
+    val borderColor = resolveCardBorderColor(
+        colors = colors,
+        tint = if (selected) colors.accent else null,
+    )
+    val borderMod = if (borderColor != null) {
+        Modifier.border(
+            width = if (selected) 1.dp else 0.5.dp,
+            color = borderColor,
+            shape = cardShape,
+        )
+    } else {
+        Modifier
+    }
 
-    val pillShape = RoundedCornerShape(AskHumanRadii.sidebarPill)
     val rowContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (row.depth > 0) 8.dp else AskHumanSpacing.pageMargin, vertical = 2.dp)
-                .clip(pillShape)
-                .background(rowSurface, pillShape)
+                .padding(horizontal = if (row.depth > 0) 8.dp else AskHumanSpacing.pageMargin, vertical = 3.dp)
+                .clip(cardShape)
+                .background(rowSurface, cardShape)
+                .then(borderMod)
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = { menuOpen = true },
@@ -531,7 +587,7 @@ private fun AgentTreeRowItem(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -598,7 +654,10 @@ private fun AgentTreeRowItem(
                                 contentDescription = stringResource(R.string.agents_following),
                             )
                         }
-                        RelativeTimeText(epochMillis = row.agent.view.lastActivityAt)
+                        RelativeTimeText(
+                            epochMillis = row.agent.view.lastActivityAt,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        )
                     }
 
                     val subtitle = buildString {

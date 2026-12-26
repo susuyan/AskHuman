@@ -172,7 +172,7 @@ class AppDiagnostics(
         const val LINE_LIMIT: Int = 360
         const val DEFAULT_EVENT_LIMIT: Int = 250
 
-        /** Shared process-wide diagnostics sink used by [DeveloperOverlayHost] and [SettingsScreen]. */
+        /** Shared process-wide diagnostics sink used by [DeveloperOverlayHost] and [MacsScreen]. */
         val shared: AppDiagnostics = AppDiagnostics()
 
         private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)

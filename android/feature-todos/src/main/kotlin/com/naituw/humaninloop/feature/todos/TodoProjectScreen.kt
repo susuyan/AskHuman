@@ -3,7 +3,6 @@ package com.naituw.humaninloop.feature.todos
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -12,16 +11,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,9 +23,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
@@ -49,6 +44,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -62,13 +58,9 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -100,6 +92,10 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHDetailTopHeader
+import com.naituw.humaninloop.design.AHFrostedBottomBar
+import com.naituw.humaninloop.design.AHGlassActionPill
+import com.naituw.humaninloop.design.AHGlassIconButton
 import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
@@ -112,6 +108,7 @@ import com.naituw.humaninloop.design.R
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SkeletonRows
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.TodoFailure
@@ -152,6 +149,7 @@ fun TodoProjectScreen(
     val engineState by backend.state.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    val isScrolled = rememberIsHeaderScrolled(listState)
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
@@ -174,6 +172,7 @@ fun TodoProjectScreen(
     var historyOpen by remember(listKey) { mutableStateOf(false) }
     var sendingIds by remember(listKey) { mutableStateOf<Set<String>>(emptySet()) }
     var editingItem by remember(listKey) { mutableStateOf<TodoItem?>(null) }
+    var showCreateSheet by remember(listKey) { mutableStateOf(false) }
     var detailTarget by remember(listKey) { mutableStateOf<TodoRefTarget?>(null) }
     var revealEnd by remember(listKey) { mutableStateOf(false) }
     var lastShownNotice by remember(listKey) { mutableStateOf<TodoNotice?>(null) }
@@ -265,47 +264,33 @@ fun TodoProjectScreen(
         containerColor = colors.groupedBackground,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = target.row.name,
-                        color = colors.heading,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    if (onBack != null) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.semantics { testTag = "todo-project-back" },
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.close),
-                                tint = colors.heading,
-                            )
-                        }
-                    }
-                },
+            AHDetailTopHeader(
+                title = target.row.name,
+                subtitle = if (engineState.macs.size > 1) macName else null,
+                isScrolled = isScrolled,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.close),
+                backButtonTestTag = "todo-project-back",
                 actions = {
                     if (partition != null && partition.openItems.size > 1 && canWrite) {
-                        TextButton(
+                        AHGlassActionPill(
+                            label = stringResource(if (reorderMode) R.string.done else R.string.reorder),
+                            icon = if (reorderMode) Icons.Rounded.Check else Icons.Rounded.SwapVert,
+                            active = reorderMode,
                             onClick = { reorderMode = !reorderMode },
                             modifier = Modifier.semantics { testTag = "todo-reorder" },
-                        ) {
-                            Text(
-                                text = stringResource(if (reorderMode) R.string.done else R.string.reorder),
-                                color = colors.accent,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                        )
+                    }
+                    if (canWrite && !reorderMode) {
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.add_todo),
+                            onClick = { showCreateSheet = true },
+                            iconTint = colors.accent,
+                            modifier = Modifier.semantics { testTag = "todo-project-add" },
+                        )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.surface,
-                ),
             )
         },
         bottomBar = {
@@ -687,6 +672,46 @@ fun TodoProjectScreen(
         },
     )
 
+    // Create sheet triggered from the top bar Add button
+    TodoEditSheet(
+        visible = showCreateSheet,
+        initialItem = null,
+        initialProject = target,
+        canWrite = canWrite,
+        canOpenThread = false,
+        onDismiss = { showCreateSheet = false },
+        onSave = { _, text, reminderOnly ->
+            showCreateSheet = false
+            val localId = "local-${Bytes.newMsgId()}"
+            revealEnd = true
+            scope.launch {
+                sendingIds = sendingIds + localId
+                try {
+                    val ok = todosStore.applyMutation(
+                        target.macId,
+                        target.id,
+                        TodoMutation.Add(localId = localId, text = text),
+                    )
+                    if (ok && reminderOnly && canOpenDetail) {
+                        val addedId = todosStore.uiState.value.listsByKey[listKey]
+                            ?.pending?.lastOrNull { it.text == text }?.id
+                        if (addedId != null) {
+                            todosStore.sendCollabOp(
+                                macId = target.macId,
+                                projectId = target.id,
+                                op = "remind",
+                                todoId = addedId,
+                                on = true,
+                            )
+                        }
+                    }
+                } finally {
+                    sendingIds = sendingIds - localId
+                }
+            }
+        },
+    )
+
     // Detail modal sheet for tapped open or completed todo
     TodoRefPresenterSheet(
         target = detailTarget,
@@ -805,13 +830,9 @@ private fun TodoOpenItemRowCard(
     var menuExpanded by remember(item.id) { mutableStateOf(false) }
 
     val cardContent: @Composable () -> Unit = {
-        val shape = RoundedCornerShape(AskHumanRadii.card)
-        Surface(
-            shape = shape,
-            color = colors.secondaryGroupedBackground,
+        AHCard(
+            padding = 0.dp,
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
                 .combinedClickable(
                     enabled = !sending,
                     onClick = onTap,
@@ -1107,13 +1128,9 @@ private fun TodoDoneItemRowCard(
     var menuExpanded by remember(item.id) { mutableStateOf(false) }
 
     val cardContent: @Composable () -> Unit = {
-        val shape = RoundedCornerShape(AskHumanRadii.card)
-        Surface(
-            shape = shape,
-            color = colors.secondaryGroupedBackground,
+        AHCard(
+            padding = 0.dp,
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
                 .combinedClickable(
                     onClick = onTap,
                     onLongClick = { menuExpanded = true },
@@ -1283,15 +1300,7 @@ private fun TodoAddBar(
     var text by remember { mutableStateOf("") }
     val validation = remember(text) { TodoTextValidation.evaluate(text) }
 
-    Surface(
-        color = colors.surface,
-        tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding()
-            .border(width = 0.5.dp, color = colors.separator),
-    ) {
+    AHFrostedBottomBar {
         if (!canWrite) {
             Text(
                 text = stringResource(R.string.todos_can_be_added_when_the_mac_is_reachable),
@@ -1314,14 +1323,14 @@ private fun TodoAddBar(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val fieldShape = RoundedCornerShape(20.dp)
+                    val fieldShape = RoundedCornerShape(14.dp)
+                    val fieldFill = if (colors.isDark) colors.secondaryBackground else colors.tertiaryFill
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = AskHumanSpacing.bottomBarHeight)
                             .clip(fieldShape)
-                            .background(colors.secondaryBackground, fieldShape)
-                            .border(0.5.dp, colors.hairline, fieldShape)
+                            .background(fieldFill, fieldShape)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {

@@ -3,6 +3,7 @@ package com.naituw.humaninloop.feature.request
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,10 +25,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -45,13 +45,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -69,30 +67,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
+import com.naituw.humaninloop.design.AskHumanColumns
 import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.FlowChipRow
+import com.naituw.humaninloop.design.LocalReduceMotion
 import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SessionMarkDisplay
+import com.naituw.humaninloop.design.resolveCardBorderColor
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
 import com.naituw.humaninloop.protocol.ConfirmChoiceView
@@ -421,15 +428,13 @@ internal fun NoteVisitCard(
         if (ask.noteReplyMode != com.naituw.humaninloop.protocol.NoteReplyMode.OFF) {
             Spacer(modifier = Modifier.height(10.dp))
             if (!isGrouped || isEditingReply) {
-                OutlinedTextField(
+                RequestInsetTextField(
                     value = replyText,
                     onValueChange = onReplyTextChange,
-                    placeholder = { Text(stringResource(DesignR.string.reply_to_this_note)) },
+                    placeholder = stringResource(DesignR.string.reply_to_this_note),
                     minLines = 1,
                     maxLines = 5,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { onTypingChanged(it.isFocused) },
+                    onFocusChanged = onTypingChanged,
                 )
             } else if (replyText.isNotBlank()) {
                 Row(
@@ -709,31 +714,48 @@ internal fun QuestionCard(
         }
 
         if (question.options.isNotEmpty()) {
+            val haptic = LocalHapticFeedback.current
+            val reduceMotion = LocalReduceMotion.current
+            val recommendedInk = if (colors.isDark) Color(0xFFFFB340) else Color(0xFFB45309)
+            val recommendedFill = if (colors.isDark) colors.warning else Color(0xFFF59E0B)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 question.options.forEachIndexed { optIdx, option ->
                     val selected = optIdx in item.selected
-                    val shape = RoundedCornerShape(AskHumanRadii.option)
+                    val shape = RoundedCornerShape(14.dp)
+                    val unselectedBg = if (colors.isDark) {
+                        colors.secondaryBackground.copy(alpha = 0.72f)
+                    } else {
+                        colors.secondaryBackground
+                    }
+                    val cardBg by animateColorAsState(
+                        targetValue = if (selected) colors.accent.copy(alpha = 0.10f) else unselectedBg,
+                        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 160),
+                        label = "option-card-bg",
+                    )
+                    val cardBorder by animateColorAsState(
+                        targetValue = if (selected) colors.accent else colors.hairline,
+                        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 160),
+                        label = "option-card-border",
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
                             .clip(shape)
-                            .background(
-                                if (selected) colors.accent.copy(alpha = 0.12f) else colors.secondaryBackground,
-                                shape,
-                            )
+                            .background(cardBg, shape)
                             .border(
-                                width = if (selected) 1.5.dp else 0.5.dp,
-                                color = if (selected) colors.accent else colors.hairline,
+                                width = if (selected) 1.dp else 0.5.dp,
+                                color = cardBorder,
                                 shape = shape,
                             )
                             .clickable(role = if (singleSelect) Role.RadioButton else Role.Checkbox) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleOption(optIdx)
                             }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 11.dp)
                             .semantics { testTag = "option-$questionIndex-$optIdx" },
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         SelectionGlyph(selected = selected, singleSelect = singleSelect)
                         Column(
@@ -742,8 +764,10 @@ internal fun QuestionCard(
                         ) {
                             Text(
                                 text = option.text,
-                                color = colors.foreground,
-                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (selected) colors.heading else colors.foreground,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                ),
                             )
                             if (option.recommended || option.todo) {
                                 FlowChipRow {
@@ -751,13 +775,15 @@ internal fun QuestionCard(
                                         AHChip(
                                             text = stringResource(DesignR.string.recommended),
                                             icon = Icons.Rounded.Star,
-                                            tint = colors.warningInk,
+                                            tint = recommendedInk,
+                                            fill = recommendedFill,
                                         )
                                     }
                                     if (option.todo) {
                                         AHChip(
                                             text = "TODO",
-                                            tint = colors.warningInk,
+                                            tint = recommendedInk,
+                                            fill = recommendedFill,
                                         )
                                     }
                                 }
@@ -770,19 +796,17 @@ internal fun QuestionCard(
 
         if (!selectOnly) {
             if (question.options.isNotEmpty()) Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
+            RequestInsetTextField(
                 value = item.text,
                 onValueChange = onTextChange,
-                placeholder = { Text(stringResource(DesignR.string.answer)) },
+                placeholder = stringResource(DesignR.string.answer),
                 minLines = 1,
                 maxLines = 8,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { onFocusChange(it.isFocused) }
-                    .semantics { testTag = "reply-input-$questionIndex" },
+                onFocusChanged = onFocusChange,
+                modifier = Modifier.semantics { testTag = "reply-input-$questionIndex" },
             )
 
-            // Reply attachments strip + pickers
+            // Reply attachments strip + compact unified attachment toolbar
             Spacer(modifier = Modifier.height(8.dp))
             if (item.attachments.isNotEmpty()) {
                 LazyRow(
@@ -808,71 +832,242 @@ internal fun QuestionCard(
                 )
             }
 
-            FlowChipRow {
-                val canAddMore = item.attachments.size < MAX_REPLY_ATTACHMENTS
-                OutlinedButton(
-                    onClick = onTakePhoto,
-                    enabled = canAddMore,
-                ) {
-                    Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(DesignR.string.take_photo), style = AskHumanTextStyles.footnote)
+            val canAddMore = item.attachments.size < MAX_REPLY_ATTACHMENTS
+            CompactAttachmentToolbar(
+                enabled = canAddMore,
+                onTakePhoto = onTakePhoto,
+                onPickPhotos = onPickPhotos,
+                onPickFiles = onPickFiles,
+            )
+        }
+    }
+}
+
+/**
+ * Calm `14.dp` rounded inset text input with secondary surface fill and subtle `1.dp` accent
+ * focus ring, eliminating harsh Material outlined boxes inside grouped cards.
+ */
+@Composable
+internal fun RequestInsetTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    minLines: Int = 1,
+    maxLines: Int = 8,
+    singleLine: Boolean = false,
+    onFocusChanged: ((Boolean) -> Unit)? = null,
+) {
+    val colors = AskHumanTheme.colors
+    val reduceMotion = LocalReduceMotion.current
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    val unfocusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.hairline
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) colors.accent else unfocusedBorder,
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 150),
+        label = "inset-field-border",
+    )
+
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else minLines,
+        maxLines = if (singleLine) 1 else maxLines,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
+        cursorBrush = SolidColor(colors.accent),
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { state ->
+                isFocused = state.isFocused
+                onFocusChanged?.invoke(state.isFocused)
+            },
+        decorationBox = { innerTextField ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 46.dp)
+                    .clip(shape)
+                    .background(colors.secondaryBackground, shape)
+                    .border(
+                        width = if (isFocused) 1.dp else 0.5.dp,
+                        color = borderColor,
+                        shape = shape,
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                contentAlignment = if (singleLine || minLines == 1) Alignment.CenterStart else Alignment.TopStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = colors.secondaryForeground,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                OutlinedButton(
-                    onClick = onPickPhotos,
-                    enabled = canAddMore,
-                ) {
-                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(DesignR.string.photo_library), style = AskHumanTextStyles.footnote)
-                }
-                OutlinedButton(
-                    onClick = onPickFiles,
-                    enabled = canAddMore,
-                ) {
-                    Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(DesignR.string.choose_file), style = AskHumanTextStyles.footnote)
-                }
+                innerTextField()
             }
+        },
+    )
+}
+
+/**
+ * Unified 3-action low-profile tonal attachment toolbar integrated directly beneath freeform inputs
+ * (`34.dp` visual pill height, subtle secondary fill, crisp `16.dp` icon + `12.sp` label, zero
+ * heavy outlines). Wraps gracefully at accessibility font scales (`>= 1.5x`).
+ */
+@Composable
+private fun CompactAttachmentToolbar(
+    enabled: Boolean,
+    onTakePhoto: () -> Unit,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isAccessibilityScale = LocalDensity.current.fontScale >= AskHumanColumns.accessibilityFontScaleThreshold
+    if (isAccessibilityScale) {
+        FlowChipRow(
+            modifier = modifier.fillMaxWidth(),
+            horizontalSpacing = 8.dp,
+            verticalSpacing = 8.dp,
+        ) {
+            CompactAttachmentPill(
+                icon = Icons.Rounded.PhotoCamera,
+                label = stringResource(DesignR.string.take_photo),
+                enabled = enabled,
+                onClick = onTakePhoto,
+            )
+            CompactAttachmentPill(
+                icon = Icons.Rounded.PhotoLibrary,
+                label = stringResource(DesignR.string.photo_library),
+                enabled = enabled,
+                onClick = onPickPhotos,
+            )
+            CompactAttachmentPill(
+                icon = Icons.Rounded.AttachFile,
+                label = stringResource(DesignR.string.choose_file),
+                enabled = enabled,
+                onClick = onPickFiles,
+            )
+        }
+    } else {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompactAttachmentPill(
+                icon = Icons.Rounded.PhotoCamera,
+                label = stringResource(DesignR.string.take_photo),
+                enabled = enabled,
+                onClick = onTakePhoto,
+                modifier = Modifier.weight(1f),
+            )
+            CompactAttachmentPill(
+                icon = Icons.Rounded.PhotoLibrary,
+                label = stringResource(DesignR.string.photo_library),
+                enabled = enabled,
+                onClick = onPickPhotos,
+                modifier = Modifier.weight(1f),
+            )
+            CompactAttachmentPill(
+                icon = Icons.Rounded.AttachFile,
+                label = stringResource(DesignR.string.choose_file),
+                enabled = enabled,
+                onClick = onPickFiles,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
 
 @Composable
-private fun SelectionGlyph(
-    selected: Boolean,
-    singleSelect: Boolean,
+private fun CompactAttachmentPill(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
-    val shape = if (singleSelect) CircleShape else RoundedCornerShape(6.dp)
+    val haptic = LocalHapticFeedback.current
+    val contentAlpha = if (enabled) 1f else 0.42f
+    Row(
+        modifier = modifier
+            .height(34.dp)
+            .clip(CircleShape)
+            .background(colors.secondaryBackground, CircleShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.accent.copy(alpha = 0.92f * contentAlpha),
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = label,
+            color = colors.foreground.copy(alpha = contentAlpha),
+            fontSize = 12.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Sleek `22.dp` circular (single-select) or `7.dp`-rounded-square (multi-select) check indicator:
+ * fills with [selectedColor] + crisp white checkmark when selected, delicate `1.5.dp` muted
+ * outline when unselected.
+ */
+@Composable
+internal fun SelectionGlyph(
+    selected: Boolean,
+    singleSelect: Boolean,
+    selectedColor: Color = AskHumanTheme.colors.accent,
+) {
+    val colors = AskHumanTheme.colors
+    val shape = if (singleSelect) CircleShape else RoundedCornerShape(7.dp)
     Box(
         modifier = Modifier
             .size(22.dp)
             .clip(shape)
-            .background(if (selected) colors.accent else Color.Transparent, shape)
-            .border(
-                width = if (selected) 0.dp else 1.5.dp,
-                color = if (selected) colors.accent else colors.marker,
-                shape = shape,
+            .background(if (selected) selectedColor else Color.Transparent, shape)
+            .then(
+                if (selected) {
+                    Modifier
+                } else {
+                    Modifier.border(
+                        width = 1.5.dp,
+                        color = colors.marker.copy(alpha = 0.58f),
+                        shape = shape,
+                    )
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
         if (selected) {
-            if (singleSelect) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(Color.White, CircleShape),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(14.dp),
+            )
         }
     }
 }
@@ -1009,10 +1204,15 @@ internal fun ConfirmRequestContent(
 
             if (confirm.context.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    confirm.context.forEach { field ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    confirm.context.forEachIndexed { idx, field ->
+                        if (idx > 0) {
+                            AHInsetDivider(startIndent = 0.dp)
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
@@ -1047,6 +1247,9 @@ internal fun ConfirmRequestContent(
 
             val body = confirm.detail.bodyMd.ifBlank { confirm.detail.summary }
             if (body.isNotBlank()) {
+                if (confirm.context.isNotEmpty()) {
+                    AHInsetDivider(startIndent = 0.dp)
+                }
                 Spacer(modifier = Modifier.height(10.dp))
                 if (confirm.detail.bodyMd.isNotBlank()) {
                     WebMarkdownView(
@@ -1126,19 +1329,17 @@ internal fun ConfirmRequestContent(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
+                RequestInsetTextField(
                     value = inputText,
                     onValueChange = { next ->
                         if (inputSpec.maxChars <= 0 || next.length <= inputSpec.maxChars) {
                             onInputChange(next)
                         }
                     },
-                    placeholder = { Text(inputSpec.placeholder) },
+                    placeholder = inputSpec.placeholder,
                     minLines = 2,
                     maxLines = 6,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { onTypingChanged(it.isFocused) },
+                    onFocusChanged = onTypingChanged,
                 )
             }
         }
@@ -1152,33 +1353,49 @@ private fun ConfirmChoiceCard(
     onClick: () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val reduceMotion = LocalReduceMotion.current
     val intentTint = when (choice.role.lowercase()) {
         "primary" -> colors.accent
         "destructive", "danger" -> colors.danger
-        else -> colors.foreground
+        else -> colors.accent
     }
-    val shape = RoundedCornerShape(AskHumanRadii.confirmChoice)
+    val labelTint = when (choice.role.lowercase()) {
+        "primary" -> colors.accent
+        "destructive", "danger" -> colors.danger
+        else -> colors.heading
+    }
+    val recommendedInk = if (colors.isDark) Color(0xFFFFB340) else Color(0xFFB45309)
+    val recommendedFill = if (colors.isDark) colors.warning else Color(0xFFF59E0B)
+    val shape = RoundedCornerShape(AskHumanRadii.card)
+    val unselectedBorder = resolveCardBorderColor(colors = colors, tint = null)
+    val cardBg by animateColorAsState(
+        targetValue = if (selected) intentTint.copy(alpha = 0.10f) else colors.secondaryGroupedBackground,
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 160),
+        label = "confirm-choice-bg",
+    )
+    val borderMod = when {
+        selected -> Modifier.border(width = 1.dp, color = intentTint, shape = shape)
+        unselectedBorder != null -> Modifier.border(width = 0.5.dp, color = unselectedBorder, shape = shape)
+        else -> Modifier
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
             .clip(shape)
-            .background(
-                if (selected) intentTint.copy(alpha = 0.14f) else colors.secondaryGroupedBackground,
-                shape,
-            )
-            .border(
-                width = if (selected) 1.5.dp else 0.5.dp,
-                color = if (selected) intentTint else colors.hairline,
-                shape = shape,
-            )
-            .clickable(role = Role.RadioButton, onClick = onClick)
+            .background(cardBg, shape)
+            .then(borderMod)
+            .clickable(role = Role.RadioButton) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(14.dp)
             .semantics { testTag = "confirm-choice-${choice.wireIndex}" },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SelectionGlyph(selected = selected, singleSelect = true)
+        SelectionGlyph(selected = selected, singleSelect = true, selectedColor = intentTint)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1186,14 +1403,15 @@ private fun ConfirmChoiceCard(
             ) {
                 Text(
                     text = choice.label,
-                    color = intentTint,
+                    color = labelTint,
                     style = MaterialTheme.typography.titleSmall,
                 )
                 if (choice.recommended) {
                     AHChip(
                         text = stringResource(DesignR.string.recommended),
                         icon = Icons.Rounded.Star,
-                        tint = colors.warningInk,
+                        tint = recommendedInk,
+                        fill = recommendedFill,
                     )
                 }
             }

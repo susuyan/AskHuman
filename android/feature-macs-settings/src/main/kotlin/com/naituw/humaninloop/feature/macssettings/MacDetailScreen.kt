@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DesktopAccessDisabled
 import androidx.compose.material.icons.rounded.Edit
@@ -25,10 +25,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -37,8 +34,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +52,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHDetailTopHeader
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
@@ -68,6 +65,7 @@ import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.StatusDot
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.ConnectionPhase
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
@@ -90,7 +88,6 @@ import com.naituw.humaninloop.design.R as DesignR
  * - Connection & protocol details (transport TLS/WSS, caps, last seen, paired date, epoch/rev, delivery mode)
  * - Unpair Mac with [DestructiveConfirmDialog] (`backend.unpair`)
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MacDetailScreen(
     macId: String,
@@ -105,6 +102,8 @@ fun MacDetailScreen(
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val isScrolled = rememberIsHeaderScrolled(listState)
     val mac = remember(engine.macs, macId) { engine.macs.firstOrNull { it.id == macId } }
 
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -122,28 +121,11 @@ fun MacDetailScreen(
             .semantics { testTag = "mac-detail" },
         containerColor = colors.groupedBackground,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = mac?.name ?: stringResource(DesignR.string.mac),
-                        color = colors.heading,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    if (showBackButton) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.ms_dev_back),
-                                tint = colors.accent,
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.groupedBackground),
+            AHDetailTopHeader(
+                title = mac?.name ?: stringResource(DesignR.string.mac),
+                isScrolled = isScrolled,
+                onBack = if (showBackButton) onBack else null,
+                backContentDescription = stringResource(R.string.ms_dev_back),
             )
         },
     ) { innerPadding ->
@@ -169,6 +151,7 @@ fun MacDetailScreen(
                 .padding(innerPadding),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     horizontal = AskHumanSpacing.pageMargin,
@@ -211,7 +194,7 @@ fun MacDetailScreen(
                             }
 
                             Spacer(modifier = Modifier.height(12.dp))
-                            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                            AHInsetDivider(startIndent = 0.dp)
 
                             // Rename / Alias row
                             Row(
@@ -249,14 +232,14 @@ fun MacDetailScreen(
                             }
 
                             if (mac.alias != null) {
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 0.dp)
                                 DetailKeyValueRow(
                                     label = stringResource(DesignR.string.macs_own_name),
                                     value = mac.macName,
                                 )
                             }
 
-                            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                            AHInsetDivider(startIndent = 0.dp)
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = stringResource(DesignR.string.icon),
@@ -353,7 +336,7 @@ fun MacDetailScreen(
                             }
                             if (isAway) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 0.dp)
                                 Spacer(modifier = Modifier.height(8.dp))
                                 FlowChipRow {
                                     if (awayReplies > 0) {
@@ -385,7 +368,7 @@ fun MacDetailScreen(
                                 value = mac.pendingCount.toString(),
                             )
                             mac.slot?.let { slot ->
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 0.dp)
                                 if (slot.autoActivation) {
                                     DetailKeyValueRow(
                                         label = stringResource(DesignR.string.questions_go_to),
@@ -474,7 +457,7 @@ fun MacDetailScreen(
                                 MacStatusPill(kind = statusKind)
                             }
                             if (transportLabel != null) {
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 0.dp)
                                 DetailKeyValueRow(
                                     label = stringResource(R.string.ms_transport),
                                     value = transportLabel,
@@ -482,7 +465,7 @@ fun MacDetailScreen(
                                 )
                             }
                             mac.lastSeenAtMs?.let { seenMs ->
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 0.dp)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -498,7 +481,7 @@ fun MacDetailScreen(
                                     RelativeTimeText(epochMillis = seenMs)
                                 }
                             }
-                            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                            AHInsetDivider(startIndent = 0.dp)
                             val pairedDate = remember(mac.pairedAtMs) {
                                 DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(mac.pairedAtMs))
                             }
@@ -506,14 +489,14 @@ fun MacDetailScreen(
                                 label = stringResource(DesignR.string.paired),
                                 value = pairedDate,
                             )
-                            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                            AHInsetDivider(startIndent = 0.dp)
                             DetailKeyValueRow(
                                 label = stringResource(R.string.ms_protocol_version),
                                 value = "v${protocolDetails?.protocolVersion ?: Wire.PROTO}",
                                 monospaced = true,
                             )
                             protocolDetails?.lastEpoch?.takeIf { it.isNotBlank() }?.let { epoch ->
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 0.dp)
                                 DetailKeyValueRow(
                                     label = stringResource(R.string.ms_epoch),
                                     value = epoch.take(12),
@@ -521,14 +504,14 @@ fun MacDetailScreen(
                                 )
                             }
                             protocolDetails?.lastRev?.let { rev ->
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 0.dp)
                                 DetailKeyValueRow(
                                     label = stringResource(R.string.ms_revision),
                                     value = rev.toString(),
                                     monospaced = true,
                                 )
                             }
-                            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                            AHInsetDivider(startIndent = 0.dp)
                             val deliveryMode = resolveAndroidDeliveryMode(
                                 serviceActive = engine.serviceActive,
                                 backgroundServiceEnabled = backgroundServiceEnabled,
@@ -548,7 +531,7 @@ fun MacDetailScreen(
                             )
 
                             // Capability chips
-                            HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                            AHInsetDivider(startIndent = 0.dp)
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = stringResource(R.string.ms_capabilities),

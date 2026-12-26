@@ -10,7 +10,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -32,6 +31,7 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.EmptyStateView
@@ -115,7 +115,7 @@ fun TodoRefPresenterSheet(
                     )
                 }
             }
-            HorizontalDivider(color = colors.separator)
+            AHInsetDivider(startIndent = 0.dp)
 
             Box(
                 modifier = Modifier

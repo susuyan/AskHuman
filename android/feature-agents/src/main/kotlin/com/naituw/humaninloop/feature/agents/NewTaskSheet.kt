@@ -27,7 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
@@ -46,7 +45,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,8 +56,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,10 +85,13 @@ import com.naituw.humaninloop.android.MediaAttachmentLimits
 import com.naituw.humaninloop.android.MediaReadResult
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHDetailTopHeader
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FlowChipRow
 import com.naituw.humaninloop.design.MarkLabelPill
@@ -706,7 +705,7 @@ private fun NewTaskFormContent(
                             ) {
                                 Column {
                                     inlineSkillSuggestions.forEachIndexed { idx, skill ->
-                                        if (idx > 0) HorizontalDivider(color = colors.separator)
+                                        if (idx > 0) AHInsetDivider(startIndent = 12.dp)
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1102,7 +1101,6 @@ private fun SkillPickerDialog(
  * 3-stage progress screen tracking a newly created Agent task (`Queued/Sent -> Starting -> Live`)
  * with Open Agent, Retry, and Dismiss actions.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TaskProgressScreen(
     task: TaskProgress?,
@@ -1113,22 +1111,18 @@ fun TaskProgressScreen(
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+    val isScrolled = rememberIsHeaderScrolled(scrollState)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.groupedBackground,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.groupedBackground),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.agents_back_cd),
-                        )
-                    }
-                },
-                title = { Text(stringResource(DesignR.string.new_task)) },
+            AHDetailTopHeader(
+                title = stringResource(DesignR.string.new_task),
+                isScrolled = task != null && isScrolled,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.agents_back_cd),
             )
         },
     ) { innerPadding ->
@@ -1148,7 +1142,7 @@ fun TaskProgressScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

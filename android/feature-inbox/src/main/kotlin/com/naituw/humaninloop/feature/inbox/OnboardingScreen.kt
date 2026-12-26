@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +40,7 @@ import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.FocusedWidthContainer
+import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.R as DesignR
 
 /**
@@ -52,6 +55,7 @@ fun OnboardingScreen(
     onStartDemoMode: (() -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
+    val floatingBarInset = LocalFloatingTabBarInset.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -60,6 +64,7 @@ fun OnboardingScreen(
         FocusedWidthContainer(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 24.dp),
         ) {
@@ -155,7 +160,11 @@ fun OnboardingScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .height(floatingBarInset + 16.dp),
+                )
             }
         }
     }

@@ -5,10 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -241,13 +244,16 @@ class AskHumanE2EUiTest {
         }
     }
 
-    // 7. Macs, Traffic, Away Strip & Settings (scenario=away_on, tab=macs).
+    // 7. Macs, Inline Settings, Away Strip & Traffic (scenario=away_on, tab=macs).
     @Test
     fun macsAwayStripMacDetailTrafficAndSettings() {
         launchScenario(scenario = "away_on", tab = "macs").use {
             waitForTag("macs-screen")
             waitForTag("away-strip")
             composeRule.onNodeWithTag("away-strip").assertIsDisplayed()
+
+            // No duplicate Settings push button in TopAppBar (matches iOS unified Macs tab).
+            assert(!hasTag("open-settings-button"))
 
             // Open Mac Detail and return.
             val macRowTag = "mac-row-${MockData.HOME_MAC_ID}"
@@ -257,20 +263,24 @@ class AskHumanE2EUiTest {
             Espresso.pressBack()
             waitForTag("macs-screen")
 
-            // Open Traffic Detail and return (nudge clear above the floating AwayStrip).
+            // Verify app settings live directly on the Macs tab with zero duplication.
+            scrollListToTag("background-service-toggle")
+            waitForTag("background-service-toggle")
+            scrollListToTag("theme-dark")
+            waitForTag("theme-dark")
+            scrollListToTag("auto-advance-toggle")
+            waitForTag("auto-advance-toggle")
+            scrollListToTag("developer-mode-toggle")
+            waitForTag("developer-mode-toggle")
+
+            // Open Traffic Detail from the compact Data Usage card and return.
             scrollListToTag("traffic-open-detail")
             waitForTag("traffic-open-detail")
-            nudgeScrollablesUpClearOfBottomOverlay()
+            scrollTagClearOfBottomOverlay("traffic-open-detail")
             composeRule.onNodeWithTag("traffic-open-detail").performClick()
             waitForTag("traffic-detail-refresh")
             Espresso.pressBack()
             waitForTag("macs-screen")
-
-            // Open Settings screen.
-            waitForTag("open-settings-button")
-            composeRule.onNodeWithTag("open-settings-button").performClick()
-            waitForTag("settings-screen")
-            composeRule.onNodeWithTag("settings-screen").assertIsDisplayed()
         }
     }
 
@@ -369,29 +379,59 @@ class AskHumanE2EUiTest {
         }
     }
 
+    private fun hasVerticalScrollAction(): SemanticsMatcher =
+        SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+
+    private fun isNodeDisplayedInViewport(targetTag: String): Boolean =
+        runCatching {
+            composeRule.onNodeWithTag(targetTag, useUnmergedTree = true).isDisplayed()
+        }.getOrDefault(false)
+
     private fun scrollListToTag(targetTag: String) {
-        if (hasTag(targetTag)) return
+        if (isNodeDisplayedInViewport(targetTag)) return
+        val verticalScrollables = composeRule.onAllNodes(hasVerticalScrollAction()).fetchSemanticsNodes()
+        for (index in verticalScrollables.indices) {
+            val scrolled = runCatching {
+                composeRule.onAllNodes(hasVerticalScrollAction())[index]
+                    .performScrollToNode(hasTestTag(targetTag))
+            }.isSuccess
+            if (scrolled && isNodeDisplayedInViewport(targetTag)) return
+        }
         val scrollables = composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes()
         for (index in scrollables.indices) {
-            runCatching {
+            val scrolled = runCatching {
                 composeRule.onAllNodes(hasScrollAction())[index]
                     .performScrollToNode(hasTestTag(targetTag))
-            }
-            if (hasTag(targetTag)) return
+            }.isSuccess
+            if (scrolled && isNodeDisplayedInViewport(targetTag)) return
         }
         runCatching {
             composeRule.onNodeWithTag(targetTag).performScrollTo()
         }
     }
 
-    private fun nudgeScrollablesUpClearOfBottomOverlay() {
-        val scrollables = composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes()
-        if (scrollables.isNotEmpty()) {
+    private fun scrollTagClearOfBottomOverlay(targetTag: String) {
+        val scrollables = composeRule.onAllNodes(hasVerticalScrollAction()).fetchSemanticsNodes()
+        if (scrollables.isEmpty()) return
+        val listBounds = scrollables.first().boundsInRoot
+        // FloatingPillTabBar + AwayStrip + nav bar can occupy the lower ~35% of the viewport.
+        val safeBottomY = listBounds.top + listBounds.height * 0.65f
+        repeat(4) {
+            val targetNode = composeRule
+                .onAllNodesWithTag(targetTag, useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .firstOrNull() ?: return
+            val bounds = targetNode.boundsInRoot
+            if (bounds.height > 0f && bounds.top >= listBounds.top && bounds.bottom <= safeBottomY) return
             runCatching {
-                composeRule.onAllNodes(hasScrollAction()).onFirst().performTouchInput {
-                    swipeUp(startY = centerY, endY = (centerY - height * 0.25f).coerceAtLeast(top))
+                composeRule.onAllNodes(hasVerticalScrollAction()).onFirst().performTouchInput {
+                    swipeUp(
+                        startY = top + height * 0.62f,
+                        endY = top + height * 0.25f,
+                    )
                 }
             }
+            composeRule.waitForIdle()
         }
     }
 

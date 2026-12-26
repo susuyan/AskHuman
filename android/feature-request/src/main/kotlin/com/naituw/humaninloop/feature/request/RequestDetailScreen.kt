@@ -9,26 +9,24 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -46,20 +44,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -81,13 +74,15 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.android.ClipboardHelper
 import com.naituw.humaninloop.android.ExternalFileOpener
 import com.naituw.humaninloop.android.MediaAttachmentHelper
 import com.naituw.humaninloop.android.MediaReadResult
 import com.naituw.humaninloop.android.VideoPreparationResult
+import com.naituw.humaninloop.design.AHDetailTopHeader
+import com.naituw.humaninloop.design.AHFrostedBottomBar
+import com.naituw.humaninloop.design.AHGlassIconButton
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.DestructiveConfirmDialog
@@ -99,6 +94,7 @@ import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.design.linkPromptTargetFor
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
 import com.naituw.humaninloop.engine.AppStore
 import com.naituw.humaninloop.engine.InboxItem
@@ -191,7 +187,6 @@ fun RequestDetailScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RequestDetailPageContent(
     rowId: String,
@@ -796,16 +791,11 @@ private fun RequestDetailPageContent(
     // Missing / already-removed request fallback
     if (row == null || primaryItem == null) {
         Scaffold(
+            containerColor = colors.groupedBackground,
             topBar = {
-                TopAppBar(
-                    title = { Text(stringResource(DesignR.string.inbox)) },
-                    navigationIcon = {
-                        if (showBackButton) {
-                            IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
-                            }
-                        }
-                    },
+                AHDetailTopHeader(
+                    title = stringResource(DesignR.string.inbox),
+                    onBack = if (showBackButton) onBack else null,
                 )
             },
         ) { pad ->
@@ -845,61 +835,39 @@ private fun RequestDetailPageContent(
         else -> ask.message.text
     }
 
+    val isHeaderScrolled = rememberIsHeaderScrolled(lazyListState)
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = colors.groupedBackground,
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    if (showBackButton) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
-                        }
-                    }
-                },
-                title = {
-                    Column(
-                        modifier = Modifier.clickable { showSessionInfo = true },
-                    ) {
-                        Text(
-                            text = primaryItem.displayTitle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = primaryItem.summary.project.name.ifBlank { primaryItem.macName },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.secondaryForeground,
-                        )
-                    }
-                },
+            AHDetailTopHeader(
+                title = primaryItem.displayTitle,
+                subtitle = primaryItem.summary.project.name.ifBlank { primaryItem.macName },
+                isScrolled = isHeaderScrolled,
+                onBack = if (showBackButton) onBack else null,
+                onTitleClick = { showSessionInfo = true },
                 actions = {
                     if (prevNeighbor != null || nextNeighbor != null) {
-                        IconButton(
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.ChevronLeft,
+                            contentDescription = stringResource(DesignR.string.previous_request),
                             onClick = { prevNeighbor?.let(onSelectNeighbor) },
                             enabled = prevNeighbor != null,
                             modifier = Modifier.semantics { testTag = "request-prev" },
-                        ) {
-                            Icon(
-                                Icons.Rounded.ChevronLeft,
-                                contentDescription = stringResource(DesignR.string.previous_request),
-                            )
-                        }
-                        IconButton(
+                        )
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.ChevronRight,
+                            contentDescription = stringResource(DesignR.string.next_request),
                             onClick = { nextNeighbor?.let(onSelectNeighbor) },
                             enabled = nextNeighbor != null,
                             modifier = Modifier.semantics { testTag = "request-next" },
-                        ) {
-                            Icon(
-                                Icons.Rounded.ChevronRight,
-                                contentDescription = stringResource(DesignR.string.next_request),
-                            )
-                        }
+                        )
                     }
-                    IconButton(
+                    AHGlassIconButton(
+                        icon = Icons.Rounded.Search,
+                        contentDescription = stringResource(DesignR.string.find),
+                        active = showFind,
                         onClick = {
                             showFind = !showFind
                             if (!showFind) {
@@ -908,13 +876,14 @@ private fun RequestDetailPageContent(
                             }
                         },
                         modifier = Modifier.semantics { testTag = "request-find-toggle" },
-                    ) {
-                        Icon(Icons.Rounded.Search, contentDescription = stringResource(DesignR.string.find))
-                    }
+                    )
                     Box {
-                        IconButton(onClick = { overflowOpen = true }) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(DesignR.string.more))
-                        }
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = stringResource(DesignR.string.more),
+                            active = overflowOpen,
+                            onClick = { overflowOpen = true },
+                        )
                         DropdownMenu(
                             expanded = overflowOpen,
                             onDismissRequest = { overflowOpen = false },
@@ -1021,27 +990,41 @@ private fun RequestDetailPageContent(
                         macOnline = isMacOnline,
                         isExpired = isExpired,
                     )
-                    Surface(
-                        color = colors.surface,
-                        tonalElevation = 3.dp,
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .imePadding()
-                            .navigationBarsPadding(),
-                    ) {
+                    val selectedChoiceRole = confirm.choices
+                        .firstOrNull { it.wireIndex == confirmSelectedIndex }
+                        ?.role
+                        ?.lowercase()
+                    val confirmTint = when (selectedChoiceRole) {
+                        "destructive", "danger" -> colors.danger
+                        else -> colors.accent
+                    }
+                    AHFrostedBottomBar {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 10.dp),
                             horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Button(
                                 onClick = { submitConfirm() },
                                 enabled = canSubmitConfirm && !isSendingAny && endedBanner == null,
-                                modifier = Modifier.semantics { testTag = "confirm-submit" },
+                                shape = CircleShape,
+                                colors = requestPrimaryPillButtonColors(confirmTint, colors),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = AskHumanSpacing.bottomBarHeight)
+                                    .semantics { testTag = "confirm-submit" },
                             ) {
-                                Text(confirm.submitLabel.ifBlank { stringResource(DesignR.string.submit) })
+                                if (isSendingAny) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text(confirm.submitLabel.ifBlank { stringResource(DesignR.string.submit) }, maxLines = 1)
                             }
                         }
                     }

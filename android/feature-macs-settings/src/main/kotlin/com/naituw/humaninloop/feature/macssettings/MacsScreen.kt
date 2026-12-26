@@ -7,30 +7,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AddCircle
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -49,31 +43,44 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHInsetDivider
+import com.naituw.humaninloop.design.AHRootTopHeader
 import com.naituw.humaninloop.design.AdaptiveSplitLayout
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
+import com.naituw.humaninloop.design.DestructiveConfirmDialog
 import com.naituw.humaninloop.design.DeviceIconBadge
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FlowChipRow
+import com.naituw.humaninloop.design.LocalFloatingTabBarInset
+import com.naituw.humaninloop.design.LocalIsSidebarOverlay
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.SidebarRowSurface
+import com.naituw.humaninloop.design.computeContentBottomClearanceDp
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AppStore
 import com.naituw.humaninloop.engine.ConnectionPhase
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RemoteBackend
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.naituw.humaninloop.design.R as DesignR
 
-/** Internal detail pane target for [MacsScreen] adaptive navigation. */
+/**
+ * Detail pane destinations for [MacsScreen] adaptive navigation.
+ *
+ * Matches iOS `MacsScreen.swift`: app-wide settings live directly on the Macs tab rather than on
+ * a duplicate pushed Settings screen, leaving only per-Mac detail and full traffic analytics as
+ * secondary destinations.
+ */
 sealed interface MacsDetailTarget {
     data class Mac(val macId: String) : MacsDetailTarget
     data object Traffic : MacsDetailTarget
-    data object Settings : MacsDetailTarget
 }
 
 /**
@@ -85,9 +92,9 @@ fun MacsScreen(
     settings: MacsSettingsState,
     callbacks: MacsSettingsCallbacks,
     modifier: Modifier = Modifier,
-    showInlineSettings: Boolean = true,
+    selectedTarget: MacsDetailTarget? = null,
+    onSelectTarget: ((MacsDetailTarget?) -> Unit)? = null,
     onOpenMacDetail: ((String) -> Unit)? = null,
-    onOpenSettings: (() -> Unit)? = null,
     onOpenTrafficDetail: (() -> Unit)? = null,
     diagnostics: AppDiagnostics = AppDiagnostics.shared,
 ) {
@@ -98,25 +105,22 @@ fun MacsScreen(
         settings = settings,
         callbacks = callbacks,
         modifier = modifier,
-        showInlineSettings = showInlineSettings,
+        selectedTarget = selectedTarget,
+        onSelectTarget = onSelectTarget,
         onOpenMacDetail = onOpenMacDetail,
-        onOpenSettings = onOpenSettings,
         onOpenTrafficDetail = onOpenTrafficDetail,
         diagnostics = diagnostics,
     )
 }
 
 /**
- * Macs & Settings tab root screen matching iOS `MacsScreen.swift`:
+ * Unified Macs & Settings tab root screen faithfully matching iOS `MacsScreen.swift`:
  * - Adaptive two-pane split layout on tablets/foldables (`>= 700.dp` Tiled, `600..699.dp`
  *   NarrowOverlay) and single-pane stack on phones.
- * - Paired Macs list with [DeviceIconBadge], display alias, live connection pill
- *   (Connected / Connecting / Offline / Slot Taken / Broker Refused / Updating), Away badge,
- *   pending request badge, and "+ Pair a Mac" CTA.
- * - Inline [TrafficSection] summary (auto-refreshing when traffic-capable Macs come online)
- *   plus drill-down to [TrafficDetailScreen].
- * - Combined inline [SettingsSections] matching the iOS Macs tab AND quick TopAppBar entry to
- *   dedicated [SettingsScreen].
+ * - Single non-duplicated vertical list in canonical iOS section order:
+ *   Paired Macs (+ Pair a Mac), Background & Notifications, Appearance (Theme & Language),
+ *   General (Auto-advance), Quick Replies, Device Identity, Developer (Demo & Developer Mode),
+ *   compact Data Usage summary (drill-down to [TrafficDetailScreen]), and About / Forget All.
  */
 @Composable
 fun MacsScreen(
@@ -125,22 +129,31 @@ fun MacsScreen(
     settings: MacsSettingsState,
     callbacks: MacsSettingsCallbacks,
     modifier: Modifier = Modifier,
-    showInlineSettings: Boolean = true,
+    selectedTarget: MacsDetailTarget? = null,
+    onSelectTarget: ((MacsDetailTarget?) -> Unit)? = null,
     onOpenMacDetail: ((String) -> Unit)? = null,
-    onOpenSettings: (() -> Unit)? = null,
     onOpenTrafficDetail: (() -> Unit)? = null,
     diagnostics: AppDiagnostics = AppDiagnostics.shared,
 ) {
     val scope = rememberCoroutineScope()
-    var selectedTarget by remember { mutableStateOf<MacsDetailTarget?>(null) }
+    var internalTarget by remember { mutableStateOf<MacsDetailTarget?>(null) }
+    val activeTarget = if (onSelectTarget != null) selectedTarget else internalTarget
+    val setTarget: (MacsDetailTarget?) -> Unit = { next ->
+        if (onSelectTarget != null) {
+            onSelectTarget(next)
+        } else {
+            internalTarget = next
+        }
+    }
+
     var showOverlayList by remember { mutableStateOf(false) }
     var refreshingTraffic by remember { mutableStateOf(false) }
 
     // Clear opened Mac detail if that Mac is unpaired.
-    val openedMacId = (selectedTarget as? MacsDetailTarget.Mac)?.macId
+    val openedMacId = (activeTarget as? MacsDetailTarget.Mac)?.macId
     LaunchedEffect(openedMacId, engine.macs) {
         if (openedMacId != null && engine.macs.none { it.id == openedMacId }) {
-            selectedTarget = null
+            setTarget(null)
         }
     }
 
@@ -168,7 +181,7 @@ fun MacsScreen(
         if (onOpenMacDetail != null) {
             onOpenMacDetail(macId)
         } else {
-            selectedTarget = MacsDetailTarget.Mac(macId)
+            setTarget(MacsDetailTarget.Mac(macId))
             showOverlayList = false
         }
     }
@@ -177,16 +190,7 @@ fun MacsScreen(
         if (onOpenTrafficDetail != null) {
             onOpenTrafficDetail()
         } else {
-            selectedTarget = MacsDetailTarget.Traffic
-            showOverlayList = false
-        }
-    }
-
-    val openSettings: () -> Unit = {
-        if (onOpenSettings != null) {
-            onOpenSettings()
-        } else {
-            selectedTarget = MacsDetailTarget.Settings
+            setTarget(MacsDetailTarget.Traffic)
             showOverlayList = false
         }
     }
@@ -198,50 +202,42 @@ fun MacsScreen(
             settings = settings,
             callbacks = callbacks,
             selectedMacId = if (isSplitPane) openedMacId else null,
-            showInlineSettings = showInlineSettings,
             refreshingTraffic = refreshingTraffic,
             onRefreshTraffic = triggerTrafficRefresh,
             onSelectMac = openMac,
             onOpenTrafficDetail = openTraffic,
-            onOpenSettings = openSettings,
             diagnostics = diagnostics,
         )
     }
 
     AdaptiveSplitLayout(
         hasList = true,
-        hasSelection = selectedTarget != null,
+        hasSelection = activeTarget != null,
         showOverlayList = showOverlayList,
         onDismissOverlayList = { showOverlayList = false },
         modifier = modifier,
         listPane = { listContent(true) },
         detailPane = {
-            when (val target = selectedTarget) {
+            val showOverlayBack = LocalIsSidebarOverlay.current
+            when (val target = activeTarget) {
                 is MacsDetailTarget.Mac -> MacDetailScreen(
                     macId = target.macId,
                     engine = engine,
                     backend = backend,
-                    showBackButton = false,
+                    showBackButton = showOverlayBack,
                     protocolDetails = settings.protocolDetailsByMacId[target.macId],
                     backgroundServiceEnabled = settings.backgroundServiceEnabled,
-                    onBack = { selectedTarget = null },
-                    onUnpaired = { selectedTarget = null },
+                    onBack = { setTarget(null) },
+                    onUnpaired = { setTarget(null) },
                 )
                 MacsDetailTarget.Traffic -> TrafficDetailScreen(
                     engine = engine,
                     backend = backend,
                     reminderStep = settings.trafficReminderStep,
                     onReminderStepChanged = callbacks.onTrafficReminderStepChanged,
+                    showBackButton = showOverlayBack,
                     trafficLedger = settings.trafficLedger,
-                    onBack = { selectedTarget = null },
-                )
-                MacsDetailTarget.Settings -> SettingsScreen(
-                    engine = engine,
-                    backend = backend,
-                    settings = settings,
-                    callbacks = callbacks,
-                    onBack = { selectedTarget = null },
-                    diagnostics = diagnostics,
+                    onBack = { setTarget(null) },
                 )
                 null -> EmptyStateView(
                     title = stringResource(DesignR.string.select_a_mac),
@@ -252,7 +248,7 @@ fun MacsScreen(
             }
         },
         compactStack = {
-            when (val target = selectedTarget) {
+            when (val target = activeTarget) {
                 is MacsDetailTarget.Mac -> MacDetailScreen(
                     macId = target.macId,
                     engine = engine,
@@ -260,24 +256,17 @@ fun MacsScreen(
                     showBackButton = true,
                     protocolDetails = settings.protocolDetailsByMacId[target.macId],
                     backgroundServiceEnabled = settings.backgroundServiceEnabled,
-                    onBack = { selectedTarget = null },
-                    onUnpaired = { selectedTarget = null },
+                    onBack = { setTarget(null) },
+                    onUnpaired = { setTarget(null) },
                 )
                 MacsDetailTarget.Traffic -> TrafficDetailScreen(
                     engine = engine,
                     backend = backend,
                     reminderStep = settings.trafficReminderStep,
                     onReminderStepChanged = callbacks.onTrafficReminderStepChanged,
+                    showBackButton = true,
                     trafficLedger = settings.trafficLedger,
-                    onBack = { selectedTarget = null },
-                )
-                MacsDetailTarget.Settings -> SettingsScreen(
-                    engine = engine,
-                    backend = backend,
-                    settings = settings,
-                    callbacks = callbacks,
-                    onBack = { selectedTarget = null },
-                    diagnostics = diagnostics,
+                    onBack = { setTarget(null) },
                 )
                 null -> listContent(false)
             }
@@ -285,7 +274,6 @@ fun MacsScreen(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MacsAndSettingsList(
     engine: EngineState,
@@ -293,16 +281,33 @@ private fun MacsAndSettingsList(
     settings: MacsSettingsState,
     callbacks: MacsSettingsCallbacks,
     selectedMacId: String?,
-    showInlineSettings: Boolean,
     refreshingTraffic: Boolean,
     onRefreshTraffic: () -> Unit,
     onSelectMac: (String) -> Unit,
     onOpenTrafficDetail: () -> Unit,
-    onOpenSettings: () -> Unit,
     diagnostics: AppDiagnostics,
 ) {
     val colors = AskHumanTheme.colors
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val isScrolled = rememberIsHeaderScrolled(listState)
+    val floatingBarInset = LocalFloatingTabBarInset.current
     val hasActiveAway = engine.awayOverview.isGlobal || engine.awayOverview.sessionAway > 0
+
+    // Hoisted above LazyColumn so dialogs and copy feedback never reset while scrolling.
+    var editingQuickReplyIndex by remember { mutableStateOf<Int?>(null) }
+    var showQuickReplyDialog by remember { mutableStateOf(false) }
+    var quickReplyDraft by remember { mutableStateOf("") }
+    var quickReplyError by remember { mutableStateOf<QuickReplyValidationError?>(null) }
+    var confirmForgetAll by remember { mutableStateOf(false) }
+    var copiedFeedback by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback != null) {
+            delay(1_800L)
+            copiedFeedback = null
+        }
+    }
 
     Scaffold(
         modifier = Modifier
@@ -310,47 +315,34 @@ private fun MacsAndSettingsList(
             .semantics { testTag = "macs-screen" },
         containerColor = colors.groupedBackground,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = stringResource(DesignR.string.macs),
-                        color = colors.heading,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                },
-                actions = {
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.semantics { testTag = "open-settings-button" },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = stringResource(R.string.ms_settings),
-                            tint = colors.accent,
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.groupedBackground),
+            AHRootTopHeader(
+                title = stringResource(DesignR.string.macs),
+                isScrolled = isScrolled,
             )
         },
     ) { innerPadding ->
         ReadableWidthContainer(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding()),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = AskHumanSpacing.pageMargin,
                     top = 8.dp,
                     end = AskHumanSpacing.pageMargin,
-                    bottom = if (hasActiveAway) 112.dp else 24.dp,
+                    bottom = innerPadding.calculateBottomPadding() + computeContentBottomClearanceDp(
+                        floatingBarInsetDp = floatingBarInset.value,
+                        awayStripVisible = hasActiveAway,
+                        extraPaddingDp = 24f,
+                    ).dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 // 1. Paired Macs section
-                item(key = "paired-macs") {
+                item(key = MacsTabSection.PAIRED_MACS.key) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SectionHeader(
                             title = stringResource(DesignR.string.paired_macs),
@@ -375,11 +367,7 @@ private fun MacsAndSettingsList(
                                         }
                                     } else {
                                         if (idx > 0) {
-                                            HorizontalDivider(
-                                                color = colors.separator,
-                                                thickness = 0.5.dp,
-                                                modifier = Modifier.padding(start = 64.dp, end = 14.dp),
-                                            )
+                                            AHInsetDivider(startIndent = 64.dp)
                                         }
                                         Box(
                                             modifier = Modifier
@@ -396,30 +384,41 @@ private fun MacsAndSettingsList(
                                         }
                                     }
                                 }
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 16.dp)
                             }
 
-                            // "+ Pair a Mac" CTA row
-                            Box(
+                            // Refined iOS-style inset accent action row for "+ Pair a Mac"
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
+                                    .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
+                                    .clickable(role = Role.Button, onClick = callbacks.onPairNewMac)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .semantics { testTag = "add-mac" },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Button(
-                                    onClick = callbacks.onPairNewMac,
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-                                        .semantics { testTag = "add-mac" },
+                                        .size(28.dp)
+                                        .background(colors.accent.copy(alpha = 0.14f), CircleShape),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.AddCircle,
+                                        imageVector = Icons.Rounded.Add,
                                         contentDescription = null,
+                                        tint = colors.accent,
                                         modifier = Modifier.size(18.dp),
                                     )
-                                    Spacer(modifier = Modifier.size(8.dp))
-                                    Text(text = stringResource(DesignR.string.pair_a_mac))
                                 }
+                                Text(
+                                    text = stringResource(DesignR.string.pair_a_mac),
+                                    color = colors.accent,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
 
@@ -434,66 +433,127 @@ private fun MacsAndSettingsList(
                     }
                 }
 
-                // 2. Traffic summary & reminder step section
-                item(key = "traffic") {
+                // 2. Background & Notifications (matches iOS Notifications section position)
+                item(key = MacsTabSection.BACKGROUND_NOTIFICATIONS.key) {
+                    BackgroundNotificationsSettingsSection(
+                        engine = engine,
+                        settings = settings,
+                        callbacks = callbacks,
+                    )
+                }
+
+                // 3. Appearance (Theme & Language)
+                item(key = MacsTabSection.APPEARANCE.key) {
+                    AppearanceSettingsSection(
+                        settings = settings,
+                        callbacks = callbacks,
+                    )
+                }
+
+                // 4. General (Auto-advance)
+                item(key = MacsTabSection.GENERAL.key) {
+                    GeneralSettingsSection(
+                        settings = settings,
+                        callbacks = callbacks,
+                    )
+                }
+
+                // 5. Quick Replies
+                item(key = MacsTabSection.QUICK_REPLIES.key) {
+                    QuickRepliesSettingsSection(
+                        settings = settings,
+                        callbacks = callbacks,
+                        onAddQuickReply = {
+                            editingQuickReplyIndex = null
+                            quickReplyDraft = ""
+                            quickReplyError = null
+                            showQuickReplyDialog = true
+                        },
+                        onEditQuickReply = { index, current ->
+                            editingQuickReplyIndex = index
+                            quickReplyDraft = current
+                            quickReplyError = null
+                            showQuickReplyDialog = true
+                        },
+                    )
+                }
+
+                // 6. Device Identity (Display Name, Device Icon, Copyable Phone ID)
+                item(key = MacsTabSection.DEVICE_IDENTITY.key) {
+                    DeviceIdentitySettingsSection(
+                        backend = backend,
+                        settings = settings,
+                        callbacks = callbacks,
+                        onCopiedFeedback = { copiedFeedback = it },
+                    )
+                }
+
+                // 7. Developer & Demo Mode (matches iOS Developer section position)
+                item(key = MacsTabSection.DEVELOPER.key) {
+                    DeveloperSettingsSection(
+                        settings = settings,
+                        callbacks = callbacks,
+                    )
+                }
+
+                // 8. Compact Data Usage Summary & Reminders (matches iOS TrafficSection position)
+                item(key = MacsTabSection.DATA_USAGE.key) {
                     TrafficSection(
                         engine = engine,
                         reminderStep = settings.trafficReminderStep,
                         onReminderStepChanged = callbacks.onTrafficReminderStepChanged,
                         onRefreshTraffic = onRefreshTraffic,
-                        trafficLedger = settings.trafficLedger,
                         refreshing = refreshingTraffic,
                         onOpenDetail = onOpenTrafficDetail,
                     )
                 }
 
-                // 3. Inline Settings sections (matches iOS MacsScreen tab layout) OR quick card entry
-                if (showInlineSettings) {
-                    item(key = "inline-settings") {
-                        SettingsSections(
-                            engine = engine,
-                            backend = backend,
-                            settings = settings,
-                            callbacks = callbacks,
-                            diagnostics = diagnostics,
-                        )
-                    }
-                } else {
-                    item(key = "settings-entry-card") {
-                        AHCard {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-                                    .clickable(onClick = onOpenSettings)
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Settings,
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.ms_settings),
-                                    color = colors.heading,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = colors.secondaryForeground,
-                                )
-                            }
-                        }
-                    }
+                // 9. About, Privacy, Diagnostics & Forget All (matches iOS About section position)
+                item(key = MacsTabSection.ABOUT.key) {
+                    AboutSettingsSection(
+                        engine = engine,
+                        settings = settings,
+                        callbacks = callbacks,
+                        diagnostics = diagnostics,
+                        copiedFeedback = copiedFeedback,
+                        onCopiedFeedback = { copiedFeedback = it },
+                        onRequestForgetAll = { confirmForgetAll = true },
+                    )
                 }
             }
         }
     }
+
+    if (showQuickReplyDialog) {
+        QuickReplyEditorDialog(
+            editingIndex = editingQuickReplyIndex,
+            draft = quickReplyDraft,
+            error = quickReplyError,
+            existingReplies = settings.quickReplies,
+            onDraftChanged = { quickReplyDraft = it },
+            onErrorChanged = { quickReplyError = it },
+            onSaved = { nextList ->
+                callbacks.onQuickRepliesChanged(nextList)
+                showQuickReplyDialog = false
+            },
+            onDismiss = { showQuickReplyDialog = false },
+        )
+    }
+
+    DestructiveConfirmDialog(
+        visible = confirmForgetAll,
+        title = stringResource(DesignR.string.forget_all_pairings_f5152a),
+        message = stringResource(DesignR.string.this_removes_every_mac_and_the_broker_account_from_e4c87c),
+        confirmLabel = stringResource(DesignR.string.forget_all_pairings),
+        onConfirm = {
+            confirmForgetAll = false
+            scope.launch {
+                runCatching { backend.forgetAll() }
+                callbacks.onForgotAll()
+            }
+        },
+        onDismiss = { confirmForgetAll = false },
+    )
 }
 
 @Composable

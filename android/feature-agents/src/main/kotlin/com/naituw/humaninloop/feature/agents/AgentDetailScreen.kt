@@ -4,32 +4,38 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
@@ -41,6 +47,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -52,20 +59,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,11 +79,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -93,6 +102,10 @@ import com.naituw.humaninloop.android.MediaAttachmentLimits
 import com.naituw.humaninloop.android.MediaReadResult
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHDetailTopHeader
+import com.naituw.humaninloop.design.AHFrostedBottomBar
+import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
@@ -101,12 +114,15 @@ import com.naituw.humaninloop.design.CollaborationBadgeKind
 import com.naituw.humaninloop.design.CollaborationChip
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FlowChipRow
+import com.naituw.humaninloop.design.GlassHeaderDefaults
+import com.naituw.humaninloop.design.LocalReduceMotion
 import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.ShimmerText
 import com.naituw.humaninloop.design.StatusDot
 import com.naituw.humaninloop.design.markdown.NativeMarkdownView
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.AwayOverview
 import com.naituw.humaninloop.engine.AwaySessionMode
@@ -133,7 +149,6 @@ import kotlinx.coroutines.withContext
  * Live detail screen for a single Agent session: WatchCard (with 150ms ReadingTouch passive pause
  * and "New content" resume pill), SessionAwayRow, Plan checklist, Steps timeline, and InterjectBar.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentDetailScreen(
     macId: String,
@@ -155,7 +170,12 @@ fun AgentDetailScreen(
     val watchKey = AgentItem.key(macId, agentKey)
     val watchState = engineState.watches[watchKey]
     val mark = engineState.marks.mark(macId, agentKey)
-    val canEditMarks = remember(mac) { AgentCapabilityGating.sessionMarkEditBlockReason(mac) == null }
+    val markBlockReason = remember(mac) { AgentCapabilityGating.sessionMarkEditBlockReason(mac) }
+    val canEditMarks = markBlockReason == null
+    val editDisabledReason = localizedMarkEditBlockReason(markBlockReason, mac?.name)
+    val listState = rememberLazyListState()
+    val isScrolled = rememberIsHeaderScrolled(listState)
+    var overflowOpen by remember { mutableStateOf(false) }
 
     var interjectInfo by remember(macId, agentKey) { mutableStateOf<InterjectInfo?>(null) }
 
@@ -177,64 +197,118 @@ fun AgentDetailScreen(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.groupedBackground,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.groupedBackground),
-                navigationIcon = {
-                    if (onBack != null) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.agents_back_cd),
-                            )
-                        }
-                    }
+            AHDetailTopHeader(
+                title = agent?.view?.title?.ifBlank { agent.view.kindLabel }
+                    ?: stringResource(DesignR.string.agents),
+                subtitle = agent?.let {
+                    val project = it.view.project.name.ifBlank { it.view.kindLabel }
+                    "$project · ${it.macName}"
                 },
-                title = {
-                    Text(
-                        text = agent?.view?.title?.ifBlank { agent.view.kindLabel }
-                            ?: stringResource(DesignR.string.agents),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                isScrolled = agent != null && isScrolled,
+                onBack = onBack,
+                backContentDescription = stringResource(R.string.agents_back_cd),
+                onTitleClick = if (agent != null && canEditMarks) {
+                    { onEditMarkAndTitle(agent) }
+                } else {
+                    null
                 },
                 actions = {
                     if (agent != null) {
-                        IconButton(
-                            onClick = {
-                                scope.launch {
-                                    runCatching {
-                                        backend.setFollow(macId, agentKey, !agent.view.followed)
-                                    }
-                                }
-                            },
-                            enabled = mac?.link == MacLink.ONLINE,
-                        ) {
-                            Icon(
-                                imageVector = if (agent.view.followed) {
-                                    Icons.Rounded.Notifications
-                                } else {
-                                    Icons.Rounded.NotificationsOff
-                                },
-                                contentDescription = stringResource(
-                                    if (agent.view.followed) R.string.agents_unfollow else R.string.agents_follow,
-                                ),
-                                tint = if (agent.view.followed) colors.accent else colors.secondaryForeground,
-                            )
-                        }
-                        IconButton(onClick = { onOpenSessionHistory(macId, agentKey) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.History,
-                                contentDescription = stringResource(DesignR.string.session_history),
-                            )
-                        }
-                        IconButton(
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.Edit,
+                            contentDescription = stringResource(DesignR.string.edit_mark_and_title),
                             onClick = { onEditMarkAndTitle(agent) },
                             enabled = canEditMarks,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = stringResource(DesignR.string.edit_mark_and_title),
+                        )
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.History,
+                            contentDescription = stringResource(DesignR.string.session_history),
+                            onClick = { onOpenSessionHistory(macId, agentKey) },
+                        )
+                        Box {
+                            AHGlassIconButton(
+                                icon = Icons.Rounded.MoreVert,
+                                contentDescription = stringResource(R.string.agents_session_actions_cd),
+                                onClick = { overflowOpen = true },
+                                active = agent.view.followed,
                             )
+                            DropdownMenu(
+                                expanded = overflowOpen,
+                                onDismissRequest = { overflowOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                if (agent.view.followed) {
+                                                    R.string.agents_unfollow_session
+                                                } else {
+                                                    R.string.agents_follow_session
+                                                },
+                                            ),
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (agent.view.followed) {
+                                                Icons.Rounded.NotificationsOff
+                                            } else {
+                                                Icons.Rounded.Notifications
+                                            },
+                                            contentDescription = null,
+                                            tint = if (agent.view.followed) {
+                                                colors.accent
+                                            } else {
+                                                colors.secondaryForeground
+                                            },
+                                        )
+                                    },
+                                    enabled = mac?.link == MacLink.ONLINE,
+                                    onClick = {
+                                        overflowOpen = false
+                                        scope.launch {
+                                            runCatching {
+                                                backend.setFollow(macId, agentKey, !agent.view.followed)
+                                            }
+                                        }
+                                    },
+                                )
+                                val reqId = agent.view.waitingRequestId
+                                if (reqId != null) {
+                                    val waitingOnHuman = !agent.view.waitingSupervisor && !agent.view.silent
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(DesignR.string.waiting_for_your_reply)) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = null,
+                                                tint = if (waitingOnHuman) colors.attentionOrange else colors.accent,
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowOpen = false
+                                            onOpenPendingRequest(macId, reqId)
+                                        },
+                                    )
+                                }
+                                if (!canEditMarks && editDisabledReason != null) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(stringResource(DesignR.string.edit_mark_and_title_2e3fe7))
+                                                Text(
+                                                    text = editDisabledReason,
+                                                    style = AskHumanTextStyles.caption2,
+                                                    color = colors.secondaryForeground,
+                                                )
+                                            }
+                                        },
+                                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                        enabled = false,
+                                        onClick = {},
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -268,10 +342,11 @@ fun AgentDetailScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = AskHumanSpacing.pageMargin, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "agent-header") {
@@ -425,7 +500,10 @@ private fun AgentDetailHeaderCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            RelativeTimeText(epochMillis = agent.view.lastActivityAt)
+            RelativeTimeText(
+                epochMillis = agent.view.lastActivityAt,
+                style = AskHumanTextStyles.footnote.copy(fontFeatureSettings = "tnum"),
+            )
             TextButton(onClick = onOpenSessionHistory) {
                 Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
@@ -674,7 +752,7 @@ fun WatchCard(
         val todos = frame?.todos.orEmpty()
         if (todos.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = colors.separator)
+            AHInsetDivider(startIndent = 0.dp)
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier
@@ -715,7 +793,7 @@ fun WatchCard(
         val steps = frame?.steps.orEmpty()
         if (steps.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = colors.separator)
+            AHInsetDivider(startIndent = 0.dp)
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = stringResource(DesignR.string.recent_steps),
@@ -821,6 +899,8 @@ fun InterjectBar(
     val colors = AskHumanTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val reduceMotion = LocalReduceMotion.current
 
     var draftText by remember(agent.id) { mutableStateOf("") }
     val attachments = remember(agent.id) { mutableStateListOf<UploadSource>() }
@@ -829,6 +909,7 @@ fun InterjectBar(
     var errorMessage by remember(agent.id) { mutableStateOf<String?>(null) }
     var uncertaintyReason by remember(agent.id) { mutableStateOf<String?>(null) }
     var attachMenuOpen by remember { mutableStateOf(false) }
+    var inputFocused by remember { mutableStateOf(false) }
 
     val tooLargeMsg = stringResource(R.string.agents_attachment_too_large)
     val timedOutMsg = stringResource(R.string.agents_delivery_timed_out)
@@ -897,30 +978,27 @@ fun InterjectBar(
         )
     }
 
-    Surface(
-        color = colors.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 6.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .imePadding(),
-    ) {
+    AHFrostedBottomBar(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (pendingCount > 0) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.accent.copy(alpha = 0.10f),
+                val queuedShape = RoundedCornerShape(14.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .clip(queuedShape)
+                        .background(colors.accent.copy(alpha = 0.10f), queuedShape)
+                        .border(0.5.dp, colors.accent.copy(alpha = 0.22f), queuedShape),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -993,7 +1071,7 @@ fun InterjectBar(
             }
 
             if (attachments.isNotEmpty()) {
-                FlowChipRow {
+                FlowChipRow(modifier = Modifier.padding(horizontal = 4.dp)) {
                     attachments.forEachIndexed { idx, file ->
                         FilterChip(
                             selected = true,
@@ -1018,6 +1096,7 @@ fun InterjectBar(
                     text = err,
                     style = AskHumanTextStyles.caption2,
                     color = colors.dangerInk,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
 
@@ -1032,20 +1111,47 @@ fun InterjectBar(
                     text = reason,
                     style = AskHumanTextStyles.footnote,
                     color = colors.secondaryForeground,
-                    modifier = Modifier.padding(vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                 )
             } else {
+                val inputShape = RoundedCornerShape(14.dp)
+                val inputBorderColor = when {
+                    inputFocused -> colors.accent.copy(alpha = 0.72f)
+                    colors.isDark -> Color.White.copy(alpha = 0.10f)
+                    else -> Color.Black.copy(alpha = 0.08f)
+                }
+                val canSend = !sending && (draftText.isNotBlank() || attachments.isNotEmpty())
+                val sendInteraction = remember { MutableInteractionSource() }
+                val sendPressed by sendInteraction.collectIsPressedAsState()
+                val sendScale by animateFloatAsState(
+                    targetValue = if (sendPressed && canSend && !reduceMotion) {
+                        GlassHeaderDefaults.PressScale
+                    } else {
+                        1f
+                    },
+                    animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 500f),
+                    label = "interject-send-scale",
+                )
+                val sendFill = when {
+                    sending || canSend -> colors.accent
+                    colors.isDark -> Color.White.copy(alpha = 0.08f)
+                    else -> colors.tertiaryFill
+                }
+                val sendLabel = stringResource(DesignR.string.send)
+
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Box {
-                        IconButton(
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.AttachFile,
+                            contentDescription = stringResource(DesignR.string.attachments),
                             onClick = { attachMenuOpen = true },
                             enabled = !sending && attachments.size < Wire.MAX_REPLY_ATTACHMENTS,
-                        ) {
-                            Icon(Icons.Rounded.AttachFile, contentDescription = stringResource(DesignR.string.attachments))
-                        }
+                            badgeCount = attachments.size,
+                        )
                         DropdownMenu(expanded = attachMenuOpen, onDismissRequest = { attachMenuOpen = false }) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.agents_photo)) },
@@ -1066,78 +1172,146 @@ fun InterjectBar(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = draftText,
-                        onValueChange = { draftText = it },
-                        placeholder = { Text(stringResource(DesignR.string.send_message)) },
-                        maxLines = 4,
-                        enabled = !sending,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .semantics { testTag = "interject-input" },
-                    )
-
-                    val canSend = !sending && (draftText.isNotBlank() || attachments.isNotEmpty())
-                    IconButton(
-                        onClick = {
-                            val textToSend = draftText.trim()
-                            val filesToSend = attachments.toList()
-                            scope.launch {
-                                sending = true
-                                errorMessage = null
-                                try {
-                                    val outcome = backend.sendInterject(
-                                        macId = agent.macId,
-                                        agentKey = agent.agentKey,
-                                        text = textToSend,
-                                        files = filesToSend,
-                                    )
-                                    draftText = ""
-                                    attachments.clear()
-                                    if (outcome.status == "unknown" || outcome.status == "uncertain" || outcome.status == "left") {
-                                        uncertaintyReason = context.getString(
-                                            R.string.agents_delivery_uncertain_status,
-                                            outcome.status,
-                                        )
-                                    } else {
-                                        onInterjectUpdated(
-                                            InterjectInfo(
-                                                pending = outcome.pending,
-                                                text = if (outcome.pending > 0) textToSend else null,
-                                            ),
+                            .padding(vertical = 2.dp)
+                            .defaultMinSize(minHeight = 40.dp)
+                            .clip(inputShape)
+                            .background(colors.secondaryBackground, inputShape)
+                            .border(
+                                width = if (inputFocused) 1.dp else 0.75.dp,
+                                color = inputBorderColor,
+                                shape = inputShape,
+                            )
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        BasicTextField(
+                            value = draftText,
+                            onValueChange = { draftText = it },
+                            enabled = !sending,
+                            maxLines = 4,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
+                            cursorBrush = SolidColor(colors.accent),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (draftText.isEmpty()) {
+                                        Text(
+                                            text = stringResource(DesignR.string.send_message),
+                                            color = colors.secondaryForeground,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                } catch (err: BackendException.TimedOut) {
-                                    uncertaintyReason = timedOutMsg
-                                } catch (err: Throwable) {
-                                    errorMessage = err.message ?: failedSendMsg
-                                } finally {
-                                    sending = false
+                                    innerTextField()
                                 }
-                            }
-                        },
-                        enabled = canSend,
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { inputFocused = it.isFocused }
+                                .semantics { testTag = "interject-input" },
+                        )
+                    }
+
+                    Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .background(
-                                if (canSend) colors.accent else colors.tertiaryFill,
-                                CircleShape,
+                            .defaultMinSize(
+                                minWidth = AskHumanSpacing.minTouchTarget,
+                                minHeight = AskHumanSpacing.minTouchTarget,
                             )
-                            .semantics { testTag = "interject-send" },
+                            .clickable(
+                                enabled = canSend,
+                                role = Role.Button,
+                                interactionSource = sendInteraction,
+                                indication = null,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val textToSend = draftText.trim()
+                                    val filesToSend = attachments.toList()
+                                    scope.launch {
+                                        sending = true
+                                        errorMessage = null
+                                        try {
+                                            val outcome = backend.sendInterject(
+                                                macId = agent.macId,
+                                                agentKey = agent.agentKey,
+                                                text = textToSend,
+                                                files = filesToSend,
+                                            )
+                                            draftText = ""
+                                            attachments.clear()
+                                            if (outcome.status == "unknown" || outcome.status == "uncertain" || outcome.status == "left") {
+                                                uncertaintyReason = context.getString(
+                                                    R.string.agents_delivery_uncertain_status,
+                                                    outcome.status,
+                                                )
+                                            } else {
+                                                onInterjectUpdated(
+                                                    InterjectInfo(
+                                                        pending = outcome.pending,
+                                                        text = if (outcome.pending > 0) textToSend else null,
+                                                    ),
+                                                )
+                                            }
+                                        } catch (err: BackendException.TimedOut) {
+                                            uncertaintyReason = timedOutMsg
+                                        } catch (err: Throwable) {
+                                            errorMessage = err.message ?: failedSendMsg
+                                        } finally {
+                                            sending = false
+                                        }
+                                    }
+                                },
+                            )
+                            .semantics {
+                                testTag = "interject-send"
+                                contentDescription = sendLabel
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (sending) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = stringResource(DesignR.string.send),
-                                tint = if (canSend) Color.White else colors.secondaryForeground,
-                                modifier = Modifier.size(20.dp),
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(GlassHeaderDefaults.IconButtonVisualSize)
+                                .graphicsLayer {
+                                    scaleX = sendScale
+                                    scaleY = sendScale
+                                }
+                                .then(
+                                    if (canSend || sending) {
+                                        Modifier.shadow(
+                                            elevation = 4.dp,
+                                            shape = CircleShape,
+                                            ambientColor = colors.accent.copy(alpha = 0.25f),
+                                            spotColor = colors.accent.copy(alpha = 0.35f),
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clip(CircleShape)
+                                .background(sendFill, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (sending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = null,
+                                    tint = if (canSend) {
+                                        Color.White
+                                    } else {
+                                        colors.secondaryForeground.copy(alpha = 0.55f)
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }

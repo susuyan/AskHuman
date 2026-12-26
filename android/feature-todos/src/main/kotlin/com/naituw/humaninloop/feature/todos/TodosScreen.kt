@@ -1,8 +1,8 @@
 package com.naituw.humaninloop.feature.todos
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -43,10 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -71,17 +70,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.design.AHCard
+import com.naituw.humaninloop.design.AHGlassActionPill
+import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHInsetDivider
+import com.naituw.humaninloop.design.AHRootTopHeader
 import com.naituw.humaninloop.design.AdaptiveSplitLayout
-import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.EmptyStateView
+import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.NoticeBanner
 import com.naituw.humaninloop.design.R
 import com.naituw.humaninloop.design.SidebarRowSurface
 import com.naituw.humaninloop.design.SkeletonRows
 import com.naituw.humaninloop.design.StatusDot
+import com.naituw.humaninloop.design.computeContentBottomClearanceDp
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.TodoFailure
@@ -117,6 +122,7 @@ fun TodosScreen(
     onPairMac: (() -> Unit)? = null,
     showSidebarOverlay: Boolean = false,
     onDismissSidebarOverlay: () -> Unit = {},
+    onProjectOpenChanged: ((Boolean) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val uiState by todosStore.uiState.collectAsState()
@@ -151,6 +157,10 @@ fun TodosScreen(
 
     LaunchedEffect(macIdsKey) {
         todosStore.refresh()
+    }
+
+    LaunchedEffect(openedProject != null) {
+        onProjectOpenChanged?.invoke(openedProject != null)
     }
 
     DisposableEffect(todosStore) {
@@ -239,6 +249,7 @@ fun TodosScreen(
                     TodosUnpairedEmptyState(onPairMac = onPairMac)
                 }
                 openedProject != null -> {
+                    BackHandler { internalOpened = null }
                     TodoProjectScreen(
                         target = openedProject,
                         todosStore = todosStore,
@@ -334,6 +345,9 @@ private fun TodosListPane(
     onPairMac: (() -> Unit)?,
 ) {
     val colors = AskHumanTheme.colors
+    val floatingBarInset = LocalFloatingTabBarInset.current
+    val listState = rememberLazyListState()
+    val isScrolled = rememberIsHeaderScrolled(listState)
     val currentSource = uiState.source
     val filteredSections = remember(
         uiState.listedProjects,
@@ -370,40 +384,33 @@ private fun TodosListPane(
             .fillMaxSize()
             .semantics { testTag = "todo-projects" },
         containerColor = colors.groupedBackground,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = floatingBarInset),
+            )
+        },
         topBar = {
-            TopAppBar(
-                title = {
+            AHRootTopHeader(
+                title = stringResource(R.string.todos),
+                isScrolled = isScrolled,
+                actions = {
                     if (engineMacs.isNotEmpty()) {
                         TodoSourceMenu(
                             choices = uiState.choices,
                             currentSource = uiState.source,
                             onSelectSource = onSelectSource,
                         )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.todos),
-                            color = colors.heading,
-                            style = MaterialTheme.typography.titleMedium,
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.add_todo),
+                            onClick = onAddTodoClick,
+                            enabled = canAddTodo,
+                            iconTint = colors.accent,
+                            modifier = Modifier.semantics { testTag = "todo-add-cta" },
                         )
                     }
                 },
-                actions = {
-                    if (engineMacs.isNotEmpty()) {
-                        IconButton(
-                            onClick = onAddTodoClick,
-                            enabled = canAddTodo,
-                            modifier = Modifier.semantics { testTag = "todo-add-cta" },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = stringResource(R.string.add_todo),
-                                tint = if (canAddTodo) colors.accent else colors.marker,
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.surface),
             )
         },
     ) { innerPadding ->
@@ -412,7 +419,7 @@ private fun TodosListPane(
             onRefresh = onRefresh,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding()),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (searchEnabled) {
@@ -477,12 +484,17 @@ private fun TodosListPane(
                     }
                     else -> {
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(
                                 start = if (isSidebarColumn) 0.dp else AskHumanSpacing.pageMargin,
                                 end = if (isSidebarColumn) 0.dp else AskHumanSpacing.pageMargin,
                                 top = 6.dp,
-                                bottom = if (hasActiveAway) 112.dp else 24.dp,
+                                bottom = innerPadding.calculateBottomPadding() + computeContentBottomClearanceDp(
+                                    floatingBarInsetDp = floatingBarInset.value,
+                                    awayStripVisible = hasActiveAway,
+                                    extraPaddingDp = 24f,
+                                ).dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -564,15 +576,15 @@ private fun TodosListPane(
                                     )
                                 }
 
-                                itemsIndexed(
-                                    items = section.rows,
-                                    key = { _, project -> "${section.id}|${project.key}" },
-                                ) { index, project ->
-                                    val picked = isSidebarColumn && selectedProjectKey == project.key
-                                    val nextPicked = isSidebarColumn && index + 1 < section.rows.size &&
-                                        selectedProjectKey == section.rows[index + 1].key
-                                    val activity = activityIndex.activityOf(project)
-                                    if (isSidebarColumn) {
+                                if (isSidebarColumn) {
+                                    itemsIndexed(
+                                        items = section.rows,
+                                        key = { _, project -> "${section.id}|${project.key}" },
+                                    ) { index, project ->
+                                        val picked = selectedProjectKey == project.key
+                                        val nextPicked = index + 1 < section.rows.size &&
+                                            selectedProjectKey == section.rows[index + 1].key
+                                        val activity = activityIndex.activityOf(project)
                                         SidebarRowSurface(
                                             selected = picked,
                                             showsSeparator = index + 1 < section.rows.size && !picked && !nextPicked,
@@ -588,25 +600,30 @@ private fun TodosListPane(
                                                 showsChevron = false,
                                             )
                                         }
-                                    } else {
-                                        val shape = RoundedCornerShape(AskHumanRadii.card)
-                                        Surface(
-                                            shape = shape,
-                                            color = colors.secondaryGroupedBackground,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(shape)
-                                                .clickable { onOpenProject(project) }
-                                                .semantics { testTag = "todo-project-${project.id}" },
-                                        ) {
-                                            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                                                TodoProjectRowContent(
-                                                    project = project,
-                                                    sectionKind = section.kind,
-                                                    source = uiState.source,
-                                                    activity = activity,
-                                                    showsChevron = true,
-                                                )
+                                    }
+                                } else if (section.rows.isNotEmpty()) {
+                                    item(key = "section-card-${section.id}") {
+                                        AHCard(padding = 0.dp) {
+                                            section.rows.forEachIndexed { index, project ->
+                                                if (index > 0) {
+                                                    AHInsetDivider(startIndent = 50.dp)
+                                                }
+                                                val activity = activityIndex.activityOf(project)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { onOpenProject(project) }
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                        .semantics { testTag = "todo-project-${project.id}" },
+                                                ) {
+                                                    TodoProjectRowContent(
+                                                        project = project,
+                                                        sectionKind = section.kind,
+                                                        source = uiState.source,
+                                                        activity = activity,
+                                                        showsChevron = true,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -671,40 +688,17 @@ private fun TodoSourceMenu(
     val sourceAccessibility = stringResource(R.string.source)
 
     Box {
-        Row(
+        AHGlassActionPill(
+            label = current?.let { todoSourceTitle(it) } ?: stringResource(R.string.source),
+            icon = current?.let { todoSourceIcon(it.source) } ?: Icons.Rounded.Checklist,
+            trailingIcon = if (choices.isNotEmpty()) Icons.Rounded.KeyboardArrowDown else null,
+            contentDescription = sourceAccessibility,
+            enabled = choices.isNotEmpty(),
+            onClick = { expanded = true },
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = choices.isNotEmpty()) { expanded = true }
-                .padding(horizontal = 6.dp, vertical = 4.dp)
-                .semantics {
-                    contentDescription = sourceAccessibility
-                    testTag = "todo-source-menu"
-                },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = current?.let { todoSourceIcon(it.source) } ?: Icons.Rounded.Checklist,
-                contentDescription = null,
-                tint = if (current?.source == TodoSource.ICloud) colors.accent else colors.heading,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = current?.let { todoSourceTitle(it) } ?: stringResource(R.string.todos),
-                color = colors.heading,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (choices.isNotEmpty()) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = colors.secondaryForeground,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
+                .widthIn(max = 156.dp)
+                .semantics { testTag = "todo-source-menu" },
+        )
 
         DropdownMenu(
             expanded = expanded,
@@ -770,13 +764,13 @@ private fun TodoSearchBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
+    val fill = if (colors.isDark) colors.secondaryBackground else colors.tertiaryFill
     Row(
         modifier = modifier
             .clip(shape)
-            .background(colors.secondaryGroupedBackground, shape)
-            .border(0.5.dp, colors.hairline, shape)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .background(fill, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

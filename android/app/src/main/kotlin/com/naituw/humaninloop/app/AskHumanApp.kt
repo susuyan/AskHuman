@@ -1,10 +1,14 @@
 package com.naituw.humaninloop.app
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.view.WindowCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,12 +19,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInbox
 import androidx.compose.material.icons.rounded.Checklist
@@ -31,16 +37,14 @@ import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,9 +54,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -66,13 +72,18 @@ import com.naituw.humaninloop.design.AdaptiveSplitLayout
 import com.naituw.humaninloop.design.ArrivalSceneHost
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.EmptyStateView
+import com.naituw.humaninloop.design.FloatingPillTabBar
+import com.naituw.humaninloop.design.FloatingPillTabBarDefaults
+import com.naituw.humaninloop.design.FloatingPillTabItem
 import com.naituw.humaninloop.design.InAppBanner
 import com.naituw.humaninloop.design.InAppBannerData
 import com.naituw.humaninloop.design.InAppBannerKind
 import com.naituw.humaninloop.design.LinkPromptDialog
 import com.naituw.humaninloop.design.LinkPromptTarget
+import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.SentPill
 import com.naituw.humaninloop.design.computeAdaptiveLayoutMode
+import com.naituw.humaninloop.design.formatTabBadgeCount
 import com.naituw.humaninloop.design.linkPromptTargetFor
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.InboxFilter
@@ -92,12 +103,10 @@ import com.naituw.humaninloop.feature.inbox.InboxScreen
 import com.naituw.humaninloop.feature.inbox.OnboardingScreen
 import com.naituw.humaninloop.feature.inbox.PairingSheet
 import com.naituw.humaninloop.feature.macssettings.DeveloperOverlayHost
-import com.naituw.humaninloop.feature.macssettings.MacDetailScreen
+import com.naituw.humaninloop.feature.macssettings.MacsDetailTarget
 import com.naituw.humaninloop.feature.macssettings.MacsScreen
 import com.naituw.humaninloop.feature.macssettings.MacsSettingsCallbacks
-import com.naituw.humaninloop.feature.macssettings.SettingsScreen
 import com.naituw.humaninloop.feature.macssettings.ThemeMode
-import com.naituw.humaninloop.feature.macssettings.TrafficDetailScreen
 import com.naituw.humaninloop.feature.request.RequestDetailScreen
 import com.naituw.humaninloop.feature.todos.TodoRefPresenterSheet
 import com.naituw.humaninloop.feature.todos.TodoRefTarget
@@ -133,12 +142,6 @@ private data class SessionHistoryModalTarget(
     val agentKey: String,
     val sessionTitle: String?,
 )
-
-private sealed interface MacsSubDestination {
-    data class Mac(val macId: String) : MacsSubDestination
-    data object Traffic : MacsSubDestination
-    data object Settings : MacsSubDestination
-}
 
 /**
  * Root Compose shell wiring all 16 library modules into the 5-tab adaptive navigation shell,
@@ -181,6 +184,18 @@ fun AskHumanApp(
         ThemeMode.DARK -> true
     }
 
+    // Keep system status/navigation bar icon luminance in sync with the effective in-app theme.
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
@@ -199,8 +214,10 @@ fun AskHumanApp(
         var showAgentsOverlay by remember { mutableStateOf(false) }
 
         var showTodosOverlay by remember { mutableStateOf(false) }
+        var isTodosDetailOpen by remember { mutableStateOf(false) }
         var historyRevealTick by remember { mutableIntStateOf(0) }
-        var macsSubDestination by remember { mutableStateOf<MacsSubDestination?>(null) }
+        var isHistoryDetailOpen by remember { mutableStateOf(false) }
+        var macsDetailTarget by remember { mutableStateOf<MacsDetailTarget?>(null) }
 
         // Global sheets and overlays.
         var showPairingSheet by remember { mutableStateOf(false) }
@@ -219,7 +236,9 @@ fun AskHumanApp(
                 selectedRequestId = null
                 selectedAgent = null
                 selectedTaskId = null
-                macsSubDestination = null
+                isTodosDetailOpen = false
+                isHistoryDetailOpen = false
+                macsDetailTarget = null
             }
         }
 
@@ -228,7 +247,9 @@ fun AskHumanApp(
             selectedRequestId = null
             selectedAgent = null
             selectedTaskId = null
-            macsSubDestination = null
+            isTodosDetailOpen = false
+            isHistoryDetailOpen = false
+            macsDetailTarget = null
         }
 
         // Keep AppContainer aware of foreground screen for notification suppression.
@@ -425,7 +446,7 @@ fun AskHumanApp(
                     selectedRequestId = null
                     selectedAgent = null
                     selectedTaskId = null
-                    macsSubDestination = null
+                    macsDetailTarget = null
                 },
             )
         }
@@ -444,7 +465,7 @@ fun AskHumanApp(
                     }
                     AppTab.TODOS -> showTodosOverlay = true
                     AppTab.HISTORY -> historyRevealTick += 1
-                    AppTab.MACS -> macsSubDestination = null
+                    AppTab.MACS -> macsDetailTarget = null
                 }
             } else {
                 currentTab = tab
@@ -455,14 +476,14 @@ fun AskHumanApp(
         BackHandler(
             enabled = (currentTab == AppTab.INBOX && selectedRequestId != null) ||
                 (currentTab == AppTab.AGENTS && (selectedTaskId != null || selectedAgent != null)) ||
-                (currentTab == AppTab.MACS && macsSubDestination != null) ||
+                (currentTab == AppTab.MACS && macsDetailTarget != null) ||
                 currentTab != AppTab.INBOX,
         ) {
             when {
                 currentTab == AppTab.INBOX && selectedRequestId != null -> selectedRequestId = null
                 currentTab == AppTab.AGENTS && selectedTaskId != null -> selectedTaskId = null
                 currentTab == AppTab.AGENTS && selectedAgent != null -> selectedAgent = null
-                currentTab == AppTab.MACS && macsSubDestination != null -> macsSubDestination = null
+                currentTab == AppTab.MACS && macsDetailTarget != null -> macsDetailTarget = null
                 currentTab != AppTab.INBOX -> currentTab = AppTab.INBOX
             }
         }
@@ -484,8 +505,16 @@ fun AskHumanApp(
             val isCompactDetailOpen = !useRail && (
                 (currentTab == AppTab.INBOX && selectedRequestId != null) ||
                     (currentTab == AppTab.AGENTS && (selectedAgent != null || selectedTaskId != null)) ||
-                    (currentTab == AppTab.MACS && macsSubDestination != null)
+                    (currentTab == AppTab.TODOS && isTodosDetailOpen) ||
+                    (currentTab == AppTab.HISTORY && isHistoryDetailOpen) ||
+                    (currentTab == AppTab.MACS && macsDetailTarget != null)
                 )
+            val showFloatingTabBar = !useRail && !isCompactDetailOpen
+            val floatingBarInset = if (showFloatingTabBar) {
+                FloatingPillTabBarDefaults.OverlayClearance
+            } else {
+                0.dp
+            }
             val showRootAwayStrip = !isCompactDetailOpen && engine.awayOverview.isGlobal
 
             val tabContent: @Composable (Modifier) -> Unit = { contentModifier ->
@@ -521,7 +550,7 @@ fun AskHumanApp(
                                     onOpenMacs = { currentTab = AppTab.MACS },
                                     onOpenTraffic = {
                                         currentTab = AppTab.MACS
-                                        macsSubDestination = MacsSubDestination.Traffic
+                                        macsDetailTarget = MacsDetailTarget.Traffic
                                     },
                                     onStartDemoMode = { container.enterDemoMode(MockScenario.DEMO) },
                                     onRequestPairMac = { showPairingSheet = true },
@@ -606,6 +635,7 @@ fun AskHumanApp(
                                 onPairMac = { showPairingSheet = true },
                                 showSidebarOverlay = showTodosOverlay,
                                 onDismissSidebarOverlay = { showTodosOverlay = false },
+                                onProjectOpenChanged = { isTodosDetailOpen = it },
                             )
                         }
 
@@ -616,147 +646,132 @@ fun AskHumanApp(
                                 onOpenTodoRef = openTodoRef,
                                 onOpenAgent = navigateToAgent,
                                 onOpenLink = handleLink,
+                                onSelectionChanged = { isHistoryDetailOpen = it != null },
                             )
                         }
 
                         AppTab.MACS -> {
-                            when (val sub = macsSubDestination) {
-                                is MacsSubDestination.Mac -> MacDetailScreen(
-                                    macId = sub.macId,
-                                    engine = engine,
-                                    backend = backend,
-                                    onBack = { macsSubDestination = null },
-                                    protocolDetails = settingsState.protocolDetailsByMacId[sub.macId],
-                                    backgroundServiceEnabled = settingsState.backgroundServiceEnabled,
-                                )
-                                MacsSubDestination.Traffic -> TrafficDetailScreen(
-                                    engine = engine,
-                                    backend = backend,
-                                    reminderStep = settingsState.trafficReminderStep,
-                                    onReminderStepChanged = { container.setTrafficReminderStep(it) },
-                                    onBack = { macsSubDestination = null },
-                                    trafficLedger = settingsState.trafficLedger,
-                                )
-                                MacsSubDestination.Settings -> SettingsScreen(
-                                    engine = engine,
-                                    backend = backend,
-                                    settings = settingsState,
-                                    callbacks = settingsCallbacks,
-                                    onBack = { macsSubDestination = null },
-                                )
-                                null -> MacsScreen(
-                                    engine = engine,
-                                    backend = backend,
-                                    settings = settingsState,
-                                    callbacks = settingsCallbacks,
-                                    onOpenMacDetail = { macId -> macsSubDestination = MacsSubDestination.Mac(macId) },
-                                    onOpenSettings = { macsSubDestination = MacsSubDestination.Settings },
-                                    onOpenTrafficDetail = { macsSubDestination = MacsSubDestination.Traffic },
-                                )
-                            }
+                            MacsScreen(
+                                engine = engine,
+                                backend = backend,
+                                settings = settingsState,
+                                callbacks = settingsCallbacks,
+                                selectedTarget = macsDetailTarget,
+                                onSelectTarget = { macsDetailTarget = it },
+                            )
                         }
-                    }
-
-                    // Persistent floating AwayStrip across all 5 root tabs.
-                    if (showRootAwayStrip) {
-                        InboxAwayStrip(
-                            away = engine.awayOverview,
-                            backend = backend,
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
                     }
                 }
             }
 
-            val navBarColors = NavigationBarItemDefaults.colors(
-                selectedIconColor = colors.accent,
-                selectedTextColor = colors.accent,
-                indicatorColor = colors.accent.copy(alpha = 0.14f),
-                unselectedIconColor = colors.secondaryForeground,
-                unselectedTextColor = colors.secondaryForeground,
-            )
             val navRailColors = NavigationRailItemDefaults.colors(
                 selectedIconColor = colors.accent,
                 selectedTextColor = colors.accent,
-                indicatorColor = colors.accent.copy(alpha = 0.14f),
+                indicatorColor = if (colors.isDark) {
+                    Color.White.copy(alpha = 0.13f)
+                } else {
+                    colors.accent.copy(alpha = 0.13f)
+                },
                 unselectedIconColor = colors.secondaryForeground,
                 unselectedTextColor = colors.secondaryForeground,
             )
 
-            if (useRail) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    NavigationRail(
-                        containerColor = colors.surface,
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .semantics { testTag = "app-nav-rail" },
-                    ) {
-                        Spacer(modifier = Modifier.weight(0.1f))
-                        for (tab in AppTab.entries) {
-                            val title = tabLabel(tab)
-                            val icon = tabIcon(tab)
-                            NavigationRailItem(
-                                selected = currentTab == tab,
-                                onClick = { onTabSelected(tab) },
-                                colors = navRailColors,
-                                icon = {
-                                    TabIconWithOptionalBadge(
-                                        icon = icon,
-                                        badgeCount = if (tab == AppTab.INBOX) inboxBadgeCount else 0,
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = title,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                modifier = Modifier.semantics { testTag = "tab-${tab.routeKey}" },
-                            )
+            CompositionLocalProvider(LocalFloatingTabBarInset provides floatingBarInset) {
+                if (useRail) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        NavigationRail(
+                            containerColor = colors.surface,
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .semantics { testTag = "app-nav-rail" },
+                        ) {
+                            Spacer(modifier = Modifier.weight(0.1f))
+                            for (tab in AppTab.entries) {
+                                val title = tabLabel(tab)
+                                val icon = tabIcon(tab)
+                                NavigationRailItem(
+                                    selected = currentTab == tab,
+                                    onClick = { onTabSelected(tab) },
+                                    colors = navRailColors,
+                                    icon = {
+                                        TabIconWithOptionalBadge(
+                                            icon = icon,
+                                            badgeCount = if (tab == AppTab.INBOX) inboxBadgeCount else 0,
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    modifier = Modifier.semantics { testTag = "tab-${tab.routeKey}" },
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
                         }
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                    tabContent(Modifier.weight(1f))
-                }
-            } else {
-                Scaffold(
-                    containerColor = colors.groupedBackground,
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    bottomBar = {
-                        if (!isCompactDetailOpen) {
-                            NavigationBar(
-                                containerColor = colors.surface,
-                                modifier = Modifier.semantics { testTag = "app-nav-bar" },
-                            ) {
-                                for (tab in AppTab.entries) {
-                                    val title = tabLabel(tab)
-                                    val icon = tabIcon(tab)
-                                    NavigationBarItem(
-                                        selected = currentTab == tab,
-                                        onClick = { onTabSelected(tab) },
-                                        colors = navBarColors,
-                                        icon = {
-                                            TabIconWithOptionalBadge(
-                                                icon = icon,
-                                                badgeCount = if (tab == AppTab.INBOX) inboxBadgeCount else 0,
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = title,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        },
-                                        modifier = Modifier.semantics { testTag = "tab-${tab.routeKey}" },
-                                    )
-                                }
+                        Box(
+                            modifier = Modifier
+                                .width(0.5.dp)
+                                .fillMaxHeight()
+                                .background(colors.separator),
+                        )
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            tabContent(Modifier.fillMaxSize())
+                            if (showRootAwayStrip) {
+                                InboxAwayStrip(
+                                    away = engine.awayOverview,
+                                    backend = backend,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding(),
+                                )
                             }
                         }
-                    },
-                ) { innerPadding ->
-                    tabContent(Modifier.padding(innerPadding))
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        tabContent(Modifier.fillMaxSize())
+
+                        if (showFloatingTabBar) {
+                            val tabItems = AppTab.entries.map { tab ->
+                                FloatingPillTabItem(
+                                    id = tab.routeKey,
+                                    label = tabLabel(tab),
+                                    icon = tabIcon(tab),
+                                    badgeCount = if (tab == AppTab.INBOX) inboxBadgeCount else 0,
+                                    testTag = "tab-${tab.routeKey}",
+                                )
+                            }
+                            FloatingPillTabBar(
+                                items = tabItems,
+                                selectedIndex = AppTab.entries.indexOf(currentTab).coerceAtLeast(0),
+                                onSelect = { index -> onTabSelected(AppTab.entries[index]) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .semantics { testTag = "app-nav-bar" },
+                            )
+                        }
+
+                        if (showRootAwayStrip) {
+                            InboxAwayStrip(
+                                away = engine.awayOverview,
+                                backend = backend,
+                                bottomPadding = if (showFloatingTabBar) 0.dp else 6.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(
+                                        bottom = if (showFloatingTabBar) {
+                                            FloatingPillTabBarDefaults.AwayStripBottomOffset
+                                        } else {
+                                            0.dp
+                                        },
+                                    ),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -915,7 +930,8 @@ fun AskHumanApp(
                     currentTab == AppTab.INBOX && selectedRequestId != null -> append("/request")
                     currentTab == AppTab.AGENTS && selectedTaskId != null -> append("/task")
                     currentTab == AppTab.AGENTS && selectedAgent != null -> append("/agent")
-                    currentTab == AppTab.MACS && macsSubDestination != null -> append("/detail")
+                    currentTab == AppTab.MACS && macsDetailTarget is MacsDetailTarget.Mac -> append("/mac")
+                    currentTab == AppTab.MACS && macsDetailTarget is MacsDetailTarget.Traffic -> append("/traffic")
                 }
             }
             DeveloperOverlayHost(
@@ -1189,18 +1205,31 @@ private fun TabIconWithOptionalBadge(
     icon: ImageVector,
     badgeCount: Int,
 ) {
-    if (badgeCount > 0) {
+    val colors = AskHumanTheme.colors
+    val badgeText = formatTabBadgeCount(badgeCount)
+    if (badgeText != null) {
         BadgedBox(
             badge = {
-                Badge {
-                    Text(if (badgeCount > 99) "99+" else badgeCount.toString())
+                Badge(
+                    containerColor = colors.danger,
+                    contentColor = Color.White,
+                ) {
+                    Text(badgeText)
                 }
             },
         ) {
-            Icon(imageVector = icon, contentDescription = null)
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(FloatingPillTabBarDefaults.IconSize),
+            )
         }
     } else {
-        Icon(imageVector = icon, contentDescription = null)
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(FloatingPillTabBarDefaults.IconSize),
+        )
     }
 }
 
@@ -1219,4 +1248,10 @@ private fun tabIcon(tab: AppTab): ImageVector = when (tab) {
     AppTab.TODOS -> Icons.Rounded.Checklist
     AppTab.HISTORY -> Icons.Rounded.History
     AppTab.MACS -> Icons.Rounded.Computer
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

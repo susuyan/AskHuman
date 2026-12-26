@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
@@ -557,7 +557,7 @@ fun QuickTodoView(
                     AHCard(padding = 0.dp) {
                         choices.forEachIndexed { idx, choice ->
                             if (idx > 0) {
-                                HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+                                AHInsetDivider(startIndent = 48.dp)
                             }
                             val enabled = choice.availability == TodoSourceChoice.Availability.AVAILABLE
                             val title = choice.title ?: stringResource(DesignR.string.icloud)

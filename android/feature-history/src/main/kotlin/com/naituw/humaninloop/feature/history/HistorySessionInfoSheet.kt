@@ -26,7 +26,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
@@ -293,7 +293,7 @@ fun HistorySessionInfoSheet(
 
                         val reportedMs = info.reportedAt
                         if (reportedMs != null && reportedMs > 0L) {
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                            AHInsetDivider(startIndent = 0.dp)
                             Text(
                                 text = stringResource(
                                     DesignR.string.reported_arg,
@@ -321,7 +321,7 @@ fun HistorySessionInfoSheet(
                             )
                         }
                         if (workspace != null && sessionId != null) {
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                            AHInsetDivider(startIndent = 0.dp)
                         }
                         if (sessionId != null) {
                             CopyableSessionField(
@@ -348,7 +348,7 @@ fun HistorySessionInfoSheet(
                         )
                         visibleRows.forEachIndexed { idx, row ->
                             if (idx > 0) {
-                                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                                AHInsetDivider(startIndent = 0.dp)
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(
@@ -439,7 +439,7 @@ fun HistorySessionInfoSheet(
                         }
                     }
                     if (liveAgentKey != null && onOpenSessionHistory != null) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                        AHInsetDivider(startIndent = 12.dp)
                     }
                     if (onOpenSessionHistory != null) {
                         Row(

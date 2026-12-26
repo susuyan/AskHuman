@@ -63,8 +63,24 @@ data class MacProtocolDetails(
 )
 
 /**
- * Immutable preference and host state bundle consumed by [MacsScreen], [SettingsScreen],
- * and [TrafficDetailScreen].
+ * Canonical section order rendered on the unified [MacsScreen] tab, matching iOS `MacsScreen.swift`
+ * (Paired Macs, Notifications, Appearance, General, Quick Replies, Device Identity, Developer,
+ * compact Data Usage, and About) with zero duplicate Settings push screen.
+ */
+enum class MacsTabSection(val key: String) {
+    PAIRED_MACS("paired-macs"),
+    BACKGROUND_NOTIFICATIONS("background-notifications"),
+    APPEARANCE("appearance"),
+    GENERAL("general"),
+    QUICK_REPLIES("quick-replies"),
+    DEVICE_IDENTITY("device-identity"),
+    DEVELOPER("developer"),
+    DATA_USAGE("data-usage"),
+    ABOUT("about"),
+}
+
+/**
+ * Immutable preference and host state bundle consumed by [MacsScreen] and [TrafficDetailScreen].
  */
 @Immutable
 data class MacsSettingsState(

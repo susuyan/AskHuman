@@ -14,11 +14,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DesktopAccessDisabled
@@ -36,19 +36,16 @@ import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,28 +57,31 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
-import com.naituw.humaninloop.design.AskHumanRadii
+import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHInsetDivider
+import com.naituw.humaninloop.design.AHRootTopHeader
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.DeviceIconRegistry
 import com.naituw.humaninloop.design.EmptyStateView
+import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.LocalIsSidebarOverlay
 import com.naituw.humaninloop.design.NoticeBanner
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.SkeletonRows
-import com.naituw.humaninloop.design.SyncTitle
+import com.naituw.humaninloop.design.computeContentBottomClearanceDp
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AppStore
 import com.naituw.humaninloop.engine.AppUiSnapshot
 import com.naituw.humaninloop.engine.EngineState
@@ -160,27 +160,18 @@ fun InboxScreen(
     val effectiveClosedTraffic = closedTrafficReminder ?: localClosedTraffic
     val hasPairedMacs = engine.macs.isNotEmpty()
     val away = engine.awayOverview
+    val listState = rememberLazyListState()
+    val isListScrolled = rememberIsHeaderScrolled(listState)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.groupedBackground,
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    if (hasPairedMacs) {
-                        SyncTitle(
-                            title = stringResource(DesignR.string.inbox),
-                            syncState = mapSyncStatus(engine.syncStatus),
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(DesignR.string.inbox),
-                            color = colors.heading,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                    }
-                },
-                navigationIcon = {
+            AHRootTopHeader(
+                title = stringResource(DesignR.string.inbox),
+                isScrolled = hasPairedMacs && isListScrolled,
+                syncState = if (hasPairedMacs) mapSyncStatus(engine.syncStatus) else null,
+                actions = {
                     if (hasPairedMacs) {
                         InboxFilterMenu(
                             filter = snapshot.filter,
@@ -188,8 +179,6 @@ fun InboxScreen(
                             onSelectFilter = { store.setFilter(it) },
                         )
                     }
-                },
-                actions = {
                     if (hasPairedMacs && (away.canStart || away.isGlobal)) {
                         AwayToolbarButton(
                             away = away,
@@ -197,28 +186,14 @@ fun InboxScreen(
                             onOpenStartSheet = { showAwaySheet = true },
                         )
                     }
-                    IconButton(
-                        onClick = openPairing,
-                        modifier = Modifier.semantics { testTag = "inbox-pair-mac" },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = stringResource(R.string.inbox_add_mac),
-                            tint = colors.foreground,
-                        )
-                    }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.groupedBackground,
-                    scrolledContainerColor = colors.surface,
-                ),
             )
         },
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding()),
         ) {
             if (!hasPairedMacs) {
                 OnboardingScreen(
@@ -228,8 +203,10 @@ fun InboxScreen(
             } else {
                 InboxListContent(
                     snapshot = snapshot,
+                    listState = listState,
                     selectedRowId = selectedRowId,
                     isSidebarMode = isSidebarMode,
+                    navBarBottomPadding = innerPadding.calculateBottomPadding(),
                     trafficReminderStep = trafficReminderStep,
                     closedTrafficReminder = effectiveClosedTraffic,
                     onRefresh = { store.backend.refresh() },
@@ -319,8 +296,10 @@ fun InboxScreen(
 @Composable
 private fun InboxListContent(
     snapshot: AppUiSnapshot,
+    listState: LazyListState,
     selectedRowId: String?,
     isSidebarMode: Boolean,
+    navBarBottomPadding: Dp,
     trafficReminderStep: TrafficReminderStep,
     closedTrafficReminder: ClosedTrafficReminder?,
     onRefresh: suspend () -> Unit,
@@ -372,7 +351,12 @@ private fun InboxListContent(
     val filter = snapshot.filter
     val filterActive = filter.isActive()
     val groups = snapshot.groups
-    val bottomInset = if (engine.awayOverview.isGlobal) 112.dp else 20.dp
+    val floatingBarInset = LocalFloatingTabBarInset.current
+    val bottomInset = navBarBottomPadding + computeContentBottomClearanceDp(
+        floatingBarInsetDp = floatingBarInset.value,
+        awayStripVisible = engine.awayOverview.isGlobal,
+        extraPaddingDp = 20f,
+    ).dp
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -387,10 +371,11 @@ private fun InboxListContent(
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .semantics { testTag = "inbox-list" },
-            contentPadding = PaddingValues(top = 8.dp, bottom = bottomInset),
+            contentPadding = PaddingValues(top = 6.dp, bottom = bottomInset),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (filterActive) {
@@ -499,21 +484,13 @@ private fun InboxGroupCard(
     onEditSessionMark: ((InboxItem) -> Unit)?,
     onClearSessionMark: ((InboxItem) -> Unit)?,
 ) {
-    val colors = AskHumanTheme.colors
-    val cardShape = RoundedCornerShape(AskHumanRadii.card)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = AskHumanSpacing.pageMargin)
-            .clip(cardShape)
-            .background(colors.secondaryGroupedBackground, cardShape),
+    AHCard(
+        modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin),
+        padding = 0.dp,
     ) {
         group.rows.forEachIndexed { index, row ->
             if (index > 0) {
-                HorizontalDivider(
-                    color = colors.separator,
-                    modifier = Modifier.padding(start = 62.dp, end = 14.dp),
-                )
+                AHInsetDivider(startIndent = 64.dp)
             }
             SwipeableInboxRow(
                 row = row,
@@ -642,19 +619,13 @@ fun InboxFilterMenu(
     val filterLabel = stringResource(DesignR.string.filter)
 
     Box(modifier = modifier) {
-        IconButton(
+        AHGlassIconButton(
+            icon = if (active) Icons.Rounded.FilterList else Icons.Outlined.FilterList,
+            contentDescription = filterLabel,
             onClick = { expanded = true },
-            modifier = Modifier.semantics {
-                testTag = "filter-menu"
-                contentDescription = filterLabel
-            },
-        ) {
-            Icon(
-                imageVector = if (active) Icons.Rounded.FilterList else Icons.Outlined.FilterList,
-                contentDescription = null,
-                tint = if (active) colors.accent else colors.foreground,
-            )
-        }
+            active = active,
+            modifier = Modifier.semantics { testTag = "filter-menu" },
+        )
 
         DropdownMenu(
             expanded = expanded,

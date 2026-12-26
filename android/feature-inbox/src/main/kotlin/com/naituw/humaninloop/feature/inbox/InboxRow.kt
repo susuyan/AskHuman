@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DarkMode
@@ -169,7 +167,7 @@ fun InboxRow(
                         null
                     },
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
                 .semantics { testTag = rowTag },
         ) {
             innerContent()
@@ -340,7 +338,7 @@ private fun InboxRowContent(
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -363,6 +361,14 @@ private fun InboxRowContent(
                     if (mark != null && mark.label.isNotEmpty()) {
                         MarkLabelPill(mark = mark)
                     }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (row.isGroup && row.question != null) {
+                        AttachedNoteCounts(row = row)
+                    }
                     if (urgentAttention) {
                         AttentionBell(
                             requiresHumanAttention = true,
@@ -370,15 +376,12 @@ private fun InboxRowContent(
                             size = 14.dp,
                         )
                     }
-                    if (row.isGroup && row.question != null) {
-                        AttachedNoteCounts(row = row)
-                    }
+                    RelativeTimeText(
+                        epochMillis = displayed.createdAtMs,
+                        color = colors.secondaryForeground,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    )
                 }
-                RelativeTimeText(
-                    epochMillis = displayed.createdAtMs,
-                    color = colors.secondaryForeground,
-                    style = MaterialTheme.typography.labelMedium,
-                )
             }
 
             if (preview.isNotEmpty()) {
@@ -433,13 +436,13 @@ private fun InlineCountBadge(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(13.dp),
+            modifier = Modifier.size(12.5.dp),
         )
         Text(
             text = count.toString(),
@@ -465,7 +468,7 @@ private fun InboxRowStatusAndChips(
     if (row.isGroup) {
         val showChips = row.question == null || flags.isNotEmpty() || row.isSending || row.hasFailure
         if (!showChips) return
-        FlowChipRow {
+        FlowChipRow(modifier = Modifier.padding(top = 1.dp)) {
             if (row.question != null) {
                 for (flag in flags) {
                     AHChip(text = flag.label, icon = flag.icon, tint = flag.tint, fill = flag.fill)
@@ -508,7 +511,7 @@ private fun InboxRowStatusAndChips(
                 tint = colors.danger,
             )
             RequestState.Pending -> if (flags.isNotEmpty()) {
-                FlowChipRow {
+                FlowChipRow(modifier = Modifier.padding(top = 1.dp)) {
                     for (flag in flags) {
                         AHChip(text = flag.label, icon = flag.icon, tint = flag.tint, fill = flag.fill)
                     }

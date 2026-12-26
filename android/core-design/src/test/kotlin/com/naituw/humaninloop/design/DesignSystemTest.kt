@@ -1,6 +1,9 @@
 package com.naituw.humaninloop.design
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.naituw.humaninloop.protocol.SessionMarkVocab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -166,5 +169,237 @@ class DesignSystemTest {
         val now = 1_700_000_000_000L
         assertEquals("now", formatRelativeTime(epochMillis = now, nowMillis = now, nowLabel = "now"))
         assertEquals("now", formatRelativeTime(epochMillis = now - 44_000L, nowMillis = now, nowLabel = "now"))
+    }
+
+    @Test
+    fun floatingPillTabBarBadgeFormattingCapsAt99Plus() {
+        assertNull(formatTabBadgeCount(-5))
+        assertNull(formatTabBadgeCount(0))
+        assertEquals("1", formatTabBadgeCount(1))
+        assertEquals("9", formatTabBadgeCount(9))
+        assertEquals("99", formatTabBadgeCount(99))
+        assertEquals("99+", formatTabBadgeCount(100))
+        assertEquals("99+", formatTabBadgeCount(1234))
+    }
+
+    @Test
+    fun floatingPillTabBarIndicatorGeometryDividesSlotsAndClampsSelection() {
+        val first = computeTabIndicatorGeometry(innerWidthDp = 360f, tabCount = 5, selectedIndex = 0)
+        assertEquals(72f, first.slotWidthDp, 0.001f)
+        assertEquals(0f, first.offsetXDp, 0.001f)
+
+        val middle = computeTabIndicatorGeometry(innerWidthDp = 360f, tabCount = 5, selectedIndex = 2)
+        assertEquals(72f, middle.slotWidthDp, 0.001f)
+        assertEquals(144f, middle.offsetXDp, 0.001f)
+
+        val last = computeTabIndicatorGeometry(innerWidthDp = 360f, tabCount = 5, selectedIndex = 4)
+        assertEquals(72f, last.slotWidthDp, 0.001f)
+        assertEquals(288f, last.offsetXDp, 0.001f)
+
+        // Out-of-range selections clamp cleanly into valid slot bounds.
+        assertEquals(0f, computeTabIndicatorGeometry(360f, 5, -3).offsetXDp, 0.001f)
+        assertEquals(288f, computeTabIndicatorGeometry(360f, 5, 99).offsetXDp, 0.001f)
+
+        // Degenerate dimensions or empty tab lists produce zero geometry.
+        assertEquals(TabIndicatorGeometry(0f, 0f), computeTabIndicatorGeometry(360f, 0, 0))
+        assertEquals(TabIndicatorGeometry(0f, 0f), computeTabIndicatorGeometry(0f, 5, 1))
+        assertEquals(TabIndicatorGeometry(0f, 0f), computeTabIndicatorGeometry(-20f, 5, 1))
+    }
+
+    @Test
+    fun floatingPillTabBarSelectionAndClearanceCalculations() {
+        assertEquals(
+            80f,
+            FloatingPillTabBarDefaults.OverlayClearance.value,
+            0.001f,
+        )
+        assertEquals(
+            80f,
+            FloatingPillTabBarDefaults.AwayStripBottomOffset.value,
+            0.001f,
+        )
+        assertEquals(
+            100f,
+            computeContentBottomClearanceDp(
+                floatingBarInsetDp = FloatingPillTabBarDefaults.OverlayClearance.value,
+                awayStripVisible = false,
+                extraPaddingDp = 20f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            168f,
+            computeContentBottomClearanceDp(
+                floatingBarInsetDp = FloatingPillTabBarDefaults.OverlayClearance.value,
+                awayStripVisible = true,
+                extraPaddingDp = 20f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            20f,
+            computeContentBottomClearanceDp(
+                floatingBarInsetDp = 0f,
+                awayStripVisible = false,
+                extraPaddingDp = 20f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            88f,
+            computeContentBottomClearanceDp(
+                floatingBarInsetDp = 0f,
+                awayStripVisible = true,
+                extraPaddingDp = 20f,
+            ),
+            0.001f,
+        )
+        assertEquals(0, resolveSelectedTabIndex(emptyList(), "inbox"))
+    }
+
+    @Test
+    fun glassHeaderDefaultsGeometryMaintainsTouchTargetsAnd8DpVisualGap() {
+        assertEquals(36.dp, GlassHeaderDefaults.IconButtonVisualSize)
+        assertEquals(44.dp, GlassHeaderDefaults.IconButtonTouchTarget)
+        assertEquals(36.dp, GlassHeaderDefaults.ActionPillHeight)
+        assertEquals(8.dp, GlassHeaderDefaults.VisualActionSpacing)
+        assertEquals(0.dp, GlassHeaderDefaults.ActionSlotSpacing)
+        assertEquals(12.dp, GlassHeaderDefaults.GlassEdgePadding)
+        // Outer edge padding (12dp) + half of touch-to-visual delta (4dp) aligns pills to 16dp page margin.
+        val insetPerSide = (GlassHeaderDefaults.IconButtonTouchTarget - GlassHeaderDefaults.IconButtonVisualSize) / 2
+        assertEquals(AskHumanSpacing.pageMargin, GlassHeaderDefaults.GlassEdgePadding + insetPerSide)
+        // Adjacent 44dp touch boxes leave 4dp + 4dp = 8dp visual spacing between 36dp pills.
+        assertEquals(
+            GlassHeaderDefaults.VisualActionSpacing,
+            GlassHeaderDefaults.ActionSlotSpacing + insetPerSide * 2,
+        )
+    }
+
+    @Test
+    fun glassIconButtonPaletteCoversLightDarkActiveAndDisabledStates() {
+        val lightInactive = resolveGlassIconButtonPalette(AskHumanLightColors, active = false, enabled = true)
+        assertEquals(Color(0xE8FFFFFF), lightInactive.baseFill)
+        assertNull(lightInactive.tintOverlay)
+        assertEquals(Color.White.copy(alpha = 0.92f), lightInactive.borderTop)
+        assertEquals(Color.Black.copy(alpha = 0.09f), lightInactive.borderBottom)
+        assertEquals(AskHumanLightColors.heading, lightInactive.contentColor)
+        assertEquals(4f, lightInactive.shadowElevationDp, 0.001f)
+
+        val darkInactive = resolveGlassIconButtonPalette(AskHumanDarkColors, active = false, enabled = true)
+        assertEquals(Color(0xD8242428), darkInactive.baseFill)
+        assertNull(darkInactive.tintOverlay)
+        assertEquals(Color.White.copy(alpha = 0.18f), darkInactive.borderTop)
+        assertEquals(Color.White.copy(alpha = 0.06f), darkInactive.borderBottom)
+        assertEquals(AskHumanDarkColors.heading, darkInactive.contentColor)
+        assertEquals(4f, darkInactive.shadowElevationDp, 0.001f)
+
+        val lightActive = resolveGlassIconButtonPalette(AskHumanLightColors, active = true, enabled = true)
+        assertEquals(AskHumanLightColors.accent.copy(alpha = 0.16f), lightActive.tintOverlay)
+        assertEquals(AskHumanLightColors.accent, lightActive.contentColor)
+
+        val darkAwayActive = resolveGlassIconButtonPalette(
+            colors = AskHumanDarkColors,
+            active = true,
+            enabled = true,
+            activeTint = AskHumanDarkColors.awayTint,
+        )
+        assertEquals(AskHumanDarkColors.awayTint.copy(alpha = 0.16f), darkAwayActive.tintOverlay)
+        assertEquals(AskHumanDarkColors.awayTint, darkAwayActive.contentColor)
+
+        val disabled = resolveGlassIconButtonPalette(AskHumanLightColors, active = false, enabled = false)
+        assertEquals(0f, disabled.shadowElevationDp, 0.001f)
+        assertEquals(GlassHeaderDefaults.DisabledContentAlpha, disabled.contentColor.alpha, 0.005f)
+    }
+
+    @Test
+    fun headerSurfaceAndFrostedBottomBarPalettesMatchLightAndDarkSpecs() {
+        val lightHeader = resolveHeaderSurfacePalette(AskHumanLightColors)
+        assertEquals(AskHumanLightColors.groupedBackground, lightHeader.atTopFill)
+        assertNotEquals(lightHeader.atTopFill, lightHeader.scrolledFill)
+
+        val darkHeader = resolveHeaderSurfacePalette(AskHumanDarkColors)
+        assertEquals(AskHumanDarkColors.groupedBackground, darkHeader.atTopFill)
+        assertNotEquals(darkHeader.atTopFill, darkHeader.scrolledFill)
+
+        val lightBottom = resolveFrostedBottomBarPalette(AskHumanLightColors)
+        assertEquals(Color(0xF4FFFFFF), lightBottom.fill)
+        assertEquals(Color.Black.copy(alpha = 0.08f), lightBottom.topBorder)
+
+        val darkBottom = resolveFrostedBottomBarPalette(AskHumanDarkColors)
+        assertEquals(Color(0xF016161A), darkBottom.fill)
+        assertEquals(Color.White.copy(alpha = 0.14f), darkBottom.topBorder)
+    }
+
+    @Test
+    fun rootHeaderTitleStyleInterpolatesLargeToInlineAndClamps() {
+        val large = resolveRootHeaderTitleStyle(0f)
+        assertEquals(28.sp, large.fontSize)
+        assertEquals(FontWeight.Bold, large.fontWeight)
+        assertEquals((-0.4).sp, large.letterSpacing)
+
+        val inline = resolveRootHeaderTitleStyle(1f)
+        assertEquals(18.sp, inline.fontSize)
+        assertEquals(FontWeight.SemiBold, inline.fontWeight)
+        assertEquals(0.sp, inline.letterSpacing)
+
+        val mid = resolveRootHeaderTitleStyle(0.5f)
+        assertEquals(23.sp, mid.fontSize)
+        assertEquals(FontWeight.SemiBold, mid.fontWeight)
+        assertEquals((-0.2).sp, mid.letterSpacing)
+
+        assertEquals(large, resolveRootHeaderTitleStyle(-1f))
+        assertEquals(inline, resolveRootHeaderTitleStyle(2f))
+    }
+
+    @Test
+    fun headerScrollDetectionAndGlassBadgeFormatting() {
+        assertFalse(isHeaderScrolledForOffset(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0))
+        assertFalse(isHeaderScrolledForOffset(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 8))
+        assertTrue(isHeaderScrolledForOffset(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 9))
+        assertTrue(isHeaderScrolledForOffset(firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 0))
+        assertTrue(isHeaderScrolledForOffset(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 1, thresholdPx = 0))
+
+        assertNull(formatGlassBadgeCount(0))
+        assertNull(formatGlassBadgeCount(-3))
+        assertEquals("4", formatGlassBadgeCount(4))
+        assertEquals("99", formatGlassBadgeCount(99))
+        assertEquals("99+", formatGlassBadgeCount(100))
+    }
+
+    @Test
+    fun cardRadiiAndDarkLightBorderRhythm() {
+        assertEquals(18.dp, AskHumanRadii.card)
+        assertNull(resolveCardBorderColor(AskHumanLightColors, tint = null))
+        assertEquals(Color.White.copy(alpha = 0.08f), resolveCardBorderColor(AskHumanDarkColors, tint = null))
+        assertEquals(
+            AskHumanLightColors.accent.copy(alpha = 0.24f),
+            resolveCardBorderColor(AskHumanLightColors, tint = AskHumanLightColors.accent),
+        )
+        assertEquals(
+            AskHumanDarkColors.awayTint.copy(alpha = 0.24f),
+            resolveCardBorderColor(AskHumanDarkColors, tint = AskHumanDarkColors.awayTint),
+        )
+    }
+
+    @Test
+    fun awayStripPaletteMatchesFrostedTealLightAndDarkSpecs() {
+        val light = resolveAwayStripPalette(isDark = false)
+        assertEquals(Color(0xF2E6F7FA), light.fill)
+        assertEquals(Color(0x9906B6D4), light.borderTop)
+        assertEquals(Color(0x440891B2), light.borderBottom)
+        assertEquals(10f, light.shadowElevationDp, 0.001f)
+        assertEquals(Color(0xFF0E5A6D), light.iconTint)
+        assertEquals(Color(0xFF0E5A6D), light.titleColor)
+        assertEquals(Color(0xFF0E7490), light.endButtonFill)
+        assertEquals(Color.White, light.endButtonContent)
+
+        val dark = resolveAwayStripPalette(isDark = true)
+        assertEquals(Color(0xEB0E2329), dark.fill)
+        assertEquals(Color(0x662DD4BF), dark.borderTop)
+        assertEquals(Color(0x222DD4BF), dark.borderBottom)
+        assertEquals(12f, dark.shadowElevationDp, 0.001f)
+        assertEquals(Color(0xFF5EEAD4), dark.iconTint)
+        assertEquals(Color(0xFF14B8A6), dark.endButtonFill)
+        assertEquals(Color(0xFF042F2E), dark.endButtonContent)
     }
 }

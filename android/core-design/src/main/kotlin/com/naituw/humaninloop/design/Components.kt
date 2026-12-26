@@ -68,8 +68,20 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 /**
+ * Resolves the optional hairline border color for [AHCard]: tinted cards keep a 24% tint outline,
+ * untinted Dark-mode cards get a crisp `White 8%` hairline against the OLED black canvas, and
+ * untinted Light-mode cards render flat `#FFFFFF` on `#F2F2F7` with no border or drop shadow.
+ */
+fun resolveCardBorderColor(colors: AskHumanColors, tint: Color?): Color? = when {
+    tint != null -> tint.copy(alpha = 0.24f)
+    colors.isDark -> Color.White.copy(alpha = 0.08f)
+    else -> null
+}
+
+/**
  * Rounded grouped-surface card matching iOS `View.card(padding:tint:)`:
- * `16.dp` corner radius, `14.dp` default padding, optional 9% tint fill + 24% tint border.
+ * `18.dp` corner radius, `14.dp` default padding, optional 9% tint fill + 24% tint border, crisp
+ * `0.5.dp` `White 8%` hairline in Dark mode, and clean flat `#FFFFFF` on `#F2F2F7` in Light mode.
  */
 @Composable
 fun AHCard(
@@ -80,12 +92,14 @@ fun AHCard(
 ) {
     val colors = AskHumanTheme.colors
     val shape = RoundedCornerShape(AskHumanRadii.card)
-    val borderMod = if (tint != null) {
-        Modifier
+    val borderColor = resolveCardBorderColor(colors = colors, tint = tint)
+    val borderMod = when {
+        tint != null -> Modifier
             .background(tint.copy(alpha = 0.09f), shape)
-            .border(width = 1.dp, color = tint.copy(alpha = 0.24f), shape = shape)
-    } else {
-        Modifier
+            .border(width = 1.dp, color = borderColor ?: tint.copy(alpha = 0.24f), shape = shape)
+        borderColor != null -> Modifier
+            .border(width = 0.5.dp, color = borderColor, shape = shape)
+        else -> Modifier
     }
 
     Column(
@@ -96,6 +110,26 @@ fun AHCard(
             .then(borderMod)
             .padding(padding),
         content = content,
+    )
+}
+
+/**
+ * Crisp `0.5.dp` inset hairline divider using `colors.separator`, matching iOS grouped list row
+ * separation rhythm.
+ */
+@Composable
+fun AHInsetDivider(
+    startIndent: Dp = 16.dp,
+    modifier: Modifier = Modifier,
+    endIndent: Dp = 0.dp,
+    color: Color = AskHumanTheme.colors.separator,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = startIndent, end = endIndent)
+            .height(0.5.dp)
+            .background(color),
     )
 }
 

@@ -1,8 +1,5 @@
 package com.naituw.humaninloop.feature.macssettings
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,30 +14,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.DataUsage
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -59,6 +48,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHDetailTopHeader
+import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
@@ -66,6 +58,7 @@ import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.DeviceIconRegistry
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.SectionHeader
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.RemoteBackend
@@ -80,12 +73,10 @@ import java.util.Date
 import com.naituw.humaninloop.design.R as DesignR
 
 /**
- * Inline traffic section rendered inside [MacsScreen] and [SettingsScreen]:
- * - Monthly Data Use Reminder step picker (`Off` / `1 GB` / `2 GB` / `5 GB` / `10 GB`, 80% & 100%)
- * - Monthly multi-device broker traffic total + Refresh button (`backend.refreshTraffic`)
- * - Rolling 30-day broker + asset TX/RX breakdown (from [TrafficLedger])
- * - Expandable per-device usage and local phone usage breakdowns
- * - Optional navigation link to full [TrafficDetailScreen]
+ * Compact Data Usage summary card rendered inline on [MacsScreen]:
+ * - Monthly multi-device message traffic total & device count + Refresh action
+ * - Monthly Data Use Reminder step picker (`Off` / `1 GB` / `2 GB` / `5 GB` / `10 GB`) + threshold progress
+ * - Single-tap drill-down row opening [TrafficDetailScreen] for rolling 30-day & per-device breakdowns
  */
 @Composable
 fun TrafficSection(
@@ -94,23 +85,11 @@ fun TrafficSection(
     onReminderStepChanged: (TrafficReminderStep) -> Unit,
     onRefreshTraffic: () -> Unit,
     modifier: Modifier = Modifier,
-    trafficLedger: TrafficLedger? = null,
     refreshing: Boolean = false,
     onOpenDetail: (() -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
-    var devicesExpanded by remember { mutableStateOf(false) }
-    var phoneExpanded by remember { mutableStateOf(false) }
-
     val brokerTraffic = engine.brokerTraffic
-    val brokerId = engine.brokerHost?.let(TrafficRecord::brokerId) ?: brokerTraffic?.broker
-    val rolling = remember(trafficLedger, brokerId) {
-        if (trafficLedger != null && brokerId != null) {
-            trafficLedger.rollingSummary(broker = brokerId, days = 30)
-        } else {
-            null
-        }
-    }
     val hasCompleteHistory = remember(brokerTraffic) {
         hasCompleteMonthlyHistory(brokerTraffic?.month, brokerTraffic?.records.orEmpty())
     }
@@ -121,217 +100,129 @@ fun TrafficSection(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // 1. Traffic reminder step picker card.
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SectionHeader(
-                title = stringResource(DesignR.string.data_use_reminders),
-                icon = Icons.Rounded.DataUsage,
-            )
-            AHCard {
-                TrafficReminderStepRow(
-                    selected = reminderStep,
-                    onSelect = onReminderStepChanged,
+        SectionHeader(
+            title = stringResource(R.string.ms_traffic_details),
+            icon = Icons.Rounded.DataUsage,
+            trailing = {
+                TrafficRefreshButton(
+                    refreshing = refreshing,
+                    onClick = onRefreshTraffic,
                 )
-                if (reminderStep != TrafficReminderStep.OFF) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TrafficThresholdProgress(
-                        usedBytes = brokerTraffic?.totalBytes ?: engine.traffic?.totalBytes ?: 0L,
-                        step = reminderStep,
-                        due = reminderDue,
-                    )
-                }
-            }
-            Text(
-                text = stringResource(DesignR.string.the_inbox_says_so_when_this_months_use_gets_close_b80f4f),
-                color = colors.secondaryForeground,
-                style = AskHumanTextStyles.footnote,
-                modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin),
-            )
-        }
-
-        // 2. This month + Rolling 30-day + Per-device summary card.
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SectionHeader(
-                title = stringResource(DesignR.string.this_month),
-                trailing = {
-                    TrafficRefreshButton(
-                        refreshing = refreshing,
-                        onClick = onRefreshTraffic,
-                    )
-                },
-            )
-            AHCard {
-                if (brokerTraffic != null) {
-                    TrafficKeyValueRow(
-                        label = stringResource(DesignR.string.recorded_devices),
-                        value = brokerTraffic.records.size.toString(),
-                    )
-                    HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
-                    TrafficKeyValueRow(
-                        label = stringResource(DesignR.string.recorded_message_traffic),
-                        value = TrafficByteFormatter.format(brokerTraffic.totalBytes),
-                        emphasize = true,
-                    )
-                    if (!hasCompleteHistory) {
-                        Text(
-                            text = stringResource(DesignR.string.this_months_record_is_incomplete),
-                            color = colors.secondaryForeground,
-                            style = AskHumanTextStyles.footnote,
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    }
-
-                    // Expandable per-device breakdown.
-                    HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
-                    ExpandableHeaderRow(
-                        title = stringResource(DesignR.string.usage_by_device),
-                        expanded = devicesExpanded,
-                        onToggle = { devicesExpanded = !devicesExpanded },
-                    )
-                    AnimatedVisibility(visible = devicesExpanded) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            val syncedAt = trafficLedger?.syncedAt.orEmpty()
-                            for (record in brokerTraffic.records) {
-                                DeviceTrafficRecordRow(
-                                    record = record,
-                                    macs = engine.macs,
-                                    syncedAtMs = syncedAt[record.key],
-                                )
-                            }
-                        }
-                    }
-                } else {
+            },
+        )
+        AHCard {
+            if (brokerTraffic != null) {
+                TrafficKeyValueRow(
+                    label = stringResource(DesignR.string.recorded_message_traffic),
+                    value = TrafficByteFormatter.format(brokerTraffic.totalBytes),
+                    emphasize = true,
+                )
+                AHInsetDivider(startIndent = 0.dp)
+                TrafficKeyValueRow(
+                    label = stringResource(DesignR.string.recorded_devices),
+                    value = brokerTraffic.records.size.toString(),
+                )
+                if (!hasCompleteHistory) {
                     Text(
-                        text = stringResource(DesignR.string.waiting_for_mac_usage),
+                        text = stringResource(DesignR.string.this_months_record_is_incomplete),
                         color = colors.secondaryForeground,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = AskHumanTextStyles.footnote,
                         modifier = Modifier.padding(vertical = 4.dp),
                     )
                 }
+            } else {
+                Text(
+                    text = stringResource(DesignR.string.waiting_for_mac_usage),
+                    color = colors.secondaryForeground,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
 
-                // Older Macs without trafficUsage capability.
-                val legacyMacs = engine.macs.filter { !it.caps.trafficUsage }
-                for (mac in legacyMacs) {
-                    HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+            // Older Macs without trafficUsage capability.
+            val legacyMacs = engine.macs.filter { !it.caps.trafficUsage }
+            for (mac in legacyMacs) {
+                AHInsetDivider(startIndent = 0.dp)
+                Text(
+                    text = stringResource(DesignR.string.update_arg_to_include_its_usage, mac.name),
+                    color = colors.secondaryForeground,
+                    style = AskHumanTextStyles.footnote,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            }
+
+            if (engine.trafficStorageIssue) {
+                AHInsetDivider(startIndent = 0.dp)
+                Row(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = colors.warning,
+                        modifier = Modifier.size(16.dp),
+                    )
                     Text(
-                        text = stringResource(DesignR.string.update_arg_to_include_its_usage, mac.name),
-                        color = colors.secondaryForeground,
+                        text = stringResource(DesignR.string.traffic_could_not_be_saved_the_estimate_may_be_013eb9),
+                        color = colors.warningInk,
                         style = AskHumanTextStyles.footnote,
-                        modifier = Modifier.padding(vertical = 6.dp),
                     )
-                }
-
-                // Rolling 30-day compact summary when TrafficLedger is available.
-                if (rolling != null && (rolling.totalWireBytes > 0L || rolling.totalAssetBytes > 0L)) {
-                    HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
-                    TrafficKeyValueRow(
-                        label = stringResource(R.string.ms_traffic_rolling_30d),
-                        value = TrafficByteFormatter.format(rolling.totalWireBytes),
-                    )
-                }
-
-                // Expandable "This phone" local traffic counters.
-                engine.traffic?.let { phoneStats ->
-                    HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
-                    ExpandableHeaderRow(
-                        title = stringResource(DesignR.string.this_phone),
-                        expanded = phoneExpanded,
-                        onToggle = { phoneExpanded = !phoneExpanded },
-                    )
-                    AnimatedVisibility(visible = phoneExpanded) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            TrafficKeyValueRow(
-                                label = stringResource(DesignR.string.sent),
-                                value = TrafficByteFormatter.format(phoneStats.bytesOut),
-                            )
-                            TrafficKeyValueRow(
-                                label = stringResource(DesignR.string.received),
-                                value = TrafficByteFormatter.format(phoneStats.bytesIn),
-                            )
-                            TrafficKeyValueRow(
-                                label = stringResource(DesignR.string.messages),
-                                value = phoneStats.totalMsgs.toString(),
-                            )
-                        }
-                    }
-                }
-
-                if (engine.trafficStorageIssue) {
-                    HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
-                    Row(
-                        modifier = Modifier.padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Warning,
-                            contentDescription = null,
-                            tint = colors.warning,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = stringResource(DesignR.string.traffic_could_not_be_saved_the_estimate_may_be_013eb9),
-                            color = colors.warningInk,
-                            style = AskHumanTextStyles.footnote,
-                        )
-                    }
-                }
-
-                if (onOpenDetail != null) {
-                    HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-                            .clickable(onClick = onOpenDetail)
-                            .padding(vertical = 6.dp)
-                            .semantics { testTag = "traffic-open-detail" },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.ms_traffic_view_details),
-                            color = colors.accent,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = colors.secondaryForeground,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
                 }
             }
 
-            Text(
-                text = stringResource(DesignR.string.adds_each_devices_own_sent_and_received_messages_c919bf),
-                color = colors.secondaryForeground,
-                style = AskHumanTextStyles.footnote,
-                modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin),
+            AHInsetDivider(startIndent = 0.dp)
+            TrafficReminderStepRow(
+                selected = reminderStep,
+                onSelect = onReminderStepChanged,
             )
+            if (reminderStep != TrafficReminderStep.OFF) {
+                Spacer(modifier = Modifier.height(6.dp))
+                TrafficThresholdProgress(
+                    usedBytes = brokerTraffic?.totalBytes ?: engine.traffic?.totalBytes ?: 0L,
+                    step = reminderStep,
+                    due = reminderDue,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            if (onOpenDetail != null) {
+                AHInsetDivider(startIndent = 0.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
+                        .clickable(onClick = onOpenDetail)
+                        .padding(vertical = 6.dp)
+                        .semantics { testTag = "traffic-open-detail" },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.ms_traffic_view_details),
+                        color = colors.accent,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.secondaryForeground,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * Full-screen data usage detail view with rolling 30-day broker + asset TX/RX breakdown,
- * monthly multi-device breakdown, refresh control (`backend.refreshTraffic`), and reminder step
- * configuration (`Off` / `1 GB` / `2 GB` / `5 GB` / `10 GB`).
+ * Full-screen data usage detail view with monthly summary, local phone counters, rolling 30-day
+ * broker + asset TX/RX breakdown, per-device breakdown, refresh control (`backend.refreshTraffic`),
+ * and reminder step configuration (`Off` / `1 GB` / `2 GB` / `5 GB` / `10 GB`).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrafficDetailScreen(
     engine: EngineState,
@@ -340,14 +231,20 @@ fun TrafficDetailScreen(
     onReminderStepChanged: (TrafficReminderStep) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    showBackButton: Boolean = true,
     trafficLedger: TrafficLedger? = null,
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val isScrolled = rememberIsHeaderScrolled(listState)
     var refreshing by remember { mutableStateOf(false) }
 
     val brokerTraffic = engine.brokerTraffic
     val brokerId = engine.brokerHost?.let(TrafficRecord::brokerId) ?: brokerTraffic?.broker
+    val hasCompleteHistory = remember(brokerTraffic) {
+        hasCompleteMonthlyHistory(brokerTraffic?.month, brokerTraffic?.records.orEmpty())
+    }
     val rolling = remember(trafficLedger, brokerId) {
         if (trafficLedger != null && brokerId != null) {
             trafficLedger.rollingSummary(broker = brokerId, days = 30)
@@ -373,45 +270,22 @@ fun TrafficDetailScreen(
         modifier = modifier.fillMaxSize(),
         containerColor = colors.groupedBackground,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = stringResource(R.string.ms_traffic_details),
-                        color = colors.heading,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.ms_dev_back),
-                            tint = colors.accent,
-                        )
-                    }
-                },
+            AHDetailTopHeader(
+                title = stringResource(R.string.ms_traffic_details),
+                isScrolled = isScrolled,
+                onBack = if (showBackButton) onBack else null,
+                backContentDescription = stringResource(R.string.ms_dev_back),
                 actions = {
-                    IconButton(
+                    AHGlassIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.ms_traffic_refresh),
                         onClick = triggerRefresh,
                         enabled = !refreshing,
+                        loading = refreshing,
+                        iconTint = colors.accent,
                         modifier = Modifier.semantics { testTag = "traffic-detail-refresh" },
-                    ) {
-                        if (refreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.accent,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = stringResource(R.string.ms_traffic_refresh),
-                                tint = colors.accent,
-                            )
-                        }
-                    }
+                    )
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.groupedBackground),
             )
         },
     ) { innerPadding ->
@@ -421,13 +295,106 @@ fun TrafficDetailScreen(
                 .padding(innerPadding),
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    horizontal = AskHumanSpacing.pageMargin,
-                    vertical = 12.dp,
+                    start = AskHumanSpacing.pageMargin,
+                    top = 12.dp,
+                    end = AskHumanSpacing.pageMargin,
+                    bottom = 24.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                // This Month Summary & Local Phone Counters
+                item(key = "this-month") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SectionHeader(title = stringResource(DesignR.string.this_month))
+                        AHCard {
+                            if (brokerTraffic != null) {
+                                TrafficKeyValueRow(
+                                    label = stringResource(DesignR.string.recorded_devices),
+                                    value = brokerTraffic.records.size.toString(),
+                                )
+                                AHInsetDivider(startIndent = 0.dp)
+                                TrafficKeyValueRow(
+                                    label = stringResource(DesignR.string.recorded_message_traffic),
+                                    value = TrafficByteFormatter.format(brokerTraffic.totalBytes),
+                                    emphasize = true,
+                                )
+                                if (!hasCompleteHistory) {
+                                    Text(
+                                        text = stringResource(DesignR.string.this_months_record_is_incomplete),
+                                        color = colors.secondaryForeground,
+                                        style = AskHumanTextStyles.footnote,
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = stringResource(DesignR.string.waiting_for_mac_usage),
+                                    color = colors.secondaryForeground,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                            }
+
+                            val legacyMacs = engine.macs.filter { !it.caps.trafficUsage }
+                            for (mac in legacyMacs) {
+                                AHInsetDivider(startIndent = 0.dp)
+                                Text(
+                                    text = stringResource(DesignR.string.update_arg_to_include_its_usage, mac.name),
+                                    color = colors.secondaryForeground,
+                                    style = AskHumanTextStyles.footnote,
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                )
+                            }
+
+                            engine.traffic?.let { phoneStats ->
+                                AHInsetDivider(startIndent = 0.dp)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(DesignR.string.this_phone),
+                                    color = colors.secondaryForeground,
+                                    style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                                TrafficKeyValueRow(
+                                    label = stringResource(DesignR.string.sent),
+                                    value = TrafficByteFormatter.format(phoneStats.bytesOut),
+                                )
+                                TrafficKeyValueRow(
+                                    label = stringResource(DesignR.string.received),
+                                    value = TrafficByteFormatter.format(phoneStats.bytesIn),
+                                )
+                                TrafficKeyValueRow(
+                                    label = stringResource(DesignR.string.messages),
+                                    value = phoneStats.totalMsgs.toString(),
+                                )
+                            }
+
+                            if (engine.trafficStorageIssue) {
+                                AHInsetDivider(startIndent = 0.dp)
+                                Row(
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = colors.warning,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(DesignR.string.traffic_could_not_be_saved_the_estimate_may_be_013eb9),
+                                        color = colors.warningInk,
+                                        style = AskHumanTextStyles.footnote,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Reminder Step Card
                 item(key = "reminder") {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -481,9 +448,8 @@ fun TrafficDetailScreen(
                                 val syncedAt = trafficLedger?.syncedAt.orEmpty()
                                 brokerTraffic.records.forEachIndexed { idx, record ->
                                     if (idx > 0) {
-                                        HorizontalDivider(
-                                            color = colors.separator,
-                                            thickness = 0.5.dp,
+                                        AHInsetDivider(
+                                            startIndent = 0.dp,
                                             modifier = Modifier.padding(vertical = 8.dp),
                                         )
                                     }
@@ -536,17 +502,17 @@ private fun RollingTrafficCardBody(
             value = TrafficByteFormatter.format(rolling.totalWireBytes),
             emphasize = true,
         )
-        HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+        AHInsetDivider(startIndent = 0.dp)
         TrafficKeyValueRow(
             label = "${stringResource(R.string.ms_traffic_broker_frames)} (${stringResource(R.string.ms_traffic_tx)} / ${stringResource(R.string.ms_traffic_rx)})",
             value = "${TrafficByteFormatter.format(brokerTx)} / ${TrafficByteFormatter.format(brokerRx)}",
         )
-        HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+        AHInsetDivider(startIndent = 0.dp)
         TrafficKeyValueRow(
             label = "${stringResource(R.string.ms_traffic_assets)} (${stringResource(R.string.ms_traffic_tx)} / ${stringResource(R.string.ms_traffic_rx)})",
             value = "${TrafficByteFormatter.format(rolling.assetBytesOut)} / ${TrafficByteFormatter.format(rolling.assetBytesIn)}",
         )
-        HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+        AHInsetDivider(startIndent = 0.dp)
         TrafficKeyValueRow(
             label = stringResource(DesignR.string.messages),
             value = (rolling.msgsIn + rolling.msgsOut).toString(),
@@ -556,12 +522,12 @@ private fun RollingTrafficCardBody(
             label = stringResource(R.string.ms_traffic_tx),
             value = TrafficByteFormatter.format(fallbackPhoneStats.bytesOut),
         )
-        HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+        AHInsetDivider(startIndent = 0.dp)
         TrafficKeyValueRow(
             label = stringResource(R.string.ms_traffic_rx),
             value = TrafficByteFormatter.format(fallbackPhoneStats.bytesIn),
         )
-        HorizontalDivider(color = colors.separator, thickness = 0.5.dp)
+        AHInsetDivider(startIndent = 0.dp)
         TrafficKeyValueRow(
             label = stringResource(DesignR.string.messages),
             value = fallbackPhoneStats.totalMsgs.toString(),
@@ -786,36 +752,6 @@ private fun TrafficRefreshButton(
 }
 
 @Composable
-private fun ExpandableHeaderRow(
-    title: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-) {
-    val colors = AskHumanTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = AskHumanSpacing.minTouchTarget)
-            .clickable(onClick = onToggle)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            color = colors.foreground,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(
-            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-            contentDescription = null,
-            tint = colors.secondaryForeground,
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
 private fun TrafficKeyValueRow(
     label: String,
     value: String,
@@ -853,7 +789,7 @@ internal fun reminderStepLabel(step: TrafficReminderStep): String =
         stringResource(DesignR.string.every_arg_gb, step.gigabytes)
     }
 
-private fun hasCompleteMonthlyHistory(month: String?, records: List<TrafficRecord>): Boolean {
+internal fun hasCompleteMonthlyHistory(month: String?, records: List<TrafficRecord>): Boolean {
     if (month == null) return false
     val start = TrafficRecord.monthStart(month) ?: return false
     if (records.none { it.kind == "phone" }) return false

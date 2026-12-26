@@ -3,6 +3,8 @@ package com.naituw.humaninloop.design
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,7 +15,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,9 +71,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -76,13 +84,16 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -108,6 +119,7 @@ fun SyncTitle(
     updatingLabel: String = stringResource(R.string.updating),
     connectingLabel: String = stringResource(R.string.connecting),
     debounceMillis: Long = 600L,
+    titleStyle: TextStyle = MaterialTheme.typography.titleMedium,
 ) {
     val colors = AskHumanTheme.colors
     val reduceMotion = LocalReduceMotion.current
@@ -155,7 +167,7 @@ fun SyncTitle(
             Text(
                 text = title,
                 color = colors.heading,
-                style = MaterialTheme.typography.titleMedium,
+                style = titleStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -237,9 +249,62 @@ fun ConnectionBanner(
     )
 }
 
+/** Resolved frosted cool-teal glass palette for [AwayStrip]. */
+@Immutable
+data class AwayStripPalette(
+    val fill: Color,
+    val sheenTop: Color,
+    val borderTop: Color,
+    val borderBottom: Color,
+    val shadowElevationDp: Float,
+    val shadowAmbient: Color,
+    val shadowSpot: Color,
+    val badgeFill: Color,
+    val iconTint: Color,
+    val titleColor: Color,
+    val detailColor: Color,
+    val endButtonFill: Color,
+    val endButtonContent: Color,
+)
+
+/** Resolves the Light or Dark frosted cool-teal glass palette for [AwayStrip]. */
+fun resolveAwayStripPalette(isDark: Boolean): AwayStripPalette = if (isDark) {
+    AwayStripPalette(
+        fill = Color(0xEB0E2329),
+        sheenTop = Color(0xFF5EEAD4).copy(alpha = 0.08f),
+        borderTop = Color(0x662DD4BF),
+        borderBottom = Color(0x222DD4BF),
+        shadowElevationDp = 12f,
+        shadowAmbient = Color(0xFF2DD4BF).copy(alpha = 0.18f),
+        shadowSpot = Color.Black.copy(alpha = 0.50f),
+        badgeFill = Color(0x262DD4BF),
+        iconTint = Color(0xFF5EEAD4),
+        titleColor = Color(0xFFF0FDFA),
+        detailColor = Color(0xFFCCFBF1).copy(alpha = 0.78f),
+        endButtonFill = Color(0xFF14B8A6),
+        endButtonContent = Color(0xFF042F2E),
+    )
+} else {
+    AwayStripPalette(
+        fill = Color(0xF2E6F7FA),
+        sheenTop = Color.White.copy(alpha = 0.42f),
+        borderTop = Color(0x9906B6D4),
+        borderBottom = Color(0x440891B2),
+        shadowElevationDp = 10f,
+        shadowAmbient = Color(0xFF0891B2).copy(alpha = 0.16f),
+        shadowSpot = Color.Black.copy(alpha = 0.14f),
+        badgeFill = Color(0x240E7490),
+        iconTint = Color(0xFF0E5A6D),
+        titleColor = Color(0xFF0E5A6D),
+        detailColor = Color(0xFF0E5A6D).copy(alpha = 0.78f),
+        endButtonFill = Color(0xFF0E7490),
+        endButtonContent = Color.White,
+    )
+}
+
 /**
- * Floating teal capsule anchored above the bottom bar on all 5 root tabs when global Away Mode is
- * active, matching iOS `AwayStrip`.
+ * Floating frosted cool-teal glass capsule anchored above [FloatingPillTabBar] on all 5 root tabs
+ * when global Away Mode is active, matching iOS `AwayStrip`.
  */
 @Composable
 fun AwayStrip(
@@ -250,81 +315,129 @@ fun AwayStrip(
     modifier: Modifier = Modifier,
     title: String = stringResource(R.string.away_mode_is_on),
     endLabel: String = stringResource(R.string.end),
+    bottomPadding: Dp = 6.dp,
 ) {
     val colors = AskHumanTheme.colors
+    val reduceMotion = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val palette = remember(colors.isDark) { resolveAwayStripPalette(colors.isDark) }
+    val sheenBrush = remember(palette.sheenTop) {
+        Brush.verticalGradient(colors = listOf(palette.sheenTop, Color.Transparent))
+    }
+    val rimBrush = remember(palette.borderTop, palette.borderBottom) {
+        Brush.verticalGradient(colors = listOf(palette.borderTop, palette.borderBottom))
+    }
+    val endInteraction = remember { MutableInteractionSource() }
+    val endPressed by endInteraction.collectIsPressedAsState()
+    val endScale by animateFloatAsState(
+        targetValue = if (endPressed && !ending && !reduceMotion) 0.94f else 1f,
+        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 500f),
+        label = "away-strip-end-scale",
+    )
+
     AnimatedVisibility(
         visible = visible,
         enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
         exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
         modifier = modifier,
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = AskHumanSpacing.pageMargin)
-                .padding(bottom = 6.dp)
-                .shadow(elevation = 8.dp, shape = CircleShape)
-                .clip(CircleShape)
-                .background(colors.awayTint.copy(alpha = 0.96f), CircleShape)
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-                .semantics { testTag = "away-strip" },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(bottom = bottomPadding),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(34.dp)
-                    .background(Color.White.copy(alpha = 0.22f), CircleShape),
-                contentAlignment = Alignment.Center,
+                    .widthIn(max = FloatingPillTabBarDefaults.MaxCapsuleWidth)
+                    .fillMaxWidth()
+                    .shadow(
+                        elevation = palette.shadowElevationDp.dp,
+                        shape = CircleShape,
+                        ambientColor = palette.shadowAmbient,
+                        spotColor = palette.shadowSpot,
+                    )
+                    .clip(CircleShape)
+                    .background(palette.fill, CircleShape)
+                    .background(sheenBrush, CircleShape)
+                    .border(width = 0.75.dp, brush = rimBrush, shape = CircleShape)
+                    .pointerInput(Unit) {
+                        detectTapGestures {}
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .semantics { testTag = "away-strip" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.DarkMode,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = Color.White,
-                    style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!detail.isNullOrEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(palette.badgeFill, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        tint = palette.iconTint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = detail,
-                        color = Color.White.copy(alpha = 0.85f),
-                        style = MaterialTheme.typography.labelMedium,
+                        text = title,
+                        color = palette.titleColor,
+                        style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (!detail.isNullOrEmpty()) {
+                        Text(
+                            text = detail,
+                            color = palette.detailColor,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 44.dp, minHeight = 34.dp)
-                    .clip(CircleShape)
-                    .background(Color.White, CircleShape)
-                    .clickable(enabled = !ending, role = Role.Button, onClick = onEnd)
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-                    .semantics { testTag = "away-end" },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (ending) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.awayOnWhite,
-                    )
-                } else {
-                    Text(
-                        text = endLabel,
-                        color = colors.awayOnWhite,
-                        style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                    )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 34.dp)
+                        .graphicsLayer {
+                            scaleX = endScale
+                            scaleY = endScale
+                        }
+                        .clip(CircleShape)
+                        .background(palette.endButtonFill, CircleShape)
+                        .clickable(
+                            enabled = !ending,
+                            role = Role.Button,
+                            interactionSource = endInteraction,
+                            indication = null,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onEnd()
+                            },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .semantics { testTag = "away-end" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (ending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.endButtonContent,
+                        )
+                    } else {
+                        Text(
+                            text = endLabel,
+                            color = palette.endButtonContent,
+                            style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

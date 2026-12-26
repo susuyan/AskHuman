@@ -153,7 +153,7 @@ object AskHumanRadii {
     val markPill: Dp = 5.dp
     val option: Dp = 12.dp
     val confirmChoice: Dp = 14.dp
-    val card: Dp = 16.dp
+    val card: Dp = 18.dp
     val sidebarPill: Dp = 16.dp
     val banner: Dp = 18.dp
 }

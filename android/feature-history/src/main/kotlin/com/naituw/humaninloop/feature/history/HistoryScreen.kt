@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,26 +19,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,8 +45,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,20 +59,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHInsetDivider
+import com.naituw.humaninloop.design.AHRootTopHeader
 import com.naituw.humaninloop.design.AdaptiveSplitLayout
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanColumns
+import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
@@ -82,11 +93,15 @@ import com.naituw.humaninloop.design.DestructiveConfirmDialog
 import com.naituw.humaninloop.design.DeviceIconRegistry
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FlowChipRow
+import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.LocalIsSidebarOverlay
 import com.naituw.humaninloop.design.MarkLabelPill
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.SessionMarkDisplay
 import com.naituw.humaninloop.design.SidebarRowSurface
+import com.naituw.humaninloop.design.computeContentBottomClearanceDp
+import com.naituw.humaninloop.design.rememberIsHeaderScrolled
+import com.naituw.humaninloop.design.resolveCardBorderColor
 import com.naituw.humaninloop.engine.AppStore
 import com.naituw.humaninloop.engine.AppUiSnapshot
 import com.naituw.humaninloop.engine.HistoryEntry
@@ -235,7 +250,6 @@ fun HistoryScreen(
  * Searchable, filterable, chronologically grouped History list with swipe-to-delete and
  * destructive Clear History confirmation.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryListPane(
     snapshot: AppUiSnapshot,
@@ -246,10 +260,13 @@ fun HistoryListPane(
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
+    val floatingBarInset = LocalFloatingTabBarInset.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val isScrolled = rememberIsHeaderScrolled(listState)
 
     var filterState by remember { mutableStateOf(HistoryFilterState()) }
-    var menuExpanded by remember { mutableStateOf(false) }
+    var macMenuExpanded by remember { mutableStateOf(false) }
     var confirmClearVisible by remember { mutableStateOf(false) }
     var referenceNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -279,60 +296,106 @@ fun HistoryListPane(
     val sections = remember(filteredMatches, referenceNowMs) {
         HistoryListLogic.groupChronologically(filteredMatches, referenceNowMs)
     }
+    val activeMacName = filterState.macId?.let { id ->
+        availableMacs.firstOrNull { it.first == id }?.second
+    }
+    val activeMacIcon = filterState.macId?.let { id ->
+        snapshot.engine.macs.firstOrNull { it.id == id }?.effectiveIcon
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = if (isSidebar) colors.groupedBackground else colors.surface,
+        containerColor = colors.groupedBackground,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = if (isSidebar) colors.groupedBackground else colors.surface,
-                    titleContentColor = colors.heading,
-                ),
-                title = {
-                    Text(
-                        text = stringResource(DesignR.string.history),
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                    )
-                },
+            AHRootTopHeader(
+                title = stringResource(DesignR.string.history),
+                subtitle = activeMacName,
+                isScrolled = isScrolled,
                 actions = {
-                    if (snapshot.history.isNotEmpty()) {
+                    if (availableMacs.size > 1 || filterState.macId != null) {
                         Box {
-                            IconButton(
-                                onClick = { menuExpanded = true },
-                                modifier = Modifier.semantics { testTag = "history-more-menu" },
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = stringResource(DesignR.string.more),
-                                )
-                            }
+                            AHGlassIconButton(
+                                icon = activeMacIcon?.let { DeviceIconRegistry.iconFor(it) } ?: Icons.Rounded.Computer,
+                                contentDescription = activeMacName ?: stringResource(HistoryR.string.history_filter_all_macs),
+                                active = filterState.macId != null,
+                                onClick = { macMenuExpanded = true },
+                                modifier = Modifier.semantics { testTag = "history-mac-filter" },
+                            )
                             DropdownMenu(
-                                expanded = menuExpanded,
-                                onDismissRequest = { menuExpanded = false },
+                                expanded = macMenuExpanded,
+                                onDismissRequest = { macMenuExpanded = false },
                             ) {
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = stringResource(DesignR.string.clear_history),
-                                            color = colors.danger,
+                                            text = stringResource(HistoryR.string.history_filter_all_macs),
+                                            fontWeight = if (filterState.macId == null) FontWeight.SemiBold else FontWeight.Normal,
                                         )
                                     },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Delete,
-                                            contentDescription = null,
-                                            tint = colors.danger,
-                                        )
+                                    trailingIcon = if (filterState.macId == null) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
                                     },
                                     onClick = {
-                                        menuExpanded = false
-                                        confirmClearVisible = true
+                                        filterState = filterState.copy(macId = null)
+                                        macMenuExpanded = false
                                     },
                                 )
+                                availableMacs.forEach { (macId, macName) ->
+                                    val deviceIcon = snapshot.engine.macs.firstOrNull { it.id == macId }?.effectiveIcon
+                                    val isSelected = filterState.macId == macId
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = macName,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = deviceIcon?.let { DeviceIconRegistry.iconFor(it) }
+                                                    ?: Icons.Rounded.Computer,
+                                                contentDescription = null,
+                                                tint = if (isSelected) colors.accent else colors.foreground,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = colors.accent,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            filterState = filterState.copy(macId = macId)
+                                            macMenuExpanded = false
+                                        },
+                                    )
+                                }
                             }
                         }
+                    }
+                    if (snapshot.history.isNotEmpty()) {
+                        AHGlassIconButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(DesignR.string.clear_history),
+                            onClick = { confirmClearVisible = true },
+                            modifier = Modifier.semantics { testTag = "history-more-menu" },
+                        )
                     }
                 },
             )
@@ -341,7 +404,7 @@ fun HistoryListPane(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(top = innerPadding.calculateTopPadding()),
         ) {
             if (snapshot.history.isNotEmpty()) {
                 HistorySearchField(
@@ -354,13 +417,10 @@ fun HistoryListPane(
 
                 HistoryFilterChipsRow(
                     filterState = filterState,
-                    availableMacs = availableMacs,
-                    pairedMacs = snapshot.engine.macs,
-                    onMacChange = { macId -> filterState = filterState.copy(macId = macId) },
                     onOutcomeChange = { outcome -> filterState = filterState.copy(outcome = outcome) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
             }
 
             when {
@@ -403,16 +463,21 @@ fun HistoryListPane(
 
                 else -> {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
-                            bottom = if (snapshot.engine.awayOverview.isGlobal) 104.dp else 24.dp,
+                            bottom = innerPadding.calculateBottomPadding() + computeContentBottomClearanceDp(
+                                floatingBarInsetDp = floatingBarInset.value,
+                                awayStripVisible = snapshot.engine.awayOverview.isGlobal,
+                                extraPaddingDp = 24f,
+                            ).dp,
                         ),
                     ) {
                         sections.forEach { group ->
                             item(key = "section-${group.section.name}") {
                                 SectionHeader(
                                     title = sectionTitleFor(group.section),
-                                    modifier = Modifier.padding(top = 6.dp),
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                                 )
                             }
                             itemsIndexed(
@@ -434,6 +499,8 @@ fun HistoryListPane(
                                     nowMs = referenceNowMs,
                                     showMacSubtitle = availableMacs.size > 1,
                                     isSidebar = isSidebar,
+                                    isFirst = index == 0,
+                                    isLast = index == group.items.lastIndex,
                                     selected = isPicked,
                                     showsSeparator = showsSeparator,
                                     onClick = { onSelectEntry(rowItem.id) },
@@ -469,13 +536,13 @@ private fun HistorySearchField(
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
+    val fill = if (colors.isDark) colors.secondaryBackground else colors.tertiaryFill
     Row(
         modifier = modifier
             .clip(shape)
-            .background(colors.secondaryBackground, shape)
-            .border(0.5.dp, colors.hairline, shape)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .background(fill, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -529,14 +596,11 @@ private fun HistorySearchField(
 @Composable
 private fun HistoryFilterChipsRow(
     filterState: HistoryFilterState,
-    availableMacs: List<Pair<String, String>>,
-    pairedMacs: List<com.naituw.humaninloop.engine.MacState>,
-    onMacChange: (String?) -> Unit,
     onOutcomeChange: (HistoryOutcomeFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
-    var macMenuExpanded by remember { mutableStateOf(false) }
+    val unselectedBorderColor = resolveCardBorderColor(colors, tint = null)
 
     Row(
         modifier = modifier
@@ -545,92 +609,39 @@ private fun HistoryFilterChipsRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Per-Mac dropdown filter chip (shown when >1 Mac is available or a Mac filter is active).
-        if (availableMacs.size > 1 || filterState.macId != null) {
-            val activeMacName = filterState.macId?.let { id ->
-                availableMacs.firstOrNull { it.first == id }?.second
-            }
-            val activeIcon = filterState.macId?.let { id ->
-                pairedMacs.firstOrNull { it.id == id }?.effectiveIcon
-            }
-            Box {
-                FilterChip(
-                    selected = filterState.macId != null,
-                    onClick = { macMenuExpanded = true },
-                    label = {
-                        Text(
-                            text = activeMacName ?: stringResource(HistoryR.string.history_filter_all_macs),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = activeIcon?.let { DeviceIconRegistry.iconFor(it) } ?: Icons.Rounded.Computer,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    trailingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowDropDown,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.accent.copy(alpha = 0.16f),
-                        selectedLabelColor = colors.accent,
-                        selectedLeadingIconColor = colors.accent,
-                        selectedTrailingIconColor = colors.accent,
-                    ),
-                    modifier = Modifier.semantics { testTag = "history-mac-filter" },
-                )
-                DropdownMenu(
-                    expanded = macMenuExpanded,
-                    onDismissRequest = { macMenuExpanded = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(HistoryR.string.history_filter_all_macs)) },
-                        onClick = {
-                            onMacChange(null)
-                            macMenuExpanded = false
-                        },
-                    )
-                    availableMacs.forEach { (macId, macName) ->
-                        val deviceIcon = pairedMacs.firstOrNull { it.id == macId }?.effectiveIcon
-                        DropdownMenuItem(
-                            text = { Text(macName) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = deviceIcon?.let { DeviceIconRegistry.iconFor(it) } ?: Icons.Rounded.Computer,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                onMacChange(macId)
-                                macMenuExpanded = false
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        // Outcome filter chips: All / Answered / Confirmed / Handled elsewhere / Expired / Cancelled.
+        // Outcome filter pills: All / Answered / Confirmed / Handled elsewhere / Expired / Cancelled.
         HistoryOutcomeFilter.entries.forEach { option ->
             val selected = filterState.outcome == option
-            FilterChip(
-                selected = selected,
-                onClick = { onOutcomeChange(option) },
-                label = { Text(outcomeFilterLabel(option), maxLines = 1) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.accent.copy(alpha = 0.16f),
-                    selectedLabelColor = colors.accent,
-                ),
-                modifier = Modifier.semantics { testTag = "history-outcome-${option.name.lowercase()}" },
-            )
+            val pillFill = if (selected) {
+                colors.accent.copy(alpha = 0.14f)
+            } else {
+                colors.secondaryGroupedBackground
+            }
+            val borderMod = when {
+                selected -> Modifier.border(0.75.dp, colors.accent.copy(alpha = 0.36f), CircleShape)
+                unselectedBorderColor != null -> Modifier.border(0.5.dp, unselectedBorderColor, CircleShape)
+                else -> Modifier
+            }
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 32.dp)
+                    .clip(CircleShape)
+                    .background(pillFill, CircleShape)
+                    .then(borderMod)
+                    .clickable(role = Role.RadioButton) { onOutcomeChange(option) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .semantics { testTag = "history-outcome-${option.name.lowercase()}" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = outcomeFilterLabel(option),
+                    color = if (selected) colors.accent else colors.foreground,
+                    style = AskHumanTextStyles.footnote.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -643,6 +654,8 @@ private fun SwipeableHistoryRow(
     nowMs: Long,
     showMacSubtitle: Boolean,
     isSidebar: Boolean,
+    isFirst: Boolean,
+    isLast: Boolean,
     selected: Boolean,
     showsSeparator: Boolean,
     onClick: () -> Unit,
@@ -650,86 +663,188 @@ private fun SwipeableHistoryRow(
 ) {
     val colors = AskHumanTheme.colors
     val dismissState = rememberSwipeToDismissBoxState()
+    val segmentShape = if (isSidebar) {
+        RoundedCornerShape(0.dp)
+    } else {
+        RoundedCornerShape(
+            topStart = if (isFirst) AskHumanRadii.card else 0.dp,
+            topEnd = if (isFirst) AskHumanRadii.card else 0.dp,
+            bottomStart = if (isLast) AskHumanRadii.card else 0.dp,
+            bottomEnd = if (isLast) AskHumanRadii.card else 0.dp,
+        )
+    }
+    val cardBorderColor = if (isSidebar) null else resolveCardBorderColor(colors, tint = null)
 
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = true,
-        onDismiss = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                onDelete()
-            }
-        },
-        backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.danger)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Delete,
-                        contentDescription = stringResource(DesignR.string.delete),
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = stringResource(DesignR.string.delete),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-        },
-        modifier = Modifier.semantics { testTag = "history-row-${item.entry.request.id}" },
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isSidebar) {
+                    Modifier
+                } else {
+                    Modifier
+                        .padding(horizontal = AskHumanSpacing.pageMargin)
+                        .clip(segmentShape)
+                        .groupedCardSegmentBorder(
+                            isFirst = isFirst,
+                            isLast = isLast,
+                            cornerRadius = AskHumanRadii.card,
+                            borderColor = cardBorderColor,
+                        )
+                },
+            ),
     ) {
-        if (isSidebar) {
-            SidebarRowSurface(
-                selected = selected,
-                showsSeparator = showsSeparator,
-                separatorLeadingOffset = 46.dp,
-                onClick = onClick,
-            ) {
-                HistoryRowContent(
-                    item = item,
-                    mark = mark,
-                    nowMs = nowMs,
-                    showMacSubtitle = showMacSubtitle,
-                    cutoutColor = if (selected) colors.surface else colors.groupedBackground,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.surface)
-                    .clickable(onClick = onClick),
-            ) {
+        SwipeToDismissBox(
+            state = dismissState,
+            enableDismissFromStartToEnd = false,
+            enableDismissFromEndToStart = true,
+            onDismiss = { value ->
+                if (value == SwipeToDismissBoxValue.EndToStart) {
+                    onDelete()
+                }
+            },
+            backgroundContent = {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 12.dp),
+                        .fillMaxSize()
+                        .background(colors.danger)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = stringResource(DesignR.string.delete),
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = stringResource(DesignR.string.delete),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            },
+            modifier = Modifier.semantics { testTag = "history-row-${item.entry.request.id}" },
+        ) {
+            if (isSidebar) {
+                SidebarRowSurface(
+                    selected = selected,
+                    showsSeparator = showsSeparator,
+                    separatorLeadingOffset = 48.dp,
+                    onClick = onClick,
                 ) {
                     HistoryRowContent(
                         item = item,
                         mark = mark,
                         nowMs = nowMs,
                         showMacSubtitle = showMacSubtitle,
-                        cutoutColor = colors.surface,
+                        cutoutColor = if (selected) colors.surface else colors.groupedBackground,
                     )
                 }
-                if (showsSeparator) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = AskHumanSpacing.pageMargin + 46.dp, end = AskHumanSpacing.pageMargin),
-                        thickness = 0.5.dp,
-                        color = colors.separator,
-                    )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.secondaryGroupedBackground)
+                        .clickable(onClick = onClick),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 12.dp),
+                    ) {
+                        HistoryRowContent(
+                            item = item,
+                            mark = mark,
+                            nowMs = nowMs,
+                            showMacSubtitle = showMacSubtitle,
+                            cutoutColor = colors.secondaryGroupedBackground,
+                        )
+                    }
+                    if (showsSeparator) {
+                        AHInsetDivider(startIndent = 64.dp)
+                    }
                 }
+            }
+        }
+    }
+}
+
+private fun Modifier.groupedCardSegmentBorder(
+    isFirst: Boolean,
+    isLast: Boolean,
+    cornerRadius: Dp,
+    borderColor: Color?,
+): Modifier {
+    if (borderColor == null) return this
+    return this.drawWithContent {
+        drawContent()
+        val strokePx = 0.5.dp.toPx()
+        val half = strokePx / 2f
+        val w = size.width
+        val h = size.height
+        val r = cornerRadius.toPx().coerceAtMost(minOf(w, h) / 2f)
+        val stroke = Stroke(width = strokePx)
+        when {
+            isFirst && isLast -> {
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(half, half),
+                    size = Size(w - strokePx, h - strokePx),
+                    cornerRadius = CornerRadius(r, r),
+                    style = stroke,
+                )
+            }
+            isFirst -> {
+                val path = Path().apply {
+                    moveTo(half, h)
+                    lineTo(half, half + r)
+                    arcTo(
+                        rect = Rect(half, half, half + 2f * r, half + 2f * r),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(w - half - r, half)
+                    arcTo(
+                        rect = Rect(w - half - 2f * r, half, w - half, half + 2f * r),
+                        startAngleDegrees = 270f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(w - half, h)
+                }
+                drawPath(path = path, color = borderColor, style = stroke)
+            }
+            isLast -> {
+                val path = Path().apply {
+                    moveTo(half, 0f)
+                    lineTo(half, h - half - r)
+                    arcTo(
+                        rect = Rect(half, h - half - 2f * r, half + 2f * r, h - half),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(w - half - r, h - half)
+                    arcTo(
+                        rect = Rect(w - half - 2f * r, h - half - 2f * r, w - half, h - half),
+                        startAngleDegrees = 90f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false,
+                    )
+                    lineTo(w - half, 0f)
+                }
+                drawPath(path = path, color = borderColor, style = stroke)
+            }
+            else -> {
+                drawLine(borderColor, Offset(half, 0f), Offset(half, h), strokeWidth = strokePx)
+                drawLine(borderColor, Offset(w - half, 0f), Offset(w - half, h), strokeWidth = strokePx)
             }
         }
     }
@@ -759,7 +874,7 @@ private fun HistoryRowContent(
         AgentBadge(
             kind = entry.request.agent.kind,
             label = entry.request.agent.label,
-            size = 34.dp,
+            size = 36.dp,
             spoken = item.sessionTitle != null,
             mark = mark,
             cutoutColor = cutoutColor,
@@ -820,7 +935,7 @@ private fun HistoryRowContent(
                     Text(
                         text = timestamp,
                         color = colors.secondaryForeground,
-                        style = AskHumanTextStyles.caption2,
+                        style = AskHumanTextStyles.caption2.copy(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                         softWrap = false,
                     )
