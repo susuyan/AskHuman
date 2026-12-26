@@ -48,5 +48,16 @@ subprojects {
         val repoRoot = rootProject.projectDir.parentFile
         systemProperty("askhuman.fixtures.dir", repoRoot.resolve("ios/Fixtures").absolutePath)
         systemProperty("askhuman.repo.root", repoRoot.absolutePath)
+        systemProperty(
+            "robolectric.dependency.repo.url",
+            System.getProperty(
+                "robolectric.dependency.repo.url",
+                "https://maven-central.storage-download.googleapis.com/maven2",
+            ),
+        )
+        systemProperty(
+            "robolectric.dependency.repo.id",
+            System.getProperty("robolectric.dependency.repo.id", "google-maven-central"),
+        )
     }
 }

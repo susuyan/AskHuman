@@ -107,6 +107,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-cleanup: on-success
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ runner.os }}-${{ hashFiles('android/gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-${{ runner.os }}-
       - name: Ensure Android SDK licenses are accepted
         run: |
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then

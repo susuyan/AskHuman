@@ -16,6 +16,8 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // Use Google's Maven Central mirror first to avoid shared CI runner HTTP 429 limits.
+        maven(url = "https://maven-central.storage-download.googleapis.com/maven2")
         mavenCentral()
     }
 }
