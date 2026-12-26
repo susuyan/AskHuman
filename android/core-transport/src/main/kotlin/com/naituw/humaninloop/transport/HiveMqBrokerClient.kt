@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.transport
 
 import com.hivemq.client.mqtt.MqttClient
+import com.hivemq.client.mqtt.MqttClientSslConfig
 import com.hivemq.client.mqtt.MqttGlobalPublishFilter
 import com.hivemq.client.mqtt.datatypes.MqttQos
 import com.hivemq.client.mqtt.datatypes.MqttTopicFilter
@@ -8,6 +9,7 @@ import com.hivemq.client.mqtt.lifecycle.MqttDisconnectSource
 import com.hivemq.client.mqtt.mqtt3.Mqtt3AsyncClient
 import com.hivemq.client.mqtt.mqtt3.exceptions.Mqtt3ConnAckException
 import com.hivemq.client.mqtt.mqtt3.exceptions.Mqtt3SubAckException
+import com.hivemq.client.mqtt.mqtt3.message.connect.connack.Mqtt3ConnAck
 import com.hivemq.client.mqtt.mqtt3.message.connect.connack.Mqtt3ConnAckReturnCode
 import com.hivemq.client.mqtt.mqtt3.message.subscribe.Mqtt3Subscribe
 import com.hivemq.client.mqtt.mqtt3.message.subscribe.Mqtt3Subscription
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.TimeUnit
 
@@ -29,11 +32,19 @@ import java.util.concurrent.TimeUnit
  *
  * Every [connect] call creates an isolated [Link] instance so callbacks from abandoned or timed-out
  * attempts can never leak into a newer connection. Supports raw TLS (8883), WebSocket over TLS on
- * `/mqtt` (8084), and loopback plain TCP (debug/tests only).
+ * `/mqtt` (443 / 8084), and loopback plain TCP (debug/tests only).
  */
-class HiveMqBrokerClient(
-    private val trafficObserver: TrafficObserver = TrafficObserver.NoOp,
+class HiveMqBrokerClient internal constructor(
+    private val trafficObserver: TrafficObserver,
+    private val sslConfigOverride: ((BrokerEndpoint, Long) -> MqttClientSslConfig)?,
 ) : BrokerClient {
+
+    constructor(
+        trafficObserver: TrafficObserver = TrafficObserver.NoOp,
+    ) : this(
+        trafficObserver = trafficObserver,
+        sslConfigOverride = null,
+    )
 
     private val lock = Any()
     private val eventChannel = Channel<BrokerEvent>(Channel.UNLIMITED)
@@ -116,7 +127,18 @@ class HiveMqBrokerClient(
                 .applyWillPublish()
         }
 
-        connectBuilder.send().whenComplete { _, error ->
+        val connectFuture = connectBuilder.send()
+        val alreadyClosed = synchronized(lock) {
+            link.connectFuture = connectFuture
+            activeLink !== link || link.closed
+        }
+        if (alreadyClosed) {
+            connectFuture.cancel(true)
+            runCatching { link.mqtt.disconnect() }
+            return
+        }
+
+        connectFuture.whenComplete { _, error ->
             if (error == null) {
                 onConnected(link)
             } else {
@@ -265,10 +287,11 @@ class HiveMqBrokerClient(
 
         when (endpoint.kind) {
             BrokerEndpoint.Kind.TLS -> {
-                transport.sslWithDefaultConfig()
+                applySslConfig(transport, endpoint, timeoutMs)
             }
             BrokerEndpoint.Kind.WSS -> {
-                transport.sslWithDefaultConfig()
+                ensureWebSocketRuntimeAvailable()
+                applySslConfig(transport, endpoint, timeoutMs)
                 transport.webSocketConfig()
                     .serverPath(params.wsPath)
                     .subprotocol(params.wsSubprotocol)
@@ -281,6 +304,14 @@ class HiveMqBrokerClient(
         }
         transport.applyTransportConfig()
 
+        builder.addConnectedListener {
+            val link = holder.link ?: return@addConnectedListener
+            val stale = synchronized(lock) { activeLink !== link || link.closed }
+            if (stale) {
+                runCatching { link.mqtt.disconnect() }
+            }
+        }
+
         builder.addDisconnectedListener { ctx ->
             val link = holder.link ?: return@addDisconnectedListener
             if (ctx.source == MqttDisconnectSource.USER) return@addDisconnectedListener
@@ -290,8 +321,36 @@ class HiveMqBrokerClient(
         return builder.buildAsync() to holder
     }
 
+    private fun applySslConfig(
+        transport: com.hivemq.client.mqtt.MqttClientTransportConfigBuilder.Nested<*>,
+        endpoint: BrokerEndpoint,
+        timeoutMs: Long,
+    ) {
+        val override = sslConfigOverride?.invoke(endpoint, timeoutMs)
+        if (override != null) {
+            transport.sslConfig(override)
+        } else {
+            transport.sslConfig()
+                .handshakeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .applySslConfig()
+        }
+    }
+
+    private fun ensureWebSocketRuntimeAvailable() {
+        try {
+            Class.forName(
+                "io.netty.handler.codec.http.websocketx.WebSocketVersion",
+                false,
+                HiveMqBrokerClient::class.java.classLoader,
+            )
+        } catch (err: Throwable) {
+            throw IllegalStateException("WebSocket transport runtime classes are missing", err)
+        }
+    }
+
     private fun onConnected(link: Link) {
         val accepted = synchronized(lock) {
+            link.connectFuture = null
             if (activeLink !== link || link.closed) {
                 false
             } else {
@@ -320,6 +379,7 @@ class HiveMqBrokerClient(
         }
 
         val emit = synchronized(lock) {
+            link.connectFuture = null
             if (activeLink !== link || link.closed) {
                 false
             } else {
@@ -349,6 +409,15 @@ class HiveMqBrokerClient(
     }
 
     private fun onUnexpectedDisconnect(link: Link, cause: Throwable?) {
+        val wasConnected = synchronized(lock) { link.connected }
+        if (!wasConnected) {
+            // Fail immediately if Netty/HiveMQ reports a fatal handshake error before connectFuture settles.
+            if (cause != null) {
+                onConnectFailed(link, cause)
+            }
+            return
+        }
+
         val unwrapped = cause?.let(::unwrap)
         val connAckCode = (unwrapped as? Mqtt3ConnAckException)?.mqttMessage?.returnCode
         val authFailed = connAckCode == Mqtt3ConnAckReturnCode.BAD_USER_NAME_OR_PASSWORD ||
@@ -360,7 +429,7 @@ class HiveMqBrokerClient(
         }
 
         val emit = synchronized(lock) {
-            // If connect() has not completed yet, onConnectFailed handles the single terminal event.
+            link.connectFuture = null
             if (activeLink !== link || link.closed || !link.connected) {
                 false
             } else {
@@ -395,6 +464,9 @@ class HiveMqBrokerClient(
         val wasConnected = link.connected
         link.connected = false
         failPublishesLocked(link)
+        val pendingConnect = link.connectFuture
+        link.connectFuture = null
+        pendingConnect?.cancel(true)
         runCatching { link.mqtt.disconnect() }
         if (announce && wasConnected) {
             emitEvent(
@@ -445,6 +517,7 @@ class HiveMqBrokerClient(
     ) {
         var connected: Boolean = false
         var closed: Boolean = false
+        var connectFuture: CompletableFuture<Mqtt3ConnAck>? = null
     }
 
     private class InFlightPublish(

@@ -391,4 +391,76 @@ class EngineFoundationTest {
         assertTrue(info["codex:c2"]!!.isDetachedChild)
         assertTrue(info["codex:c2"]!!.isAdoptedSupervised)
     }
+
+    @Test
+    fun pairingSessionAllowsPortChangesOnSameAccountAndRejectsDifferentBroker() {
+        val nowMs = 1_792_900_000_000L
+        val phoneId = Bytes.newId()
+        val macId = Bytes.newId()
+        val ticketId = Bytes.newId()
+        val ticketSecret = Bytes.random(32)
+        val macKeyPair = AhCrypto.KeyPair()
+
+        val existing = com.naituw.humaninloop.transport.BrokerConfig(
+            host = "broker.example.net",
+            port = 8883,
+            wsPort = 8084,
+            username = "acct1",
+            password = "secret",
+            lastTransport = "tls",
+        )
+        val wssOnlyCode = PairCode(
+            v = 1,
+            h = "BROKER.EXAMPLE.NET",
+            p = 0,
+            w = 443,
+            u = "acct1",
+            pw = "secret",
+            r = Wire.DEFAULT_RELAY_URL,
+            m = macId,
+            mn = "Studio Mac",
+            t = ticketId,
+            ts = Bytes.b64u(ticketSecret),
+            ek = Bytes.b64u(macKeyPair.publicKey),
+            x = (nowMs / 1000L) + 300L,
+        )
+
+        assertTrue(PairingSession.sameAccount(existing, wssOnlyCode))
+        assertTrue(PairingSession.sameAccount(existing, existing.copy(host = "BROKER.EXAMPLE.NET", port = 0, wsPort = 443)))
+
+        val started = PairingSession.start(
+            rawCode = wssOnlyCode.encode(),
+            phoneId = phoneId,
+            nowMs = nowMs,
+            existingBroker = existing,
+            hasExistingMacs = true,
+        )
+        assertTrue("same host+username with updated ports must succeed", started is PairingSession.Companion.StartResult.Ready)
+        val session = (started as PairingSession.Companion.StartResult.Ready).session
+        assertEquals(0, session.brokerConfig.port)
+        assertEquals(443, session.brokerConfig.wsPort)
+        assertEquals("tls", session.brokerConfig.lastTransport)
+
+        val differentUser = wssOnlyCode.copy(u = "acct2")
+        assertFalse(PairingSession.sameAccount(existing, differentUser))
+        val rejectedUser = PairingSession.start(
+            rawCode = differentUser.encode(),
+            phoneId = phoneId,
+            nowMs = nowMs,
+            existingBroker = existing,
+            hasExistingMacs = true,
+        )
+        assertTrue(rejectedUser is PairingSession.Companion.StartResult.Failed && rejectedUser.failure == PairingFailure.DifferentBroker)
+
+        val differentHost = wssOnlyCode.copy(h = "other.example.net")
+        assertFalse(PairingSession.sameAccount(existing, differentHost))
+        val rejectedHost = PairingSession.start(
+            rawCode = differentHost.encode(),
+            phoneId = phoneId,
+            nowMs = nowMs,
+            existingBroker = existing,
+            hasExistingMacs = true,
+        )
+        assertTrue(rejectedHost is PairingSession.Companion.StartResult.Failed && rejectedHost.failure == PairingFailure.DifferentBroker)
+    }
 }

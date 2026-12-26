@@ -844,6 +844,8 @@ class PhoneEngine(
                     val active = settings
                     val sameConn = active != null &&
                         PairingSession.sameAccount(active.toBrokerConfig(), session.code) &&
+                        active.port == session.code.p &&
+                        active.wsPort == session.code.w &&
                         active.password == session.code.pw
                     if (phase is ConnectionPhase.Connected && sameConn) {
                         subscribeOnlyTopic = session.pairTopic

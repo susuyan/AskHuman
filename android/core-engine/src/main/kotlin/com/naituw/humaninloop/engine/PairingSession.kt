@@ -284,16 +284,17 @@ class PairingSession private constructor(
             )
         }
 
+        /**
+         * Matches iOS `BrokerSettings.sameAccount` (`host` case-insensitive + `username`).
+         * Port changes on the same account are allowed; [PhoneEngine] handles reconnecting when
+         * `port`, `wsPort`, or `password` differs from the active socket.
+         */
         fun sameAccount(a: BrokerConfig, b: PairCode): Boolean =
             a.host.equals(b.h, ignoreCase = true) &&
-                a.port == b.p &&
-                a.wsPort == b.w &&
                 a.username == b.u
 
         fun sameAccount(a: BrokerConfig, b: BrokerConfig): Boolean =
             a.host.equals(b.host, ignoreCase = true) &&
-                a.port == b.port &&
-                a.wsPort == b.wsPort &&
                 a.username == b.username
     }
 }
