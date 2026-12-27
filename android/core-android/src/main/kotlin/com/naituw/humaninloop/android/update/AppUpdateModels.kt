@@ -87,10 +87,21 @@ sealed interface AppUpdateState {
  */
 object AppUpdatePolicy {
     const val SUPPORTED_SCHEMA_VERSION: Int = 1
+    const val DEFAULT_UPDATE_REPO: String = "susuyan/AskHuman"
     const val DEFAULT_MANIFEST_URL: String =
-        "https://github.com/Naituw/AskHuman/releases/latest/download/android-latest.json"
+        "https://github.com/susuyan/AskHuman/releases/latest/download/android-latest.json"
     const val DEFAULT_RELEASES_PAGE_URL: String =
-        "https://github.com/Naituw/AskHuman/releases/latest"
+        "https://github.com/susuyan/AskHuman/releases/latest"
+
+    fun manifestUrlForRepo(repo: String): String {
+        val slug = repo.trim().trim('/').ifEmpty { DEFAULT_UPDATE_REPO }
+        return "https://github.com/$slug/releases/latest/download/android-latest.json"
+    }
+
+    fun releasesPageUrlForRepo(repo: String): String {
+        val slug = repo.trim().trim('/').ifEmpty { DEFAULT_UPDATE_REPO }
+        return "https://github.com/$slug/releases/latest"
+    }
     const val AUTO_CHECK_INTERVAL_MS: Long = 12L * 60L * 60L * 1000L
     const val MAX_MANIFEST_BYTES: Int = 256 * 1024
     const val MAX_APK_BYTES: Long = 200L * 1024L * 1024L

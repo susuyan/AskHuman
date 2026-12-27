@@ -37,6 +37,7 @@ val resolvedVersionCode = if (envVersionCode != null) {
     configuredVersionName?.let(::deriveVersionCode) ?: 1
 }
 
+val resolvedUpdateRepo = envNonEmpty("ASKHUMAN_ANDROID_UPDATE_REPO") ?: "susuyan/AskHuman"
 val keystoreFilePath = envNonEmpty("ASKHUMAN_ANDROID_KEYSTORE_FILE")
 val keystorePassword = envNonEmpty("ASKHUMAN_ANDROID_KEYSTORE_PASSWORD")
 val keyAliasValue = envNonEmpty("ASKHUMAN_ANDROID_KEY_ALIAS")
@@ -52,6 +53,11 @@ android {
         targetSdk = 35
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
+        buildConfigField(
+            "String",
+            "UPDATE_REPO",
+            "\"${resolvedUpdateRepo.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -99,6 +105,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

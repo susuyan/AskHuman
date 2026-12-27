@@ -146,6 +146,9 @@ class AppContainer(
         scope = appScope,
         currentVersionCode = appVersionCode,
         currentVersionName = appVersion,
+        manifestUrl = com.naituw.humaninloop.android.update.AppUpdatePolicy.manifestUrlForRepo(
+            BuildConfig.UPDATE_REPO,
+        ),
         onCheckCompleted = { checkedAtMs ->
             updateLocalPreferences { it.copy(lastUpdateCheckMs = checkedAtMs) }
         },

@@ -423,8 +423,11 @@ export function findAdb({ env = process.env, root = REPO_ROOT, platform = proces
   return null;
 }
 
-function resolveChildEnv(baseEnv, signing) {
+function resolveChildEnv(baseEnv, signing, options = {}) {
   const env = { ...baseEnv };
+  if (options.repo) {
+    env.ASKHUMAN_ANDROID_UPDATE_REPO = options.repo;
+  }
   if (signing.signed) {
     env.ASKHUMAN_ANDROID_KEYSTORE_FILE = signing.keystoreFile;
   } else {
@@ -535,7 +538,7 @@ function main() {
   const outDir = options.outDir
     ? path.resolve(process.cwd(), options.outDir)
     : path.join(REPO_ROOT, "android", "build", "release");
-  const childEnv = resolveChildEnv(process.env, signing);
+  const childEnv = resolveChildEnv(process.env, signing, options);
   const gradlew = path.join(
     REPO_ROOT,
     "android",
