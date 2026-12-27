@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -679,25 +678,28 @@ fun AHComposerDock(
 }
 
 /**
- * Modern rounded composer card (inspired by mobile AI composers): combines optional top chips
- * (attachments / skills), the multi-line text input, and a built-in bottom action row (`+` menu,
- * contextual selector pills, and circular send button) inside one cohesive surface.
+ * Floating rounded composer card modeled on a mobile AI writing surface: optional grabber,
+ * quiet context labels, attachment chips, a tall multi-line field, and a bottom action row
+ * (`+`, contextual selectors, circular send) inside one surface.
  */
 @Composable
 fun AHComposerCard(
     focused: Boolean,
     modifier: Modifier = Modifier,
+    showHandle: Boolean = true,
+    header: (@Composable ColumnScope.() -> Unit)? = null,
     topContent: (@Composable ColumnScope.() -> Unit)? = null,
     bottomActions: (@Composable RowScope.() -> Unit)? = null,
     inputContent: @Composable () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
     val reduceMotion = LocalReduceMotion.current
-    val shape = RoundedCornerShape(22.dp)
-    val surfaceColor = if (colors.isDark) Color(0xFF1A1B20) else colors.surface
-    val unfocusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.10f)
+    val shape = RoundedCornerShape(28.dp)
+    val surfaceColor = if (colors.isDark) Color(0xFF1C1C1E) else colors.surface
+    val unfocusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+    val focusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.14f)
     val borderColor by animateColorAsState(
-        targetValue = if (focused) colors.accent.copy(alpha = 0.72f) else unfocusedBorder,
+        targetValue = if (focused) focusedBorder else unfocusedBorder,
         animationSpec = if (reduceMotion) snap() else tween(150),
         label = "composer-card-border",
     )
@@ -706,20 +708,46 @@ fun AHComposerCard(
         modifier = modifier
             .fillMaxWidth()
             .shadow(
-                elevation = if (colors.isDark) 6.dp else 4.dp,
+                elevation = if (colors.isDark) 10.dp else 6.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.40f else 0.08f),
-                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.10f),
+                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.46f else 0.08f),
+                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.12f),
             )
             .clip(shape)
             .background(surfaceColor, shape)
-            .border(width = if (focused) 1.dp else 0.75.dp, color = borderColor, shape = shape),
+            .border(width = 0.75.dp, color = borderColor, shape = shape),
     ) {
+        if (showHandle) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (colors.isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.16f),
+                        ),
+                )
+            }
+        }
+        if (header != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = if (showHandle) 6.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                content = header,
+            )
+        }
         if (topContent != null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                    .padding(start = 14.dp, end = 14.dp, top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 content = topContent,
             )
@@ -728,10 +756,15 @@ fun AHComposerCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = if (topContent != null) 8.dp else 13.dp,
-                    bottom = if (bottomActions != null) 6.dp else 13.dp,
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = when {
+                        topContent != null -> 8.dp
+                        header != null -> 8.dp
+                        showHandle -> 10.dp
+                        else -> 14.dp
+                    },
+                    bottom = if (bottomActions != null) 8.dp else 14.dp,
                 ),
         ) {
             inputContent()
@@ -740,9 +773,9 @@ fun AHComposerCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 content = bottomActions,
             )
         }
@@ -785,7 +818,7 @@ fun AHComposerPlusButton(
 
     Box(
         modifier = modifier
-            .size(38.dp)
+            .size(40.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -866,7 +899,7 @@ fun AHComposerSendButton(
 
     Box(
         modifier = modifier
-            .size(38.dp)
+            .size(40.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -904,7 +937,8 @@ fun AHComposerSendButton(
 }
 
 /**
- * Compact selector pill used inside or above [AHComposerCard] (e.g. Mac, Workspace, Model, Permission).
+ * Quiet context label used inside [AHComposerCard] (Mac, Workspace, Model, Permission).
+ * Text plus an optional chevron, without a filled capsule, matching a mobile AI composer.
  */
 @Composable
 fun AHComposerSelectorPill(
@@ -920,30 +954,16 @@ fun AHComposerSelectorPill(
 ) {
     val colors = AskHumanTheme.colors
     val alpha = if (enabled) 1f else 0.45f
-    val fill = when {
-        tint != null -> tint.copy(alpha = 0.16f)
-        accent -> colors.accent.copy(alpha = 0.14f)
-        colors.isDark -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Black.copy(alpha = 0.05f)
-    }
-    val border = when {
-        tint != null -> tint.copy(alpha = 0.32f)
-        accent -> colors.accent.copy(alpha = 0.30f)
-        colors.isDark -> Color.White.copy(alpha = 0.10f)
-        else -> colors.hairline
-    }
-    val fg = (tint ?: if (accent) colors.accent else colors.heading).copy(alpha = alpha)
+    val fg = (tint ?: if (accent) colors.heading else colors.secondaryForeground).copy(alpha = alpha)
 
     Row(
         modifier = modifier
-            .height(34.dp)
-            .clip(CircleShape)
-            .background(fill, CircleShape)
-            .border(0.75.dp, border, CircleShape)
+            .defaultMinSize(minHeight = 32.dp)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (leadingIcon != null) {
             Icon(
@@ -959,14 +979,14 @@ fun AHComposerSelectorPill(
             style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.Medium),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 144.dp),
+            modifier = Modifier.widthIn(max = 168.dp),
         )
         if (trailingIcon != null) {
             Icon(
                 imageVector = trailingIcon,
                 contentDescription = null,
                 tint = colors.secondaryForeground.copy(alpha = alpha),
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(16.dp),
             )
         }
     }

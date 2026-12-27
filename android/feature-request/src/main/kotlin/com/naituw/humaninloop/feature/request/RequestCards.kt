@@ -103,6 +103,7 @@ import com.naituw.humaninloop.design.AHAnchoredComposerMenu
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
 import com.naituw.humaninloop.design.AHComposerMenuItem
+import com.naituw.humaninloop.design.AHComposerPlusButton
 import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
@@ -848,9 +849,9 @@ internal fun QuestionCard(
 }
 
 /**
- * Calm `14.dp` rounded inset text input backed by [AHComposerTextField] (`TextFieldState`),
- * keeping CJK/voice IME composition intact and revealing the caret plus adjacent attachment controls
- * above the keyboard and `SmartSendBar`.
+ * Inset answer field backed by [AHComposerTextField] (`TextFieldState`), keeping CJK/voice IME
+ * composition intact and revealing the caret plus adjacent attachment controls above the keyboard
+ * and `SmartSendBar`. The surface matches the shared composer card: calm fill, no accent focus ring.
  */
 @Composable
 internal fun RequestInsetTextField(
@@ -873,26 +874,29 @@ internal fun RequestInsetTextField(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var isFocused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
-    val unfocusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.hairline
+    val shape = RoundedCornerShape(20.dp)
+    val surface = if (colors.isDark) Color(0xFF1C1C1E) else colors.surface
+    val unfocusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+    val focusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.14f)
     val borderColor by animateColorAsState(
-        targetValue = if (isFocused) colors.accent else unfocusedBorder,
+        targetValue = if (isFocused) focusedBorder else unfocusedBorder,
         animationSpec = if (reduceMotion) snap() else tween(durationMillis = 150),
         label = "inset-field-border",
     )
+    val grownMinLines = if (!singleLine && isFocused) maxOf(minLines, 3) else minLines
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 46.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
-            .background(colors.secondaryBackground, shape)
+            .background(surface, shape)
             .border(
-                width = if (isFocused) 1.dp else 0.5.dp,
+                width = 0.75.dp,
                 color = borderColor,
                 shape = shape,
             ),
-        contentAlignment = if (singleLine || minLines == 1) Alignment.CenterStart else Alignment.TopStart,
+        contentAlignment = if (singleLine || grownMinLines == 1) Alignment.CenterStart else Alignment.TopStart,
     ) {
         AHComposerTextField(
             value = value,
@@ -901,11 +905,11 @@ internal fun RequestInsetTextField(
             fieldKey = fieldKey,
             enabled = enabled,
             singleLine = singleLine,
-            minLines = minLines,
+            minLines = grownMinLines,
             maxLines = maxLines,
             maxLength = maxLength,
-            textStyle = MaterialTheme.typography.bodyMedium,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            textStyle = MaterialTheme.typography.bodyLarge,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,
                 autoCorrectEnabled = true,
@@ -984,10 +988,7 @@ private fun CompactAttachmentMenuTrigger(
     onPickFiles: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = AskHumanTheme.colors
-    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
-    val contentAlpha = if (enabled) 1f else 0.42f
     val photosLabel = stringResource(DesignR.string.photo_library)
     val cameraLabel = stringResource(DesignR.string.take_photo)
     val filesLabel = stringResource(DesignR.string.choose_file)
@@ -1025,57 +1026,13 @@ private fun CompactAttachmentMenuTrigger(
             onDismiss = { menuExpanded = false },
             items = menuItems,
         ) {
-            Row(
-                modifier = Modifier
-                    .height(34.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (menuExpanded) colors.accent.copy(alpha = 0.14f) else colors.secondaryBackground,
-                        CircleShape,
-                    )
-                    .border(
-                        width = 0.5.dp,
-                        color = if (menuExpanded) colors.accent.copy(alpha = 0.35f) else colors.hairline,
-                        shape = CircleShape,
-                    )
-                    .clickable(
-                        enabled = enabled,
-                        role = Role.Button,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            menuExpanded = !menuExpanded
-                        },
-                    )
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = null,
-                    tint = colors.accent.copy(alpha = 0.92f * contentAlpha),
-                    modifier = Modifier.size(17.dp),
-                )
-                Text(
-                    text = stringResource(DesignR.string.attachments),
-                    color = colors.foreground.copy(alpha = contentAlpha),
-                    fontSize = 12.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (attachmentCount > 0) {
-                    Text(
-                        text = attachmentCount.toString(),
-                        color = colors.accent.copy(alpha = contentAlpha),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
+            AHComposerPlusButton(
+                onClick = { menuExpanded = !menuExpanded },
+                contentDescription = stringResource(DesignR.string.attachments),
+                enabled = enabled,
+                active = menuExpanded,
+                badgeCount = attachmentCount,
+            )
         }
     }
 }
