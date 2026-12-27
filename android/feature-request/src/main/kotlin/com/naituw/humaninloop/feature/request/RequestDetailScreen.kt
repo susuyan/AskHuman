@@ -1,7 +1,6 @@
 package com.naituw.humaninloop.feature.request
 
 import android.net.Uri
-import android.util.Base64
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -135,6 +134,8 @@ import com.naituw.humaninloop.protocol.NoteReplyMode
 import com.naituw.humaninloop.protocol.TodoItem
 import com.naituw.humaninloop.protocol.TodoOperation
 import com.naituw.humaninloop.protocol.Wire
+import com.naituw.humaninloop.protocol.decodeThumbnailBytes
+import com.naituw.humaninloop.protocol.thumbnailBase64
 import com.naituw.humaninloop.store.DraftStore
 import com.naituw.humaninloop.webview.GalleryImageItem
 import com.naituw.humaninloop.webview.ImageGalleryDialog
@@ -1834,8 +1835,8 @@ private fun RequestDetailPageContent(
             }
         }
         val galleryItems = allIncomingImages.map { img ->
-            val previewModel: Any? = imagePreviewFiles[img.assetId] ?: img.thumb?.let { b64 ->
-                runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+            val previewModel: Any? = imagePreviewFiles[img.assetId] ?: remember(img.thumb) {
+                decodeThumbnailBytes(img.thumb)
             }
             GalleryImageItem(
                 id = img.assetId,
@@ -2187,11 +2188,12 @@ internal fun buildRequestInlineFilesConfig(
         }
         val asset = ref.asset
         val annCount = asset?.let { attachmentAnnotations.countForAsset(it.assetId) } ?: 0
+        val thumbnail = asset?.thumbnailBase64()
         val webEntry = InlineAssetWebEntry(
             status = statusStr,
             assetId = asset?.assetId,
-            thumbnailBase64 = asset?.thumb,
-            hasThumb = !asset?.thumb.isNullOrBlank(),
+            thumbnailBase64 = thumbnail,
+            hasThumb = thumbnail != null,
             annotationCount = annCount,
         )
         for (key in ref.refKeys) {
@@ -2209,9 +2211,9 @@ internal fun buildRequestInlineFilesConfig(
             val ref = InlineRef.normalize(href)
             val asset = assetByRefKey[ref?.refKey] ?: assetByRefKey[href]
                 ?: fallbackAssets.firstOrNull { it.isImage && it.name == ref?.canonical }
-            asset?.thumb ?: asset?.assetId?.let { id ->
+            asset?.thumbnailBase64() ?: asset?.assetId?.let { id ->
                 val file = originalFiles[id] ?: previewFiles[id]
-                file?.let { ImageDownscaler.toThumbnailJpeg(it.readBytes()) }?.let { Base64.encodeToString(it.data, Base64.NO_WRAP) }
+                file?.let { ImageDownscaler.toThumbnailJpeg(it.readBytes()) }?.let { Bytes.b64Standard(it.data) }
             }
         },
         inlineMap = inlineMap,
@@ -2244,11 +2246,7 @@ internal fun buildRequestInlineFilesConfig(
                 ?: previewFiles[assetId]?.takeIf { it.isFile }
             when {
                 cachedFile != null -> mime to cachedFile.readBytes()
-                !asset?.thumb.isNullOrBlank() -> runCatching {
-                    val bytes = java.util.Base64.getMimeDecoder().decode(asset!!.thumb)
-                    if (bytes.isNotEmpty()) mime to bytes else null
-                }.getOrNull()
-                else -> null
+                else -> decodeThumbnailBytes(asset?.thumb)?.let { mime to it }
             }
         },
     )

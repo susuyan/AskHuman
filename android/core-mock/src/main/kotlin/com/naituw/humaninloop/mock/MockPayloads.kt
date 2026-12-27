@@ -1,8 +1,8 @@
 package com.naituw.humaninloop.mock
 
+import com.naituw.humaninloop.crypto.Bytes
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
-import java.util.Base64
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 
@@ -58,9 +58,9 @@ object MockPayloads {
         return out.toByteArray()
     }
 
-    /** Small base64 PNG thumbnail suitable for `AssetRef.thumb`. */
+    /** Small Base64URL PNG thumbnail suitable for `AssetRef.thumb`. */
     fun pngThumbnailBase64(accentRgb: Triple<Int, Int, Int> = Triple(59, 130, 246)): String =
-        Base64.getEncoder().encodeToString(pngChart(width = 64, height = 36, accentRgb = accentRgb))
+        Bytes.b64u(pngChart(width = 64, height = 36, accentRgb = accentRgb))
 
     /** Generates a minimal, spec-compliant single-page PDF 1.4 document parseable by Android `PdfRenderer`. */
     fun samplePdf(title: String = "Rollout Brief", lines: List<String> = DEFAULT_PDF_LINES): ByteArray {

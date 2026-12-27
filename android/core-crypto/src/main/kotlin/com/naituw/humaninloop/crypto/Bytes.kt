@@ -114,13 +114,13 @@ object Bytes {
         (code in 0x41..0x5A) || (code in 0x61..0x7A) || (code in 0x30..0x39) || code == 0x2D || code == 0x5F
 
     /**
-     * Standard Base64 encoding with padding (used by `AssetRef.thumb` JPEG thumbnails).
+     * Standard Base64 encoding with padding.
      */
     fun b64Standard(data: ByteArray): String =
         Base64.getEncoder().encodeToString(data)
 
     /**
-     * Standard Base64 decoding (used by `AssetRef.thumb` JPEG thumbnails).
+     * Standard Base64 decoding.
      */
     fun b64StandardDecode(text: String): ByteArray? =
         try {

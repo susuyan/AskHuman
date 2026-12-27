@@ -64,6 +64,7 @@ import com.naituw.humaninloop.protocol.PreviewLimits
 import com.naituw.humaninloop.protocol.PreviewText
 import com.naituw.humaninloop.protocol.TextAnnotationViewMode
 import com.naituw.humaninloop.protocol.TextAttachmentEntry
+import com.naituw.humaninloop.protocol.thumbnailBase64
 import com.naituw.humaninloop.webview.HtmlAnnotationEntry as WebHtmlEntry
 import com.naituw.humaninloop.webview.HtmlPageLook
 import com.naituw.humaninloop.webview.HtmlSandboxViewer
@@ -463,7 +464,7 @@ internal fun AssetViewerDialog(
                                         val image = resolvedImages[ref.refKey] ?: backend.attachmentLink(
                                             macId, asset.assetId, ref.refKey, image = true,
                                         ).also { resolvedImages[ref.refKey] = it }
-                                        image.thumb
+                                        image.thumbnailBase64()
                                     }
                                 },
                             )

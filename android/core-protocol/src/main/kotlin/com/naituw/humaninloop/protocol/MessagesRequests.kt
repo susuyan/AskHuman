@@ -2,6 +2,8 @@
 
 package com.naituw.humaninloop.protocol
 
+import com.naituw.humaninloop.crypto.Bytes
+import java.util.Base64
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -40,6 +42,22 @@ data class AssetRef(
     val projectFileLinks: Boolean = false,
     val sha256: String? = null,
 )
+
+/** Wire thumbnails use Base64URL. Image data URLs use standard Base64. */
+fun decodeThumbnailBytes(rawThumb: String?): ByteArray? {
+    val trimmed = rawThumb?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val dataUrl = trimmed.startsWith("data:", ignoreCase = true)
+    val payload = if (dataUrl) trimmed.substringAfter("base64,", "") else trimmed
+    val decoder = if (dataUrl) Base64.getDecoder() else Base64.getUrlDecoder()
+    return try {
+        decoder.decode(payload).takeIf { it.isNotEmpty() }
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+/** WebMarkdown embeds this value in a data URL. */
+fun AssetRef.thumbnailBase64(): String? = decodeThumbnailBytes(thumb)?.let(Bytes::b64Standard)
 
 @Serializable
 data class OptionView(

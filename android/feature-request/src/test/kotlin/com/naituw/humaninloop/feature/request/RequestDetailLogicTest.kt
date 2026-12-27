@@ -55,7 +55,6 @@ import com.naituw.humaninloop.webview.InlineAssetClickEvent
 import com.naituw.humaninloop.webview.WideBlockContent
 import com.naituw.humaninloop.webview.WideBlockItem
 import java.lang.reflect.Proxy
-import java.util.Base64
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -737,16 +736,15 @@ class RequestDetailLogicTest {
     }
 
     @Test
-    fun buildRequestInlineFilesConfigWiresInlineMapImagesAndOpenCallbacks() {
-        val thumbBytes = byteArrayOf(10, 20, 30, 40)
-        val thumbB64 = Base64.getEncoder().encodeToString(thumbBytes)
+    fun buildRequestInlineFilesConfigWiresInlineMapImagesAndOpenCallbacks() = runTest {
+        val thumbBytes = byteArrayOf(0xfb.toByte(), 0xff.toByte())
         val imgAsset = AssetRef(
             assetId = "img_inline_1",
             name = "diagram.png",
             size = 2048L,
             mime = "image/png",
             isImage = true,
-            thumb = thumbB64,
+            thumb = "-_8",
             projectFileLinks = true,
         )
         val docAsset = AssetRef(
@@ -801,6 +799,8 @@ class RequestDetailLogicTest {
         assertTrue(cfg.inlineAutoUpgrade)
         assertEquals("file", cfg.inlineMap["docs/diagram.png"]?.status)
         assertEquals("img_inline_1", cfg.inlineMap["docs/diagram.png"]?.assetId)
+        assertEquals("+/8=", cfg.inlineMap["docs/diagram.png"]?.thumbnailBase64)
+        assertEquals("+/8=", cfg.loadDocumentThumbnail?.invoke("docs/diagram.png"))
         assertEquals(1, cfg.inlineMap["docs/diagram.png"]?.annotationCount)
         assertEquals(1, cfg.annotationCounts["docs/diagram.png"])
         assertEquals("missing", cfg.inlineMap["missing.txt"]?.status)

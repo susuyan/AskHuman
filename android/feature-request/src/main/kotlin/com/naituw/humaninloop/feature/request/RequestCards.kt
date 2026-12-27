@@ -1,7 +1,6 @@
 package com.naituw.humaninloop.feature.request
 
 import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -123,6 +122,7 @@ import com.naituw.humaninloop.protocol.NoteReplyMode
 import com.naituw.humaninloop.protocol.QuestionView
 import com.naituw.humaninloop.protocol.RequestView
 import com.naituw.humaninloop.protocol.TextAnnotationViewMode
+import com.naituw.humaninloop.protocol.decodeThumbnailBytes
 import com.naituw.humaninloop.webview.WebInlineFilesConfig
 import com.naituw.humaninloop.webview.WebLinkTarget
 import com.naituw.humaninloop.webview.WebMarkdownCallbacks
@@ -516,11 +516,8 @@ internal fun IncomingAttachmentsStrip(
                 items(images, key = { it.assetId }) { asset ->
                     val count = attachmentAnnotations.countForAsset(asset.assetId)
                     val thumbBitmap = remember(asset.thumb) {
-                        asset.thumb?.let { b64 ->
-                            runCatching {
-                                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                            }.getOrNull()
+                        decodeThumbnailBytes(asset.thumb)?.let { bytes ->
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                         }
                     }
                     Box(

@@ -64,35 +64,19 @@ import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.protocol.AssetRef
+import com.naituw.humaninloop.protocol.decodeThumbnailBytes
 import com.naituw.humaninloop.webview.GalleryImageItem
 import com.naituw.humaninloop.webview.ImageGalleryDialog
 import com.naituw.humaninloop.webview.OriginalDownloadState
 import kotlinx.coroutines.launch
 import java.io.File
 import java.nio.file.Files
-import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.feature.history.R as HistoryR
 import com.naituw.humaninloop.webview.ImageMark as WebImageMark
-
-/**
- * Decodes an [AssetRef.thumb] base64 payload (optionally carrying a `data:image/...;base64,`
- * prefix) into raw image bytes suitable for Coil, returning `null` if absent or malformed.
- */
-internal fun decodeThumbnailBytes(rawThumb: String?): ByteArray? {
-    val trimmed = rawThumb?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val dataUrl = trimmed.startsWith("data:", ignoreCase = true)
-    val payload = if (dataUrl) trimmed.substringAfter("base64,", "") else trimmed
-    val decoder = if (dataUrl) Base64.getDecoder() else Base64.getUrlDecoder()
-    return try {
-        decoder.decode(payload).takeIf { it.isNotEmpty() }
-    } catch (_: IllegalArgumentException) {
-        null
-    }
-}
 
 /**
  * Compact 4-cell picture strip used on collapsed [SessionExchangeCard]s (mirroring iOS

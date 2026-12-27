@@ -36,6 +36,7 @@ import com.naituw.humaninloop.protocol.SessionExchange
 import com.naituw.humaninloop.protocol.SessionHistory
 import com.naituw.humaninloop.protocol.SessionQuestion
 import com.naituw.humaninloop.protocol.SessionTitleChange
+import com.naituw.humaninloop.protocol.decodeThumbnailBytes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

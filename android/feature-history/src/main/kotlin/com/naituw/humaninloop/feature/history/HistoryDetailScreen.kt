@@ -109,6 +109,8 @@ import com.naituw.humaninloop.protocol.InlineRef
 import com.naituw.humaninloop.protocol.SessionAttachmentAnnotation
 import com.naituw.humaninloop.protocol.SessionExchange
 import com.naituw.humaninloop.protocol.SessionTitle
+import com.naituw.humaninloop.protocol.decodeThumbnailBytes
+import com.naituw.humaninloop.protocol.thumbnailBase64
 import com.naituw.humaninloop.webview.InlineAssetWebEntry
 import com.naituw.humaninloop.webview.tintedCardSurfaceCss
 import com.naituw.humaninloop.webview.WebInlineFilesConfig
@@ -1776,11 +1778,12 @@ internal fun historyInlineFiles(
             InlineAssetStatus.TOO_LARGE -> "too_large"
         }
         val asset = ref.asset
+        val thumbnail = asset?.thumbnailBase64()
         val webEntry = InlineAssetWebEntry(
             status = statusStr,
             assetId = asset?.assetId,
-            thumbnailBase64 = asset?.thumb,
-            hasThumb = !asset?.thumb.isNullOrBlank(),
+            thumbnailBase64 = thumbnail,
+            hasThumb = thumbnail != null,
         )
         for (key in ref.refKeys) {
             inlineMap[key] = webEntry
