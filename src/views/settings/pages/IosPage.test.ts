@@ -1706,14 +1706,14 @@ describe("IosPage", () => {
       await flushPromises();
       await wrapper.get('.ios-lead [data-link="suite"]').trigger("click");
       expect(openPath).toHaveBeenLastCalledWith(
-        "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.en.md#verify-a-broker-yourself",
+        "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-broker.en.md#verify-a-broker-yourself",
       );
 
       i18n.global.locale.value = "zh";
       await flushPromises();
       await wrapper.get('.ios-lead [data-link="mosquitto"]').trigger("click");
       expect(openPath).toHaveBeenLastCalledWith(
-        "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.md#路径三自建-mosquitto",
+        "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-broker.md#路径三自建-mosquitto",
       );
       wrapper.unmount();
     });
@@ -1741,12 +1741,12 @@ describe("IosPage", () => {
       await flushPromises();
       await wrapper.get('[data-testid="channel-guide"]').trigger("click");
       expect(openPath).toHaveBeenLastCalledWith(
-        "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.en.md",
+        "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-setup.en.md",
       );
       i18n.global.locale.value = "zh";
       await flushPromises();
       await wrapper.get('[data-testid="channel-guide"]').trigger("click");
-      expect(openPath).toHaveBeenLastCalledWith("https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.md");
+      expect(openPath).toHaveBeenLastCalledWith("https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-setup.md");
       wrapper.unmount();
     });
 

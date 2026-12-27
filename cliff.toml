@@ -42,7 +42,7 @@ body = """
 {% for commit in reverts %}{{ self::entry(commit=commit) }}{%- endfor %}
 {%- endif -%}
 {% if previous and previous.version and version %}
-**Full Changelog**: https://github.com/Naituw/AskHuman/compare/{{ previous.version }}...{{ version }}
+**Full Changelog**: https://github.com/susuyan/AskHuman/compare/{{ previous.version }}...{{ version }}
 {% endif %}
 """
 footer = ""

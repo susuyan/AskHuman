@@ -40,7 +40,7 @@ Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) on the i
 
 ### Android (Android 8.0+ / API 26+)
 
-- **Install from GitHub Releases.** Scan the Android QR code in step 2 or open [GitHub Releases](https://github.com/Naituw/AskHuman/releases/latest) on your phone. Once an Android release is published, download the attached `AskHuman-<version>-android.apk` and optionally verify its `.sha256`. Open the APK and allow installs from that browser if prompted. If no APK is attached, developers can build one locally and install it with ADB.
+- **Install from GitHub Releases.** Scan the Android QR code in step 2 or open [GitHub Releases](https://github.com/susuyan/AskHuman/releases/latest) on your phone. Once an Android release is published, download the attached `AskHuman-<version>-android.apk` and optionally verify its `.sha256`. Open the APK and allow installs from that browser if prompted. If no APK is attached, developers can build one locally and install it with ADB.
 - **Local USB install (developers)**: build from `android/` and install directly over USB with `adb`:
 
   ```bash

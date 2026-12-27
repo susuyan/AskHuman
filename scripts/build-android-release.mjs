@@ -11,7 +11,7 @@
 //   --aab            Also build and package the Android App Bundle (.aab)
 //   --out <dir>      Output directory (default: android/build/release)
 //   --notes-file <f> Optional Markdown/text release notes embedded into android-latest.json
-//   --repo <o/r>     GitHub repository slug for apkUrl (default: Naituw/AskHuman)
+//   --repo <o/r>     GitHub repository slug for apkUrl (default: susuyan/AskHuman)
 //   --manifest-only  Emit android-latest.json for an existing APK without invoking Gradle
 //   --apk <path>     APK path used with --manifest-only
 //   --install        Install the signed release APK to a connected device via adb install -r
@@ -34,7 +34,7 @@ export const SIGNING_ENV_VARS = [
 ];
 
 export const ANDROID_MIN_SDK = 26;
-export const DEFAULT_RELEASE_REPO = "Naituw/AskHuman";
+export const DEFAULT_RELEASE_REPO = "susuyan/AskHuman";
 export const UPDATE_MANIFEST_FILENAME = "android-latest.json";
 
 const SSOT_CHECKS = [
@@ -54,7 +54,7 @@ Options:
   --aab            Also run bundleRelease and emit AskHuman-<version>-android[-unsigned].aab
   --out <dir>      Output directory (default: android/build/release)
   --notes-file <f> Optional Markdown/text release notes embedded into android-latest.json
-  --repo <o/r>     GitHub repository slug for apkUrl (default: Naituw/AskHuman)
+  --repo <o/r>     GitHub repository slug for apkUrl (default: susuyan/AskHuman)
   --manifest-only  Emit android-latest.json for an existing --apk without running Gradle
   --apk <path>     APK file path (required with --manifest-only)
   --install        Install the signed release APK on a connected device via adb install -r

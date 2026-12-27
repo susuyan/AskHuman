@@ -137,7 +137,7 @@ describe("what the card asks of the phone and the app", () => {
 
   it("points iOS to the Pages landing site and Android to GitHub Releases", () => {
     expect(IOS_JOIN_URL).toBe("https://naituw.github.io/AskHuman/");
-    expect(ANDROID_DOWNLOAD_URL).toBe("https://github.com/Naituw/AskHuman/releases/latest");
+    expect(ANDROID_DOWNLOAD_URL).toBe("https://github.com/susuyan/AskHuman/releases/latest");
     for (const guide of [setupZh, setupEn]) {
       const install = guide.split("## 2.")[1]!.split("## 3.")[0]!;
       const [ios, android] = install.split("### Android");

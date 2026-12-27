@@ -1050,7 +1050,7 @@ describe("setup wizard", () => {
           const en = await mountWizard("remote");
           await click(en, "ios-tile-guide");
           expect(ipc.openPath).toHaveBeenLastCalledWith(
-            "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.en.md",
+            "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-setup.en.md",
           );
           en.unmount();
           wrappers.length = 0;
@@ -1061,7 +1061,7 @@ describe("setup wizard", () => {
           const zhWizard = await mountWizard("remote");
           await click(zhWizard, "ios-tile-guide");
           expect(ipc.openPath).toHaveBeenLastCalledWith(
-            "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.md",
+            "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-setup.md",
           );
         });
 

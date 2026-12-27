@@ -32,28 +32,103 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  todo-sync-helper:
-    name: build and notarize universal todo sync helper
-    runs-on: macos-26
+  preflight:
+    name: check release version and signing capabilities
+    runs-on: ubuntu-22.04
+    outputs:
+      desktop_enabled: ${{ steps.caps.outputs.desktop_enabled }}
+      npm_enabled: ${{ steps.caps.outputs.npm_enabled }}
+      android_enabled: ${{ steps.caps.outputs.android_enabled }}
     steps:
       - uses: actions/checkout@v6
-      - name: Check release version before Apple uploads
+      - name: Check release version and available signing credentials
+        id: caps
         env:
           EVENT_NAME: ${{ github.event_name }}
           VERIFY_ONLY: ${{ github.event.inputs.verify_only }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+          MACOS_TODO_SYNC_PROFILE_BASE64: ${{ secrets.MACOS_TODO_SYNC_PROFILE_BASE64 }}
+          MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          python3 - <<'PY'
+          set -euo pipefail
+          HAS_NOTARY_KEY=false
+          if [ -n "$MACOS_NOTARY_KEY_BASE64" ] && [ -n "$MACOS_NOTARY_KEY_ID" ] && [ -n "$MACOS_NOTARY_ISSUER" ]; then
+            HAS_NOTARY_KEY=true
+          fi
+          HAS_NOTARY_PASSWORD=false
+          if [ -n "$MACOS_NOTARY_APPLE_ID" ] && [ -n "$MACOS_NOTARY_PASSWORD" ]; then
+            HAS_NOTARY_PASSWORD=true
+          fi
+
+          if [ -n "$MACOS_CERT_P12_BASE64" ] && [ -n "$MACOS_CERT_PASSWORD" ] && [ -n "$MACOS_KEYCHAIN_PASSWORD" ] && [ -n "$MACOS_TODO_SYNC_PROFILE_BASE64" ] && { [ "$HAS_NOTARY_KEY" = "true" ] || [ "$HAS_NOTARY_PASSWORD" = "true" ]; }; then
+            DESKTOP_ENABLED=true
+          elif [ -z "$MACOS_CERT_P12_BASE64" ] && [ -z "$MACOS_TODO_SYNC_PROFILE_BASE64" ]; then
+            echo "::notice::macOS Developer ID / notarization secrets are not configured; skipping desktop binary builds and npm publish."
+            DESKTOP_ENABLED=false
+          else
+            echo "::error::Incomplete macOS signing or notarization configuration; set all required MACOS_* secrets or leave signing secrets unset to publish Android only."
+            exit 1
+          fi
+
+          if [ "$DESKTOP_ENABLED" = "true" ] && [ "${GITHUB_REPOSITORY:-}" = "Naituw/AskHuman" ]; then
+            NPM_ENABLED=true
+          else
+            if [ "$DESKTOP_ENABLED" = "true" ]; then
+              echo "::notice::npm OIDC Trusted Publishing is only authorized for Naituw/AskHuman; skipping npm publish on ${GITHUB_REPOSITORY:-unknown}."
+            fi
+            NPM_ENABLED=false
+          fi
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              test -n "${!name}" || { echo "::error::ANDROID_KEYSTORE_BASE64 is set, but missing required secret: $name"; exit 1; }
+            done
+            ANDROID_ENABLED=true
+          else
+            echo "::notice::ANDROID_KEYSTORE_BASE64 secret is not configured; skipping signed Android release APK build."
+            ANDROID_ENABLED=false
+          fi
+
+          if [ "$DESKTOP_ENABLED" = "false" ] && [ "$ANDROID_ENABLED" = "false" ]; then
+            echo "::error::Neither desktop signing secrets nor Android signing secrets are configured."
+            exit 1
+          fi
+
+          DESKTOP_ENABLED="$DESKTOP_ENABLED" python3 - <<'PY'
           import json, os
           version = json.load(open('package.json'))['version']
-          package_version = json.load(open('packaging/npm/humaninloop/package.json'))['version']
-          if version != package_version:
-              raise SystemExit('frontend and npm package versions differ')
+          if os.environ.get('DESKTOP_ENABLED') == 'true':
+              package_version = json.load(open('packaging/npm/humaninloop/package.json'))['version']
+              if version != package_version:
+                  raise SystemExit('frontend and npm package versions differ')
           ref_type = os.environ.get('GITHUB_REF_TYPE')
           if ref_type == 'tag' and os.environ['GITHUB_REF_NAME'] != f'v{version}':
               raise SystemExit('release tag does not match the source version')
           if os.environ.get('EVENT_NAME') == 'workflow_dispatch' and os.environ.get('VERIFY_ONLY') == 'false' and ref_type != 'tag':
               raise SystemExit('real publication requires a matching v<version> tag; branch dispatch supports verify_only=true only')
           PY
+
+          echo "desktop_enabled=$DESKTOP_ENABLED" >> "$GITHUB_OUTPUT"
+          echo "npm_enabled=$NPM_ENABLED" >> "$GITHUB_OUTPUT"
+          echo "android_enabled=$ANDROID_ENABLED" >> "$GITHUB_OUTPUT"
+
+  todo-sync-helper:
+    name: build and notarize universal todo sync helper
+    needs: preflight
+    if: needs.preflight.outputs.desktop_enabled == 'true'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
       - name: Build and notarize the Production helper
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -125,7 +200,8 @@ jobs:
 
   build:
     name: build ${{ matrix.target }}
-    needs: todo-sync-helper
+    needs: [preflight, todo-sync-helper]
+    if: needs.preflight.outputs.desktop_enabled == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -242,48 +318,27 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/AskHuman
             src-tauri/target/${{ matrix.target }}/release/AskHuman.exe
 
-  # Optional signed Android release APK job. Skips cleanly when ANDROID_KEYSTORE_BASE64 is not
-  # configured so existing desktop/npm releases are never blocked before secrets are added.
+  # Signed Android release APK job. Runs independently of desktop Apple/npm credentials so
+  # forks without macOS signing secrets can still publish Android APK GitHub Releases.
   android-release:
     name: build and sign Android release APK
+    needs: preflight
+    if: needs.preflight.outputs.android_enabled == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Check Android signing secrets
-        id: check-secrets
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::notice::ANDROID_KEYSTORE_BASE64 secret is not configured; skipping signed Android release APK build."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            test -n "${!name}" || { echo "::error::ANDROID_KEYSTORE_BASE64 is set, but missing required secret: $name"; exit 1; }
-          done
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
-        if: steps.check-secrets.outputs.enabled == 'true'
       - uses: actions/setup-node@v6
-        if: steps.check-secrets.outputs.enabled == 'true'
         with:
           node-version: 24
       - uses: actions/setup-java@v4
-        if: steps.check-secrets.outputs.enabled == 'true'
         with:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-        if: steps.check-secrets.outputs.enabled == 'true'
         with:
           cache-cleanup: on-success
       - name: Build and sign Android release APK
-        if: steps.check-secrets.outputs.enabled == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -303,9 +358,8 @@ jobs:
           export ASKHUMAN_ANDROID_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
           export ASKHUMAN_ANDROID_KEY_ALIAS="$ANDROID_KEY_ALIAS"
           export ASKHUMAN_ANDROID_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
-          node scripts/build-android-release.mjs --out "$OUT_DIR"
+          node scripts/build-android-release.mjs --out "$OUT_DIR" --repo "${GITHUB_REPOSITORY:-susuyan/AskHuman}"
       - name: Upload signed Android release artifacts
-        if: steps.check-secrets.outputs.enabled == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: android-release-apk
@@ -316,7 +370,8 @@ jobs:
 
   publish:
     name: verify & publish npm + GitHub Release
-    needs: [build, android-release]
+    needs: [preflight, build, android-release]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && (needs.preflight.outputs.desktop_enabled != 'true' || needs.build.result == 'success') && (needs.preflight.outputs.android_enabled != 'true' || needs.android-release.result == 'success') && (needs.preflight.outputs.desktop_enabled == 'true' || needs.preflight.outputs.android_enabled == 'true') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -346,9 +401,11 @@ jobs:
           path: artifacts
 
       - name: Assemble platform packages and release assets
+        env:
+          DESKTOP_ENABLED: ${{ needs.preflight.outputs.desktop_enabled }}
         run: |
           set -euo pipefail
-          VERSION=$(node -p "require('./packaging/npm/humaninloop/package.json').version")
+          VERSION=$(node -p "require('./package.json').version")
           TAG="${GITHUB_REF_NAME#v}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "$VERSION" != "$TAG" ]; then
             echo "::error::tag ($TAG) 与主包版本 ($VERSION) 不一致，请先运行 scripts/bump-version.mjs"
@@ -361,27 +418,31 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
           mkdir -p release-assets
-          declare -A MAP=(
-            [aarch64-apple-darwin]="darwin-arm64 AskHuman"
-            [x86_64-apple-darwin]="darwin-x64 AskHuman"
-            [x86_64-pc-windows-msvc]="win32-x64 AskHuman.exe"
-            [x86_64-unknown-linux-gnu]="linux-x64 AskHuman"
-          )
-          for target in "${!MAP[@]}"; do
-            set -- ${MAP[$target]}
-            subdir=$1; exe=$2
-            src="artifacts/binary-$target/$exe"
-            dest="packaging/npm/platforms/$subdir/bin"
-            mkdir -p "$dest"
-            cp "$src" "$dest/$exe"
-            chmod +x "$dest/$exe"
-            # Preserve exact legacy GitHub Release asset filenames and SHA256SUMS for <= v0.21.1 clients.
-            if [ "$exe" = "AskHuman.exe" ]; then
-              (cd "$dest" && zip -q "$GITHUB_WORKSPACE/release-assets/AskHuman-$target-v$VERSION.zip" "$exe")
-            else
-              tar -czf "release-assets/AskHuman-$target-v$VERSION.tar.gz" -C "$dest" "$exe"
-            fi
-          done
+          if [ "$DESKTOP_ENABLED" = "true" ]; then
+            declare -A MAP=(
+              [aarch64-apple-darwin]="darwin-arm64 AskHuman"
+              [x86_64-apple-darwin]="darwin-x64 AskHuman"
+              [x86_64-pc-windows-msvc]="win32-x64 AskHuman.exe"
+              [x86_64-unknown-linux-gnu]="linux-x64 AskHuman"
+            )
+            for target in "${!MAP[@]}"; do
+              set -- ${MAP[$target]}
+              subdir=$1; exe=$2
+              src="artifacts/binary-$target/$exe"
+              dest="packaging/npm/platforms/$subdir/bin"
+              mkdir -p "$dest"
+              cp "$src" "$dest/$exe"
+              chmod +x "$dest/$exe"
+              # Preserve exact legacy GitHub Release asset filenames and SHA256SUMS for <= v0.21.1 clients.
+              if [ "$exe" = "AskHuman.exe" ]; then
+                (cd "$dest" && zip -q "$GITHUB_WORKSPACE/release-assets/AskHuman-$target-v$VERSION.zip" "$exe")
+              else
+                tar -czf "release-assets/AskHuman-$target-v$VERSION.tar.gz" -C "$dest" "$exe"
+              fi
+            done
+          else
+            echo "::notice::Desktop builds skipped; assembling Android release assets only."
+          fi
           if [ -d "artifacts/android-release-apk" ]; then
             ANDROID_APK="artifacts/android-release-apk/AskHuman-$VERSION-android.apk"
             ANDROID_SHA="$ANDROID_APK.sha256"
@@ -430,7 +491,7 @@ jobs:
             --manifest-only \
             --apk "$APK" \
             --notes-file changelog.md \
-            --repo "${GITHUB_REPOSITORY:-Naituw/AskHuman}" \
+            --repo "${GITHUB_REPOSITORY:-susuyan/AskHuman}" \
             --out release-assets/android-latest.json
           node -e '
             const fs = require("node:fs");
@@ -446,6 +507,7 @@ jobs:
 
       # Inspect actual npm pack outputs on every run (including verify_only branch dispatch).
       - name: Verify packed npm package contents
+        if: needs.preflight.outputs.desktop_enabled == 'true'
         run: |
           set -euo pipefail
           node - <<'NODE'
@@ -486,7 +548,7 @@ jobs:
           NODE
 
       - name: Pre-publish npm checks and platform packages
-        if: env.SHOULD_PUBLISH == 'true'
+        if: env.SHOULD_PUBLISH == 'true' && needs.preflight.outputs.npm_enabled == 'true'
         run: |
           set -euo pipefail
           NPM_VER=$(npm --version)
@@ -598,7 +660,7 @@ jobs:
       # Publish the askhuman main package LAST so askhuman/latest advances only after all four
       # platform packages and the GitHub Release are already live.
       - name: Publish main askhuman npm package
-        if: env.SHOULD_PUBLISH == 'true'
+        if: env.SHOULD_PUBLISH == 'true' && needs.preflight.outputs.npm_enabled == 'true'
         run: |
           set -euo pipefail
           status=$(node - "askhuman" "$VERSION" "$GITHUB_SHA" <<'NODE'

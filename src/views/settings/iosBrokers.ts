@@ -49,7 +49,7 @@ const WIKI_MOSQUITTO = { zh: "路径三自建-mosquitto", en: "path-3-self-hoste
 const WIKI_CLOUDFLARE = { zh: "路径四cloudflare-workers", en: "path-4-cloudflare-workers" };
 const WIKI_VERIFY = { zh: "怎样自己验证", en: "verify-a-broker-yourself" };
 const CLOUDFLARE_DEPLOY_URL =
-  "https://deploy.workers.cloudflare.com/?url=https://github.com/Naituw/AskHuman/tree/main/ios/Tools/cloudflare-broker";
+  "https://deploy.workers.cloudflare.com/?url=https://github.com/susuyan/AskHuman/tree/main/ios/Tools/cloudflare-broker";
 
 export const IOS_BROKERS: readonly IosBrokerPreset[] = [
   {
@@ -153,7 +153,7 @@ export function isHintKind(kind: string): kind is IosTestHintKind {
   return (HINT_KINDS as readonly string[]).includes(kind);
 }
 
-const WIKI = "https://github.com/Naituw/AskHuman/blob/main/docs/wiki";
+const WIKI = "https://github.com/susuyan/AskHuman/blob/main/docs/wiki";
 
 /** The addresses a service's steps link to, in the reader's language. */
 export function brokerLinks(id: IosBrokerId, zh: boolean): Record<string, string> {

@@ -1,6 +1,6 @@
 // Addresses the Multi-Device card points at (docs/specs/ios-setup-experience.md §3.1, §5).
 
-const REPO_WIKI = "https://github.com/Naituw/AskHuman/blob/main/docs/wiki";
+const REPO_WIKI = "https://github.com/susuyan/AskHuman/blob/main/docs/wiki";
 
 /**
  * The page that gets an iPhone into the TestFlight beta (docs/specs/ios-open-access.md OA13): it
@@ -9,7 +9,7 @@ const REPO_WIKI = "https://github.com/Naituw/AskHuman/blob/main/docs/wiki";
 export const IOS_JOIN_URL = "https://naituw.github.io/AskHuman/";
 
 /** Android releases attach the APK here. Keep in sync with ANDROID_DOWNLOAD_URL in ios_guide.rs. */
-export const ANDROID_DOWNLOAD_URL = "https://github.com/Naituw/AskHuman/releases/latest";
+export const ANDROID_DOWNLOAD_URL = "https://github.com/susuyan/AskHuman/releases/latest";
 
 /** The setup guide of the Multi-Device channel in the reader's language. */
 export function iosSetupGuideUrl(zh: boolean): string {

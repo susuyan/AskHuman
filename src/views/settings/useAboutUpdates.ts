@@ -27,7 +27,7 @@ export function useAboutUpdates(embedded?: { address: string; restart: () => voi
   const updateError = ref("");
   const updateProgress = ref(0);
   const notesHtml = ref("");
-  const releasesUrl = "https://github.com/Naituw/AskHuman/releases";
+  const releasesUrl = "https://github.com/susuyan/AskHuman/releases";
 
   // 当前版本更新日志（折叠，懒加载；与「发现新版」的日志独立）。
   const currentNotesOpen = ref(false);

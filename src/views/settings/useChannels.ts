@@ -99,7 +99,7 @@ export function useChannels(
     if (!slug) return;
     const suffix = String(locale.value).startsWith("zh") ? ".md" : ".en.md";
     void openPath(
-      `https://github.com/Naituw/AskHuman/blob/main/docs/wiki/${slug}${suffix}`,
+      `https://github.com/susuyan/AskHuman/blob/main/docs/wiki/${slug}${suffix}`,
     );
   }
 

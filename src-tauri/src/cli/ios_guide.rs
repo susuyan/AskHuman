@@ -11,16 +11,16 @@ use crate::ios::gateway::GatewayState;
 
 /// Installation links shared by the guide and terminal setup. Match `src/views/settings/iosLinks.ts`.
 pub(crate) const JOIN_URL: &str = "https://naituw.github.io/AskHuman/";
-pub(crate) const ANDROID_DOWNLOAD_URL: &str = "https://github.com/Naituw/AskHuman/releases/latest";
+pub(crate) const ANDROID_DOWNLOAD_URL: &str = "https://github.com/susuyan/AskHuman/releases/latest";
 
 /// The wiki page that carries the facts about the brokers, and the sections the self-hosted
 /// notes point at (`src/views/settings/iosBrokers.ts` links the same ones).
-const WIKI: &str = "https://github.com/Naituw/AskHuman/blob/main/docs/wiki";
+const WIKI: &str = "https://github.com/susuyan/AskHuman/blob/main/docs/wiki";
 const WIKI_CLOUDFLARE: (&str, &str) = ("路径四cloudflare-workers", "path-4-cloudflare-workers");
 const WIKI_MOSQUITTO: (&str, &str) = ("路径三自建-mosquitto", "path-3-self-hosted-mosquitto");
 const WIKI_VERIFY: (&str, &str) = ("怎样自己验证", "verify-a-broker-yourself");
 const CLOUDFLARE_DEPLOY_URL: &str =
-    "https://deploy.workers.cloudflare.com/?url=https://github.com/Naituw/AskHuman/tree/main/ios/Tools/cloudflare-broker";
+    "https://deploy.workers.cloudflare.com/?url=https://github.com/susuyan/AskHuman/tree/main/ios/Tools/cloudflare-broker";
 
 /// The setup guide of the iOS App channel in the reader's language (`docs/wiki/ios-setup*.md`);
 /// the same address as `iosSetupGuideUrl` in `src/views/settings/iosLinks.ts`.
@@ -1830,11 +1830,11 @@ mod tests {
         assert!(links.contains("\"ios-setup.en.md\""), "the English page");
         assert_eq!(
             setup_guide_url(Lang::Zh),
-            "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.md"
+            "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-setup.md"
         );
         assert_eq!(
             setup_guide_url(Lang::En),
-            "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.en.md"
+            "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-setup.en.md"
         );
         // Both guides use the same clock tolerance as the gateway.
         let tolerance = format!("±{} ", crate::ios::wire::CLOCK_SKEW_MS / 60_000);

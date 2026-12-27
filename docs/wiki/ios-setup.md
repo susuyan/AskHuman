@@ -40,7 +40,7 @@ AskHuman channel test ios
 
 ### Android（Android 8.0+ / API 26+）
 
-- **从 GitHub Releases 安装**。用手机扫描第 2 步的 Android 二维码，或打开 [GitHub Releases](https://github.com/Naituw/AskHuman/releases/latest)。Android 版本发布后，可从发布附件下载 `AskHuman-<版本号>-android.apk`（可校验 `.sha256`）。打开 APK 安装，如有提示，请允许该浏览器安装应用。若没有 APK 附件，开发者可以在本地构建后通过 ADB 安装。
+- **从 GitHub Releases 安装**。用手机扫描第 2 步的 Android 二维码，或打开 [GitHub Releases](https://github.com/susuyan/AskHuman/releases/latest)。Android 版本发布后，可从发布附件下载 `AskHuman-<版本号>-android.apk`（可校验 `.sha256`）。打开 APK 安装，如有提示，请允许该浏览器安装应用。若没有 APK 附件，开发者可以在本地构建后通过 ADB 安装。
 - **本地 USB 安装（开发者）**：在仓库 `android/` 目录构建后通过 `adb` 安装到真机或模拟器：
 
   ```bash

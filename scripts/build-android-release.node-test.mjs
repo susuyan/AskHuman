@@ -171,7 +171,7 @@ test("buildAndroidUpdateManifest and writeAndroidUpdateManifest emit valid schem
     versionCode: 2300,
     minSdk: 26,
     apkFileName: "AskHuman-0.23.0-android.apk",
-    apkUrl: "https://github.com/Naituw/AskHuman/releases/download/v0.23.0/AskHuman-0.23.0-android.apk",
+    apkUrl: "https://github.com/susuyan/AskHuman/releases/download/v0.23.0/AskHuman-0.23.0-android.apk",
     sha256: "a".repeat(64),
     sizeBytes: 12345678,
     notes: "- Added in-app updates",

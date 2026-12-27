@@ -80,7 +80,7 @@ describe("AboutPage settings actions", () => {
       currentVersion: "0.21.2",
       latestVersion: "0.21.3",
       releaseNotes: "",
-      sourceUrl: "https://github.com/Naituw/AskHuman/releases/tag/v0.21.3",
+      sourceUrl: "https://github.com/susuyan/AskHuman/releases/tag/v0.21.3",
       isNpm: false,
       applyMode: "externallyManaged",
       manualCommand: "",

@@ -64,22 +64,22 @@ describe("brokerLinks", () => {
     expect(brokerLinks("emqx", true)).toEqual({ console: "https://cloud.emqx.com/" });
     expect(brokerLinks("flespi", false)).toEqual({ console: "https://flespi.io/" });
     expect(brokerLinks("cloudflare", false)).toEqual({
-      deploy: "https://deploy.workers.cloudflare.com/?url=https://github.com/Naituw/AskHuman/tree/main/ios/Tools/cloudflare-broker",
-      guide: "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.en.md#path-4-cloudflare-workers",
+      deploy: "https://deploy.workers.cloudflare.com/?url=https://github.com/susuyan/AskHuman/tree/main/ios/Tools/cloudflare-broker",
+      guide: "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-broker.en.md#path-4-cloudflare-workers",
     });
     expect(brokerLinks("cloudflare", true).guide).toBe(
-      "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.md#路径四cloudflare-workers",
+      "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-broker.md#路径四cloudflare-workers",
     );
   });
 
   it("points the self-hosted steps at sections of the wiki page in the reader's language", () => {
     expect(brokerLinks("custom", false)).toEqual({
       mosquitto:
-        "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.en.md#path-3-self-hosted-mosquitto",
-      suite: "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.en.md#verify-a-broker-yourself",
+        "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-broker.en.md#path-3-self-hosted-mosquitto",
+      suite: "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-broker.en.md#verify-a-broker-yourself",
     });
     expect(brokerLinks("custom", true).suite).toBe(
-      "https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-broker.md#怎样自己验证",
+      "https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-broker.md#怎样自己验证",
     );
   });
 });

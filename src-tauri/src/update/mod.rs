@@ -70,7 +70,7 @@ pub(crate) fn windows_worker_log_files(
 }
 
 /// GitHub 仓库（更新检查 / 资产下载 / release notes 的来源）。
-pub const GITHUB_OWNER: &str = "Naituw";
+pub const GITHUB_OWNER: &str = "susuyan";
 pub const GITHUB_REPO: &str = "AskHuman";
 /// npm 主包名（npm 安装方式的版本检查与更新目标）。
 pub const NPM_PACKAGE: &str = "askhuman";

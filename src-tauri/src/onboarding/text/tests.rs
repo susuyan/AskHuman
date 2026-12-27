@@ -1170,7 +1170,7 @@ fn choosing_the_ios_app_shows_the_path_then_configures_tests_and_pairs() {
     );
     assert!(
         said.contains(
-            "Guide: https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.en.md"
+            "Guide: https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-setup.en.md"
         ),
         "{said}"
     );
@@ -1350,7 +1350,7 @@ fn the_ios_app_step_speaks_chinese_when_asked_to() {
         "{said}"
     );
     assert!(
-        said.contains("指南：https://github.com/Naituw/AskHuman/blob/main/docs/wiki/ios-setup.md"),
+        said.contains("指南：https://github.com/susuyan/AskHuman/blob/main/docs/wiki/ios-setup.md"),
         "{said}"
     );
     assert!(
