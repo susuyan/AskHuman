@@ -24,12 +24,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.exclude
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,13 +57,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,17 +81,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -110,23 +107,29 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * Observes whether the software keyboard (IME) is currently visible using real bottom IME insets.
+ * Uses [derivedStateOf] so callers only recompose when visibility flips rather than on every IME
+ * animation frame.
  */
 @Composable
 fun rememberIsImeVisible(): State<Boolean> {
     val density = LocalDensity.current
-    val imeBottom = WindowInsets.ime.getBottom(density)
-    return rememberUpdatedState(imeBottom > 0)
+    val ime = WindowInsets.ime
+    return remember(density, ime) {
+        derivedStateOf { ime.getBottom(density) > 0 }
+    }
 }
 
 /**
@@ -141,10 +144,18 @@ fun Modifier.imeAwareNavigationBarsPadding(): Modifier = composed {
     )
 }
 
+private class DragDismissState(
+    var pointerDown: Boolean = false,
+    var draggedPx: Float = 0f,
+)
+
 /**
  * Dismisses the software keyboard and clears focus once the user drags a scrollable surface
- * vertically beyond [thresholdDp]. Programmatic scrolls (such as `BringIntoView` or
- * `animateScrollToItem`) use non-user sources and never trigger dismissal.
+ * vertically beyond [thresholdDp].
+ *
+ * Compose's `ContentInViewNode` (`BringIntoView`) dispatches programmatic viewport-reveal scrolls
+ * with [NestedScrollSource.UserInput], so we also require an active touch pointer observed on
+ * [PointerEventPass.Initial] before counting scroll distance toward dismissal.
  */
 fun Modifier.dismissKeyboardOnUserDrag(
     enabled: Boolean = true,
@@ -160,18 +171,18 @@ fun Modifier.dismissKeyboardOnUserDrag(
     val latestKeyboard by rememberUpdatedState(keyboard)
     val latestFocusManager by rememberUpdatedState(focusManager)
 
-    var draggedPx by remember { mutableFloatStateOf(0f) }
+    val dragState = remember { DragDismissState() }
     LaunchedEffect(imeVisible) {
-        if (!imeVisible) draggedPx = 0f
+        if (!imeVisible) dragState.draggedPx = 0f
     }
 
     val connection = remember(thresholdPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && latestImeVisible) {
-                    draggedPx += abs(available.y)
-                    if (draggedPx >= thresholdPx) {
-                        draggedPx = 0f
+                if (source == NestedScrollSource.UserInput && dragState.pointerDown && latestImeVisible) {
+                    dragState.draggedPx += abs(available.y)
+                    if (dragState.draggedPx >= thresholdPx) {
+                        dragState.draggedPx = 0f
                         latestKeyboard?.hide()
                         latestFocusManager.clearFocus(force = false)
                     }
@@ -180,12 +191,25 @@ fun Modifier.dismissKeyboardOnUserDrag(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                draggedPx = 0f
+                dragState.draggedPx = 0f
                 return Velocity.Zero
             }
         }
     }
-    this.nestedScroll(connection)
+    this
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val anyPressed = event.changes.any { it.pressed }
+                    dragState.pointerDown = anyPressed
+                    if (!anyPressed) {
+                        dragState.draggedPx = 0f
+                    }
+                }
+            }
+        }
+        .nestedScroll(connection)
 }
 
 /**
@@ -328,38 +352,51 @@ fun AHComposerTextField(
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var isFocused by remember { mutableStateOf(false) }
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    var previousImeBottomPx by remember { mutableIntStateOf(0) }
-    val imeOpening = imeBottomPx > previousImeBottomPx
-    LaunchedEffect(imeBottomPx) {
-        previousImeBottomPx = imeBottomPx
+
+    // Pin the enclosing LazyList item while focused so IME opening and shrinking the LazyColumn
+    // viewport can never recycle this BasicTextField and immediately collapse the keyboard.
+    val pinnableContainer = LocalPinnableContainer.current
+    DisposableEffect(isFocused, pinnableContainer) {
+        val handle = if (isFocused) pinnableContainer?.pin() else null
+        onDispose { handle?.release() }
     }
 
+    val imeInsets = WindowInsets.ime
     val extraBottomPx = with(density) { extraBottomReveal.toPx() }
     val extraTopPx = with(density) { 12.dp.toPx() }
 
     // Keep the active caret (plus extra bottom breathing room) visible on focus, IME open, and edits,
-    // without snapping back when the user deliberately scrolls away.
-    LaunchedEffect(
-        revealCaretOnEdit,
-        isFocused,
-        state.text.length,
-        state.selection,
-        if (imeOpening) imeBottomPx else 0,
-    ) {
+    // without cancelling in-flight BringIntoView scrolls during IME animation frames and without
+    // snapping back when the user deliberately scrolls away.
+    LaunchedEffect(revealCaretOnEdit, isFocused) {
         if (!revealCaretOnEdit || !isFocused) return@LaunchedEffect
-        val layout = textLayoutResult ?: return@LaunchedEffect
-        val textLen = layout.layoutInput.text.length
-        val offset = state.selection.end.coerceIn(0, textLen)
-        val cursor = layout.getCursorRect(offset)
-        val scrollY = scrollState.value.toFloat()
-        val rect = Rect(
-            left = cursor.left,
-            top = (cursor.top - scrollY - extraTopPx).coerceAtLeast(0f),
-            right = (cursor.right + 1f).coerceAtLeast(cursor.left + 1f),
-            bottom = (cursor.bottom - scrollY + extraBottomPx).coerceAtLeast(cursor.bottom - scrollY + 1f),
-        )
-        bringIntoViewRequester.bringIntoView(rect)
+        var lastIme = 0
+        var lastLength = -1
+        var lastSelection = state.selection
+        snapshotFlow {
+            Triple(state.text.length, state.selection, imeInsets.getBottom(density))
+        }.collect { (length, selection, imeBottom) ->
+            val imeGrew = imeBottom > lastIme
+            val editChanged = length != lastLength || selection != lastSelection
+            val initialReveal = lastLength == -1
+            lastIme = imeBottom
+            lastLength = length
+            lastSelection = selection
+            if (!initialReveal && !editChanged && !imeGrew) return@collect
+
+            val layout = textLayoutResult ?: return@collect
+            val textLen = layout.layoutInput.text.length
+            val offset = selection.end.coerceIn(0, textLen)
+            val cursor = layout.getCursorRect(offset)
+            val scrollY = scrollState.value.toFloat()
+            val rect = Rect(
+                left = cursor.left,
+                top = (cursor.top - scrollY - extraTopPx).coerceAtLeast(0f),
+                right = (cursor.right + 1f).coerceAtLeast(cursor.left + 1f),
+                bottom = (cursor.bottom - scrollY + extraBottomPx).coerceAtLeast(cursor.bottom - scrollY + 1f),
+            )
+            bringIntoViewRequester.bringIntoView(rect)
+        }
     }
 
     val lineLimits = if (singleLine) {
@@ -478,169 +515,141 @@ fun AHAnchoredComposerMenu(
     anchor: @Composable () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
+    val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
-    var anchorRect by remember { mutableStateOf<Rect?>(null) }
 
     BackHandler(enabled = expanded, onBack = onDismiss)
 
-    Box(
-        modifier = modifier.onGloballyPositioned { coords ->
-            anchorRect = coords.boundsInWindow()
-        },
-    ) {
+    Box(modifier = modifier) {
         anchor()
+
         if (expanded && items.isNotEmpty()) {
-            ComposerMenuPopup(
-                anchorRect = anchorRect,
-                items = items,
-                colors = colors,
-                density = density,
-                onDismiss = onDismiss,
-            )
-        }
-    }
-}
+            val menuBg = if (colors.isDark) Color(0xFF232428) else Color(0xFFFFFFFF)
+            val menuBorder = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+            val menuShape = RoundedCornerShape(18.dp)
+            val gapPx = with(density) { 8.dp.roundToPx() }
+            val edgePx = with(density) { 12.dp.roundToPx() }
+            val topSafePx = with(density) { 48.dp.roundToPx() }
 
-/**
- * Attachment and context menu for [AHAnchoredComposerMenu].
- *
- * The popup stays inside the anchor box so a parent Row does not treat it as another slot.
- * The menu is painted as soon as it is composed. Outside taps are ignored until the next
- * frame, so the pointer that opened the menu cannot hit the new full-screen catcher and
- * close it immediately.
- */
-@Composable
-private fun ComposerMenuPopup(
-    anchorRect: Rect?,
-    items: List<AHComposerMenuItem>,
-    colors: AskHumanColors,
-    density: androidx.compose.ui.unit.Density,
-    onDismiss: () -> Unit,
-) {
-    val menuBg = if (colors.isDark) Color(0xFF232428) else Color(0xFFFFFFFF)
-    val menuBorder = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-    val menuShape = RoundedCornerShape(18.dp)
-    val gapPx = with(density) { 8.dp.roundToPx() }
-    val edgePx = with(density) { 12.dp.roundToPx() }
-    val topSafePx = with(density) { 48.dp.roundToPx() }
-
-    Popup(
-        alignment = Alignment.TopStart,
-        properties = PopupProperties(
-            focusable = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
-            clippingEnabled = false,
-        ),
-    ) {
-        var containerOrigin by remember { mutableStateOf(Offset.Zero) }
-        var containerSize by remember { mutableStateOf(IntSize.Zero) }
-        var menuSize by remember { mutableStateOf(IntSize.Zero) }
-        var acceptOutsideTaps by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { acceptOutsideTaps = true }
-
-        val anchorBounds = anchorRect
-        val offset = if (anchorBounds != null && containerSize.width > 0 && menuSize.height > 0) {
-            computeAnchoredMenuOffset(
-                anchorLeft = (anchorBounds.left - containerOrigin.x).roundToInt(),
-                anchorTop = (anchorBounds.top - containerOrigin.y).roundToInt(),
-                anchorBottom = (anchorBounds.bottom - containerOrigin.y).roundToInt(),
-                containerWidth = containerSize.width,
-                containerHeight = containerSize.height,
-                menuWidth = menuSize.width,
-                menuHeight = menuSize.height,
-                gapPx = gapPx,
-                edgePx = edgePx,
-                topSafePx = topSafePx,
-            )
-        } else {
-            IntOffset(edgePx, topSafePx)
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { coords ->
-                    containerOrigin = coords.positionInWindow()
-                    containerSize = coords.size
+            val positionProvider = remember(gapPx, edgePx, topSafePx) {
+                object : PopupPositionProvider {
+                    override fun calculatePosition(
+                        anchorBounds: IntRect,
+                        windowSize: IntSize,
+                        layoutDirection: LayoutDirection,
+                        popupContentSize: IntSize,
+                    ): IntOffset = computeAnchoredMenuOffset(
+                        anchorLeft = anchorBounds.left,
+                        anchorTop = anchorBounds.top,
+                        anchorBottom = anchorBounds.bottom,
+                        containerWidth = windowSize.width,
+                        containerHeight = windowSize.height,
+                        menuWidth = popupContentSize.width,
+                        menuHeight = popupContentSize.height,
+                        gapPx = gapPx,
+                        edgePx = edgePx,
+                        topSafePx = topSafePx,
+                    )
                 }
-                .pointerInput(acceptOutsideTaps) {
-                    if (!acceptOutsideTaps) return@pointerInput
-                    detectTapGestures(onTap = { onDismiss() })
-                },
-        ) {
-            Surface(
-                shape = menuShape,
-                color = menuBg,
-                shadowElevation = if (colors.isDark) 18.dp else 14.dp,
-                modifier = Modifier
-                    .offset { offset }
-                    .onSizeChanged { menuSize = it }
-                    .widthIn(min = 204.dp, max = 276.dp)
-                    .border(0.75.dp, menuBorder, menuShape)
-                    .pointerInput(Unit) {
-                        detectTapGestures {}
-                    }
-                    .semantics { testTag = "composer-plus-menu" },
+            }
+
+            Popup(
+                popupPositionProvider = positionProvider,
+                onDismissRequest = onDismiss,
+                properties = PopupProperties(
+                    focusable = false,
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = true,
+                    clippingEnabled = false,
+                ),
             ) {
-                Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                    items.forEachIndexed { idx, item ->
-                        if (item.dividerBefore && idx > 0) {
-                            HorizontalDivider(
-                                color = colors.hairline,
-                                modifier = Modifier.padding(vertical = 4.dp),
-                            )
+                var appeared by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { appeared = true }
+
+                val animAlpha by animateFloatAsState(
+                    targetValue = if (appeared) 1f else 0f,
+                    animationSpec = if (reduceMotion) snap() else tween(140),
+                    label = "composer-menu-alpha",
+                )
+                val animScale by animateFloatAsState(
+                    targetValue = if (appeared) 1f else 0.92f,
+                    animationSpec = if (reduceMotion) snap() else tween(160),
+                    label = "composer-menu-scale",
+                )
+
+                Surface(
+                    shape = menuShape,
+                    color = menuBg,
+                    shadowElevation = if (colors.isDark) 18.dp else 14.dp,
+                    modifier = Modifier
+                        .graphicsLayer {
+                            alpha = animAlpha
+                            scaleX = animScale
+                            scaleY = animScale
+                            transformOrigin = TransformOrigin(0.15f, 1f)
                         }
-                        val itemAlpha = if (item.enabled) 1f else 0.42f
-                        val itemMod = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 46.dp)
-                            .clickable(
-                                enabled = item.enabled,
-                                role = Role.Button,
-                                onClick = {
-                                    onDismiss()
-                                    item.onClick()
-                                },
-                            )
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .then(
-                                if (item.testTag != null) {
-                                    Modifier.semantics { testTag = item.testTag }
-                                } else Modifier,
-                            )
-                        Row(
-                            modifier = itemMod,
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            if (item.icon != null) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
-                                    tint = (item.iconTint ?: colors.foreground).copy(alpha = itemAlpha),
-                                    modifier = Modifier.size(20.dp),
+                        .widthIn(min = 204.dp, max = 276.dp)
+                        .border(0.75.dp, menuBorder, menuShape),
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                        items.forEachIndexed { idx, item ->
+                            if (item.dividerBefore && idx > 0) {
+                                HorizontalDivider(
+                                    color = colors.hairline,
+                                    modifier = Modifier.padding(vertical = 4.dp),
                                 )
                             }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = item.label,
-                                    color = (item.labelColor ?: colors.heading).copy(alpha = itemAlpha),
-                                    style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.Medium),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                            val itemAlpha = if (item.enabled) 1f else 0.42f
+                            val itemMod = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp)
+                                .clickable(
+                                    enabled = item.enabled,
+                                    role = Role.Button,
+                                    onClick = {
+                                        onDismiss()
+                                        item.onClick()
+                                    },
                                 )
-                                if (!item.subtitle.isNullOrBlank()) {
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .then(
+                                    if (item.testTag != null) {
+                                        Modifier.semantics { testTag = item.testTag }
+                                    } else Modifier,
+                                )
+                            Row(
+                                modifier = itemMod,
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                if (item.icon != null) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = null,
+                                        tint = (item.iconTint ?: colors.foreground).copy(alpha = itemAlpha),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     Text(
-                                        text = item.subtitle,
-                                        color = colors.secondaryForeground.copy(alpha = itemAlpha),
-                                        style = AskHumanTextStyles.caption2,
-                                        maxLines = 1,
+                                        text = item.label,
+                                        color = (item.labelColor ?: colors.heading).copy(alpha = itemAlpha),
+                                        style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.Medium),
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (!item.subtitle.isNullOrBlank()) {
+                                        Text(
+                                            text = item.subtitle,
+                                            color = colors.secondaryForeground.copy(alpha = itemAlpha),
+                                            style = AskHumanTextStyles.caption2,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -756,19 +765,7 @@ fun AHComposerCard(
             )
         }
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = 18.dp,
-                    end = 18.dp,
-                    top = when {
-                        topContent != null -> 8.dp
-                        header != null -> 8.dp
-                        showHandle -> 10.dp
-                        else -> 14.dp
-                    },
-                    bottom = if (bottomActions != null) 8.dp else 14.dp,
-                ),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             inputContent()
         }

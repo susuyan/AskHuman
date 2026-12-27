@@ -107,7 +107,6 @@ import com.naituw.humaninloop.design.FindBar
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.SessionMarkDisplay
-import com.naituw.humaninloop.design.dismissKeyboardOnTapOutside
 import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
@@ -1362,8 +1361,7 @@ private fun RequestDetailPageContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .dismissKeyboardOnTapOutside(),
+                .padding(innerPadding),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (showFind) {

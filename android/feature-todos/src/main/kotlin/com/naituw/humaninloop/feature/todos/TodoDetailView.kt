@@ -1210,6 +1210,7 @@ private fun TodoNoteBar(
                     minLines = if (focused) 3 else 1,
                     maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyLarge,
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 8.dp),
                     onFocusChanged = { focused = it },
                     revealCaretOnEdit = false,
                     modifier = Modifier.semantics { testTag = "todo-note-field" },
