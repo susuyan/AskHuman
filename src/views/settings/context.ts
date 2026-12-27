@@ -48,6 +48,7 @@ const secretKeys = {
   slackBot: "slackBotToken",
   slackApp: "slackAppToken",
   iosBroker: "iosBrokerPassword",
+  iosServerchan: "iosServerchanSendkey",
 } as const;
 
 type SecretKey = keyof SecretActions;
@@ -58,6 +59,10 @@ const secretFields: Record<SecretKey, (channels: AppConfig["channels"]) => Ref<s
   slackBotToken: c => toRef(c.slack, "botToken"),
   slackAppToken: c => toRef(c.slack, "appToken"),
   iosBrokerPassword: c => toRef(c.ios, "password"),
+  iosServerchanSendkey: c => computed({
+    get: () => c.ios.serverchanSendkey ?? "",
+    set: (value: string) => { c.ios.serverchanSendkey = value; },
+  }),
 };
 
 // Shared with the setup wizard window, which must save, hide and clear secrets exactly like the
@@ -95,6 +100,7 @@ export function createCore(initialSecretsReady = true) {
     slackBotToken: false,
     slackAppToken: false,
     iosBrokerPassword: false,
+    iosServerchanSendkey: false,
   });
   // Each input or explicit clear creates a distinct revision, even if the text is retyped.
   type Edits = Partial<Record<SecretKey, { action: SecretAction }>>;

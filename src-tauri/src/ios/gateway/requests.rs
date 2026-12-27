@@ -1018,9 +1018,8 @@ impl Actor {
         );
     }
 
-    /// Whether a push to this phone could go out at all: it registered a push handle that is
-    /// neither gone nor expired, the relay is configured and the push keys exist.
-    pub(super) fn can_push(&self, phone_id: &str, now: i64) -> bool {
+    /// Whether an APNs relay push to this phone could go out.
+    fn can_apns_push(&self, phone_id: &str, now: i64) -> bool {
         let Some(reg) = self
             .store
             .state
@@ -1035,7 +1034,25 @@ impl Actor {
             && self.store.keys(phone_id).is_some()
     }
 
-    /// Seals `plain` for the push domain and posts it to the relay in the background.
+    /// Whether ServerChan offline push fallback applies to this phone (Android/pushless phones
+    /// that have no APNs handle registered).
+    fn can_serverchan_for(&self, phone_id: &str) -> bool {
+        !self.cfg.serverchan_sendkey.trim().is_empty()
+            && self
+                .store
+                .state
+                .phone(phone_id)
+                .is_some_and(|phone| phone.push.is_none())
+    }
+
+    /// Whether a push to this phone could go out at all: either via its APNs relay handle or via
+    /// the configured ServerChan offline alert fallback for phones without APNs.
+    pub(super) fn can_push(&self, phone_id: &str, now: i64) -> bool {
+        self.can_apns_push(phone_id, now) || self.can_serverchan_for(phone_id)
+    }
+
+    /// Seals `plain` for the push domain and posts it to the relay (or ServerChan fallback for
+    /// pushless Android phones) in the background.
     pub(crate) fn spawn_push(
         &mut self,
         phone_id: &str,
@@ -1045,58 +1062,97 @@ impl Actor {
         plain: &PushPlain,
         now: i64,
     ) -> bool {
-        if !self.can_push(phone_id, now) {
+        if self.can_apns_push(phone_id, now) {
+            let Some(reg) = self
+                .store
+                .state
+                .phone(phone_id)
+                .and_then(|phone| phone.push.clone())
+            else {
+                return false;
+            };
+            let Some(keys) = self.store.keys(phone_id).cloned() else {
+                return false;
+            };
+            let plaintext = serde_json::to_vec(plain).expect("push plaintext serializes");
+            let env = envelope::seal(
+                &keys.m2p,
+                envelope::Scope::Push,
+                &self.mac_id,
+                keys.kid,
+                &plaintext,
+            );
+            let push = RelayPush {
+                handle: reg.handle,
+                kind: kind.to_string(),
+                loc_key: loc_key.to_string(),
+                thread_id: self.mac_id.clone(),
+                collapse_id: collapse_id.to_string(),
+                ah: env,
+            };
+            let relay_url = self.cfg.effective_relay_url();
+            let pusher = self.pusher.clone();
+            let tx = self.cmd_tx.clone();
+            let phone_id = phone_id.to_string();
+            let kind = kind.to_string();
+            let collapse_id = collapse_id.to_string();
+            tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let outcome = pusher.send(&relay_url, &push).await;
+                // Same shape as the daemon's own lines, so a push can be matched with its request.
+                eprintln!(
+                    "[askhuman-daemon {}] {}",
+                    chrono::Utc::now().timestamp(),
+                    super::super::push::log_line(
+                        &kind,
+                        &collapse_id,
+                        &phone_id,
+                        &outcome,
+                        started.elapsed()
+                    )
+                );
+                let _ = tx.send(super::Cmd::PushResult { phone_id, outcome });
+            });
+            return true;
+        }
+
+        if !self.can_serverchan_for(phone_id) {
             return false;
         }
-        let Some(reg) = self
-            .store
-            .state
-            .phone(phone_id)
-            .and_then(|phone| phone.push.clone())
-        else {
+        // ServerChan cannot silently cancel or update an existing notification, so skip passive
+        // "replace" updates (e.g. `resolved` or quiet notes) to avoid duplicate buzzes.
+        if kind != "alert" {
             return false;
-        };
-        let Some(keys) = self.store.keys(phone_id).cloned() else {
-            return false;
-        };
-        let plaintext = serde_json::to_vec(plain).expect("push plaintext serializes");
-        let env = envelope::seal(
-            &keys.m2p,
-            envelope::Scope::Push,
-            &self.mac_id,
-            keys.kid,
-            &plaintext,
-        );
-        let push = RelayPush {
-            handle: reg.handle,
-            kind: kind.to_string(),
-            loc_key: loc_key.to_string(),
-            thread_id: self.mac_id.clone(),
-            collapse_id: collapse_id.to_string(),
-            ah: env,
-        };
-        let relay_url = self.cfg.effective_relay_url();
-        let pusher = self.pusher.clone();
-        let tx = self.cmd_tx.clone();
+        }
+        // Deduplicate per collapse_id across multiple pushless Android devices sharing one SendKey.
+        self.serverchan_dedup.retain(|_, ts| now - *ts < 60_000);
+        if self
+            .serverchan_dedup
+            .get(collapse_id)
+            .is_some_and(|ts| now - *ts < 60_000)
+        {
+            return true;
+        }
+        self.serverchan_dedup.insert(collapse_id.to_string(), now);
+
+        let sendkey = self.cfg.serverchan_sendkey.clone();
+        let client = self.serverchan.clone();
+        let message = super::super::serverchan::ServerChanMessage::from_push_plain(plain);
         let phone_id = phone_id.to_string();
-        let kind = kind.to_string();
         let collapse_id = collapse_id.to_string();
         tokio::spawn(async move {
             let started = std::time::Instant::now();
-            let outcome = pusher.send(&relay_url, &push).await;
-            // Same shape as the daemon's own lines, so a push can be matched with its request.
+            let outcome = client.send(&sendkey, &message).await;
             eprintln!(
                 "[askhuman-daemon {}] {}",
                 chrono::Utc::now().timestamp(),
-                super::super::push::log_line(
-                    &kind,
+                super::super::serverchan::log_line(
                     &collapse_id,
                     &phone_id,
                     &outcome,
                     started.elapsed()
                 )
             );
-            let _ = tx.send(super::Cmd::PushResult { phone_id, outcome });
         });
         true
     }

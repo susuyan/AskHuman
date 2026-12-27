@@ -1710,6 +1710,8 @@ export interface IosChannelConfig {
   /** 只在输入时存在；已保存的值不回传（见 `SecretsPresent.iosBrokerPassword`）。 */
   password: string;
   relayUrl: string;
+  /** Optional ServerChan (ServerChan³ / Turbo) SendKey for offline Android push alerts (stored in keychain). */
+  serverchanSendkey?: string;
   /** 本机在手机上的显示名；留空取主机名。 */
   macName: string;
   /** Local machine hardware icon override (empty string = auto-detected hardware icon). */
@@ -2045,6 +2047,7 @@ export interface SecretsPresent {
   slackBotToken: boolean;
   slackAppToken: boolean;
   iosBrokerPassword: boolean;
+  iosServerchanSendkey?: boolean;
 }
 
 /** Settings payload: config with secrets blanked + per-secret presence flags. */
@@ -2134,6 +2137,7 @@ export interface SecretActions {
   slackBotToken: SecretAction;
   slackAppToken: SecretAction;
   iosBrokerPassword: SecretAction;
+  iosServerchanSendkey?: SecretAction;
 }
 
 /** 已配对的手机（镜像 Rust `ios::gateway::PhoneView`）。 */

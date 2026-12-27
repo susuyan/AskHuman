@@ -17,14 +17,15 @@ pub fn t(lang: Lang, en: &str, zh: &str) -> String {
     }
 }
 
-/// 6 个密钥键（点号 camelCase，与 `secrets` 账户常量一致）。
-pub const SECRET_KEYS: [&str; 6] = [
+/// Secret config keys (dotted camelCase matching `secrets::ACCOUNT_*` constants).
+pub const SECRET_KEYS: [&str; 7] = [
     secrets::ACCOUNT_DINGTALK_SECRET,
     secrets::ACCOUNT_FEISHU_SECRET,
     secrets::ACCOUNT_TELEGRAM_TOKEN,
     secrets::ACCOUNT_SLACK_BOT_TOKEN,
     secrets::ACCOUNT_SLACK_APP_TOKEN,
     secrets::ACCOUNT_IOS_BROKER_PASSWORD,
+    secrets::ACCOUNT_IOS_SERVERCHAN_SENDKEY,
 ];
 
 /// 该点号键是否为密钥键（值只进钥匙串、不落 config.json、不进 argv）。

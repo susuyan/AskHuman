@@ -2520,3 +2520,56 @@ async fn a_restored_question_keeps_its_notification_and_snapshot_waits_for_its_s
         "the successor must reuse the recorded push fact"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn serverchan_fallback_pushes_offline_pushless_phone_once_and_skips_resolved() {
+    use crate::ios::serverchan::{ServerChanClient, ServerChanMessage, ServerChanOutcome};
+    use std::sync::Mutex;
+
+    struct FakeServerChan {
+        sent: Mutex<Vec<(String, ServerChanMessage)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ServerChanClient for FakeServerChan {
+        async fn send(&self, sendkey: &str, message: &ServerChanMessage) -> ServerChanOutcome {
+            self.sent
+                .lock()
+                .unwrap()
+                .push((sendkey.to_string(), message.clone()));
+            ServerChanOutcome::Accepted
+        }
+    }
+
+    let fx = Fixture::new().await;
+    let fake_sc = Arc::new(FakeServerChan {
+        sent: Mutex::new(Vec::new()),
+    });
+    fx.gateway.set_serverchan_client(fake_sc.clone());
+    fx.gateway.update_serverchan_sendkey("sctp42tTestSendKey");
+
+    let phone = fx.pair_phone_without_push().await;
+    phone.set_presence(false, false).await;
+    deliver_ask(&fx, "sc-req1");
+    fx.settle().await;
+
+    assert_eq!(
+        fx.pusher.count(),
+        0,
+        "pushless Android phone does not hit APNs"
+    );
+    {
+        let sent = fake_sc.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "sctp42tTestSendKey");
+        assert!(sent[0].1.title.contains("Codex"), "{:?}", sent[0].1);
+        assert_eq!(sent[0].1.short, "Pick a deployment strategy");
+    }
+
+    // Resolving the request must not trigger a noisy second ServerChan push.
+    fx.gateway
+        .resolve_and_wait("sc-req1", Resolution::AnsweredElsewhere("Popup".into()))
+        .await;
+    fx.settle().await;
+    assert_eq!(fake_sc.sent.lock().unwrap().len(), 1);
+}

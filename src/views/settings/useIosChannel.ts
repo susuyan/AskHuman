@@ -9,6 +9,7 @@ import {
   iosDefaultRelayUrl,
   iosOp,
   iosPairQr,
+  iosServerchanTest,
   iosTest,
 } from "../../lib/ipc";
 import type { IosGatewayState, IosMacInvite, IosMacJoin, IosMacPeer, IosPhone, IosTestError } from "../../lib/types";
@@ -517,6 +518,24 @@ export function useIosChannel() {
   const connectionMessage = ref<string | null>(null);
   const connectionError = ref(false);
 
+  const serverchanTesting = ref(false);
+  const serverchanMessage = ref<string | null>(null);
+  const serverchanError = ref(false);
+
+  async function runServerchanTest() {
+    serverchanTesting.value = true;
+    serverchanMessage.value = null;
+    try {
+      serverchanMessage.value = await iosServerchanTest(ios.value.serverchanSendkey ?? "");
+      serverchanError.value = false;
+    } catch (e) {
+      serverchanMessage.value = String(e);
+      serverchanError.value = true;
+    } finally {
+      serverchanTesting.value = false;
+    }
+  }
+
   async function importConnection(doneText: string) {
     const text = importText.value.trim();
     if (!text) return;
@@ -616,5 +635,9 @@ export function useIosChannel() {
     connectionError,
     importConnection,
     exportConnection,
+    serverchanTesting,
+    serverchanMessage,
+    serverchanError,
+    runServerchanTest,
   };
 }

@@ -825,6 +825,11 @@ export default {
           "公共中继仅转发推送：不保存任何数据，也无法读取问题与答案的内容。它仅用于 iOS APNs 后台推送；Android 通过 MQTT 实时保活即时提醒，关联 Mac 也直接通过 MQTT 通信。自行编译、Bundle ID 不同的 iOS App 无法使用公共中继，请选择「使用自建中继」。",
         relayIosOnlyNote:
           "仅用于 iOS APNs 后台推送；Android 通过 MQTT 实时保活即时提醒，关联 Mac 也直接通过 MQTT 通信。",
+        serverchanTitle: "Android 离线推送（Server酱）",
+        serverchanPlaceholder: "填写 scx-...（Server酱Max）、sctp...（SC3）或 SCT...（Turbo）",
+        serverchanTestButton: "测试推送",
+        serverchanNote:
+          "可选：给无 APNs 的安卓手机发离线提醒。自动识别 Server酱Max（推荐，走小米/华为/OPPO/vivo 官方系统推送，关掉 App 后台常驻也能秒响）、Server酱³ 与 Turbo。",
         relayWarningNote:
           "推送中继仅影响 iOS 后台推送；Android 实时连接与 Mac 互联直接通过 MQTT Broker 通信，不受影响。",
         macName: "本机显示名",

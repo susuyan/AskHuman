@@ -4833,6 +4833,7 @@ pub struct SecretsPresent {
     slack_bot_token: bool,
     slack_app_token: bool,
     ios_broker_password: bool,
+    ios_serverchan_sendkey: bool,
 }
 
 /// Settings payload: the config with secrets blanked, plus per-secret presence flags.
@@ -4867,6 +4868,7 @@ pub struct SecretActions {
     slack_bot_token: SecretAction,
     slack_app_token: SecretAction,
     ios_broker_password: SecretAction,
+    ios_serverchan_sendkey: SecretAction,
 }
 
 #[tauri::command]
@@ -4883,6 +4885,7 @@ pub async fn get_settings() -> Result<SettingsPayload, String> {
             slack_bot_token: !config.channels.slack.bot_token.is_empty(),
             slack_app_token: !config.channels.slack.app_token.is_empty(),
             ios_broker_password: !config.channels.ios.password.is_empty(),
+            ios_serverchan_sendkey: !config.channels.ios.serverchan_sendkey.is_empty(),
         };
         // Never let resolved secrets reach the UI; the page shows a fixed-length placeholder instead.
         config.channels.dingding.client_secret.clear();
@@ -4891,6 +4894,7 @@ pub async fn get_settings() -> Result<SettingsPayload, String> {
         config.channels.slack.bot_token.clear();
         config.channels.slack.app_token.clear();
         config.channels.ios.password.clear();
+        config.channels.ios.serverchan_sendkey.clear();
         SettingsPayload {
             // Same decision as the write path: the page must not offer what the backend refuses.
             // If it cannot be determined, the write path refuses too, so hide the Agents tab.
@@ -4924,6 +4928,7 @@ fn redact_settings_secrets(config: &mut AppConfig) -> SecretsPresent {
         slack_bot_token: take(&mut channels.slack.bot_token),
         slack_app_token: take(&mut channels.slack.app_token),
         ios_broker_password: take(&mut channels.ios.password),
+        ios_serverchan_sendkey: take(&mut channels.ios.serverchan_sendkey),
     }
 }
 
@@ -5124,6 +5129,12 @@ fn save_settings_sync(
             &previous.channels.ios.password,
             crate::secrets::ACCOUNT_IOS_BROKER_PASSWORD,
             secret_actions.ios_broker_password,
+        );
+        apply_secret_action(
+            &mut config.channels.ios.serverchan_sendkey,
+            &previous.channels.ios.serverchan_sendkey,
+            crate::secrets::ACCOUNT_IOS_SERVERCHAN_SENDKEY,
+            secret_actions.ios_serverchan_sendkey,
         );
         let was_remembering = previous.channels.popup.remember_size;
         let remember = config.channels.popup.remember_size;
@@ -7723,6 +7734,19 @@ pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> 
         Some(crate::ios::push::check_health(&relay_url).await)
     };
     Ok(ios_test_result_from_relay(lang, broker, warnings, relay))
+}
+
+/// Sends a test offline alert via ServerChan (ServerChan³ / Turbo) using the typed or saved SendKey.
+#[tauri::command]
+pub async fn ios_serverchan_test(sendkey: String) -> Result<String, String> {
+    let lang = crate::i18n::Lang::current();
+    let key = fallback_secret(&sendkey, |c| c.channels.ios.serverchan_sendkey.clone());
+    if key.trim().is_empty() {
+        return Err(crate::i18n::tr(lang, "cmd.iosServerchanEmpty").to_string());
+    }
+    let mac_name = AppConfig::load_without_secrets().channels.ios.mac_name;
+    let ms = crate::ios::serverchan::send_test(&key, &mac_name, lang).await?;
+    Ok(crate::i18n::tr(lang, "cmd.iosServerchanTestOk").replace("{ms}", &ms.to_string()))
 }
 
 /// Broker settings as pasteable `ahconn1.` text (includes the broker password).

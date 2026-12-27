@@ -78,6 +78,7 @@ use super::envelope::{self, Format, Opened, Plain, Scope};
 use super::multiplex::{invite, store as mesh};
 use super::preview;
 use super::push::{PushClient, PushOutcome};
+use super::serverchan::{HttpServerChanClient, ServerChanClient};
 use super::store::{AssetPart, PhoneState, Store, Traffic, TrafficBreakdown};
 use super::transport::{BrokerTransport, TransportEvent};
 use super::wire::{self, t, AgentView, Caps, Msg, Presence, SlotInfo, CLOCK_SKEW_MS, PROTO};
@@ -627,6 +628,7 @@ pub(crate) enum Cmd {
         name: String,
         icon: String,
     },
+    UpdateServerChanSendkey(String),
     State(oneshot::Sender<GatewayState>),
     Deliver(Box<DeliverRequest>),
     Resolve {
@@ -797,6 +799,20 @@ impl IosGateway {
             name: name.to_string(),
             icon: icon.to_string(),
         });
+    }
+
+    /// Update the optional ServerChan SendKey in place without dropping the broker link.
+    pub fn update_serverchan_sendkey(&self, sendkey: &str) {
+        let _ = self
+            .cmd
+            .send(Cmd::UpdateServerChanSendkey(sendkey.to_string()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_serverchan_client(&self, client: Arc<dyn ServerChanClient>) {
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {
+            actor.serverchan = client;
+        })));
     }
 
     /// Hands a request to the gateway for delivery to the paired phones.
@@ -1092,6 +1108,8 @@ pub(crate) struct Actor {
     pub outbox: Outbox,
     pub status: Arc<SharedStatus>,
     pub pusher: Arc<dyn PushClient>,
+    pub serverchan: Arc<dyn ServerChanClient>,
+    pub serverchan_dedup: HashMap<String, i64>,
     pub cmd_tx: UnboundedSender<Cmd>,
 
     pub connected: bool,
@@ -1244,6 +1262,8 @@ impl Actor {
             outbox,
             status,
             pusher,
+            serverchan: Arc::new(HttpServerChanClient::new()),
+            serverchan_dedup: HashMap::new(),
             cmd_tx,
             host,
             cfg,
@@ -1488,6 +1508,9 @@ impl Actor {
                         self.send(&target, &info);
                     }
                 }
+            }
+            Cmd::UpdateServerChanSendkey(sendkey) => {
+                self.cfg.serverchan_sendkey = sendkey;
             }
             Cmd::State(reply) => {
                 let _ = reply.send(self.state_view());

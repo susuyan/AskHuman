@@ -828,6 +828,11 @@ export default {
           "The public relay only forwards pushes: it stores nothing and cannot read questions or answers. It applies to iOS APNs background push only; Android delivers immediately over live MQTT keepalive, and linked Macs connect over MQTT directly. An iOS app you build yourself with a different Bundle ID cannot use it; choose \"Use a self-hosted relay\".",
         relayIosOnlyNote:
           "Applies to iOS APNs background push only. Android delivers immediately over live MQTT keepalive, and linked Macs connect over MQTT directly.",
+        serverchanTitle: "Android offline push (ServerChan)",
+        serverchanPlaceholder: "scx-... (ServerChan Max), sctp... (SC3), or SCT... (Turbo)",
+        serverchanTestButton: "Test push",
+        serverchanNote:
+          "Optional fallback for Android phones without APNs: sends offline alerts via ServerChan Max (native Xiaomi/Huawei/OPPO/vivo push), ServerChan³, or Turbo when your phone is not in foreground.",
         relayWarningNote:
           "Push relay only affects iOS background push notifications. Android live link and Mac-to-Mac interconnect work over the MQTT broker directly.",
         macName: "Name on other devices",

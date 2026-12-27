@@ -14,6 +14,7 @@ pub mod multiplex;
 pub mod preview;
 pub mod push;
 pub mod qr;
+pub mod serverchan;
 pub mod store;
 pub mod todos_view;
 pub mod traffic;

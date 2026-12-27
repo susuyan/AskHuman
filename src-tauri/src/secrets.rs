@@ -26,6 +26,8 @@ pub const ACCOUNT_SLACK_APP_TOKEN: &str = "channels.slack.appToken";
 /// Like every channel secret, the account is the dotted JSON path of the config field
 /// (`channels.ios.password`), which the CLI relies on to redact and look up plaintext fallbacks.
 pub const ACCOUNT_IOS_BROKER_PASSWORD: &str = "channels.ios.password";
+/// Optional ServerChan (Max / SC3 / Turbo) SendKey for offline Android push alerts.
+pub const ACCOUNT_IOS_SERVERCHAN_SENDKEY: &str = "channels.ios.serverchanSendkey";
 /// Keychain account of one phone pairing's direction keys (`ios::store`).
 pub fn ios_pairing_account(phone_id: &str) -> String {
     format!("ios.pairing.{phone_id}")

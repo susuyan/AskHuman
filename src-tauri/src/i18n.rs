@@ -1499,6 +1499,16 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
             "Connected via {via} ({ms} ms). The broker accepted the credentials and routed a test message.",
             "已通过 {via} 连通（{ms} ms）。Broker 已接受凭据并成功转发测试消息。",
         ),
+        "cmd.iosServerchanEmpty" => pick(
+            lang,
+            "Enter a ServerChan SendKey first.",
+            "请先填写 Server酱 SendKey。",
+        ),
+        "cmd.iosServerchanTestOk" => pick(
+            lang,
+            "ServerChan test push sent ({ms} ms).",
+            "Server酱测试推送已发送（{ms} ms）。",
+        ),
         "cmd.iosWarningLabel" => pick(lang, "Warning:", "警告："),
         "cmd.iosProbeRejected" => pick(
             lang,

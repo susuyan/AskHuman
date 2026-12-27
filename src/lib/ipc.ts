@@ -392,6 +392,9 @@ export const iosTest = (args: {
   relayUrl?: string;
   // A failure rejects with an `IosTestError`.
 }) => invoke<IosTestResult>("ios_test", { args });
+/** Sends a test push via ServerChan (ServerChan³ / Turbo) using the typed or saved SendKey. */
+export const iosServerchanTest = (sendkey: string) =>
+  invoke<string>("ios_serverchan_test", { sendkey });
 /** The public push relay built into this build; empty when it has none. */
 export const iosDefaultRelayUrl = () => invoke<string>("ios_default_relay_url");
 export const iosConnectionExport = () => invoke<string>("ios_connection_export");

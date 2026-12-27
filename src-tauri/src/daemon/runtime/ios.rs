@@ -863,6 +863,9 @@ async fn reconcile_ios_gateway(
             running
                 .gateway
                 .update_mac_identity(&config.channels.ios.mac_name, &config.channels.ios.mac_icon);
+            running
+                .gateway
+                .update_serverchan_sendkey(&config.channels.ios.serverchan_sendkey);
             super::ios_multiplex::RemoteBridge::publish_hosts(state);
             return Some(running.gateway.clone());
         }

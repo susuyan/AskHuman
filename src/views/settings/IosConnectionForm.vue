@@ -32,6 +32,10 @@ const {
   connectionError,
   importConnection,
   exportConnection,
+  serverchanTesting,
+  serverchanMessage,
+  serverchanError,
+  runServerchanTest,
 } = injectIosChannel();
 
 const importOpen = ref(false);
@@ -177,6 +181,45 @@ async function doImport() {
         </p>
         <p v-if="!defaultRelayUrl || relayMode === 'own'" class="card-desc ios-relay-scope">
           {{ t("settings.channels.ios.relayIosOnlyNote") }}
+        </p>
+      </div>
+      <div class="field ios-serverchan">
+        <label>{{ t("settings.channels.ios.serverchanTitle") }}</label>
+        <div class="row">
+          <input
+            class="input"
+            style="flex: 1"
+            type="password"
+            spellcheck="false"
+            :placeholder="secretsPresent.iosServerchanSendkey ? SECRET_PLACEHOLDER : t('settings.channels.ios.serverchanPlaceholder')"
+            v-model="ios.serverchanSendkey"
+            data-testid="ios-serverchan-sendkey"
+            @change="persist"
+          />
+          <button
+            class="btn"
+            type="button"
+            :disabled="serverchanTesting || (!ios.serverchanSendkey?.trim() && !secretsPresent.iosServerchanSendkey)"
+            data-testid="ios-serverchan-test"
+            @click="runServerchanTest"
+          >
+            {{ serverchanTesting ? t("settings.channels.testing") : t("settings.channels.ios.serverchanTestButton") }}
+          </button>
+          <button
+            v-if="secretsPresent.iosServerchanSendkey"
+            class="btn"
+            type="button"
+            data-testid="ios-serverchan-clear"
+            @click="clearSecret('iosServerchan')"
+          >
+            {{ t("settings.channels.clearSecret") }}
+          </button>
+        </div>
+        <p class="card-desc">
+          {{ t("settings.channels.ios.serverchanNote") }}
+        </p>
+        <p v-if="serverchanMessage" class="result" :class="serverchanError ? 'err' : 'ok'" data-testid="ios-serverchan-result">
+          {{ serverchanMessage }}
         </p>
       </div>
       <div class="field">

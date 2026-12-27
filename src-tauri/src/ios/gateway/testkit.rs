@@ -1410,6 +1410,7 @@ pub fn test_config() -> IosChannelConfig {
         username: USER.into(),
         password: "pw".into(),
         relay_url: "https://relay.test".into(),
+        serverchan_sendkey: String::new(),
         mac_name: String::new(),
         mac_icon: String::new(),
         insecure_local: false,

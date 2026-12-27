@@ -15,7 +15,7 @@ struct SecretSpec {
     field: fn(&mut AppConfig) -> &mut String,
 }
 
-const SECRET_SPECS: [SecretSpec; 6] = [
+const SECRET_SPECS: [SecretSpec; 7] = [
     SecretSpec {
         account: secrets::ACCOUNT_DINGTALK_SECRET,
         field: |c| &mut c.channels.dingding.client_secret,
@@ -39,6 +39,10 @@ const SECRET_SPECS: [SecretSpec; 6] = [
     SecretSpec {
         account: secrets::ACCOUNT_IOS_BROKER_PASSWORD,
         field: |c| &mut c.channels.ios.password,
+    },
+    SecretSpec {
+        account: secrets::ACCOUNT_IOS_SERVERCHAN_SENDKEY,
+        field: |c| &mut c.channels.ios.serverchan_sendkey,
     },
 ];
 
@@ -512,6 +516,8 @@ pub struct IosChannelConfig {
     pub password: String,
     /// 推送中继地址（腾讯云函数 URL，HTTPS）。
     pub relay_url: String,
+    /// Optional ServerChan (Max / SC3 / Turbo) SendKey for offline Android push alerts (stored in keychain).
+    pub serverchan_sendkey: String,
     /// 本机在手机上的显示名；留空取主机名。
     pub mac_name: String,
     /// Device icon override for this machine (e.g. `mac-mini`, `macbook`); empty uses auto-detection.
@@ -585,6 +591,7 @@ impl Default for IosChannelConfig {
             username: String::new(),
             password: String::new(),
             relay_url: String::new(),
+            serverchan_sendkey: String::new(),
             mac_name: String::new(),
             mac_icon: String::new(),
             insecure_local: false,
