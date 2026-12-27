@@ -17,6 +17,12 @@ export default {
     android: "Android 手机",
     "android-tablet": "Android 平板",
   },
+  agentMute: {
+    pending: "{count} 条待处理请求",
+    restoring: "正在恢复待处理请求，请稍后再试",
+    blocked: "请先处理 {count} 条待处理请求，再开启静音。",
+    openPending: "去处理",
+  },
   settings: {
     preferenceSync: "偏好同步",
     search: {
@@ -113,10 +119,16 @@ export default {
       },
       agents: {
         behaviorDesc: "默认协作风格、Agent 留言与会话标题",
+        muteHost: "静音本机全部 Agent",
+        muteDesc: "暂停 AskHuman 接管，保留全部集成配置。",
+        takeover: "用 AskHuman 接管 {agent}",
+        muted: "已静音",
       },
       agent: {
         integration: "集成",
         mode: "接入方式",
+        mute: "临时静音此 Agent",
+        hostMuted: "本机已全局静音。恢复接管后，此设置生效。",
         installed: "自动集成",
         tasks: "新建任务",
         maxMode: "Max 模式",
@@ -1655,6 +1667,10 @@ export default {
       mixedOffline: "离线：{offline}",
       mixedFailed: "失败：{failed}",
       muteBannerTitle: "本机已全局静音（不再使用 AskHuman）",
+      mutedAgents: "{agents} 已静音",
+      resume: "恢复接管",
+      resumeAll: "全部恢复",
+      localMenu: "离开模式 / 静音",
     },
     macs: {
       all: "全部 Mac",

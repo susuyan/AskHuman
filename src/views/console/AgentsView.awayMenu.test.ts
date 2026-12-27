@@ -1,4 +1,4 @@
-// The per-session AskHuman setting (follow / away / off) is made in the "…" menu of the detail header, through the real page.
+// The console's local mute controls and the per-session setting in the detail header.
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,7 +44,7 @@ const session = (patch: Record<string, unknown> = {}) => ({
 });
 const own = (mode: "away" | "mute" | "normal") => ({ sessionKey: "sid:s1", mode, sinceMs: 1, replies: 0 });
 
-describe("the AskHuman setting of a session, in the header menu", () => {
+describe("console mute and away controls", () => {
   const wrappers: VueWrapper[] = [];
   let away: AwaySnapshot = { global: null, sessions: [], escalatedWaiting: 0 };
 
@@ -70,10 +70,15 @@ describe("the AskHuman setting of a session, in the header menu", () => {
     document.body.innerHTML = "";
   });
 
-  async function openMenu(state = "idle") {
+  async function openConsole() {
     const wrapper = mount(AgentsView, { attachTo: document.body, global: { plugins: [createI18n({ legacy: false, locale: "en", fallbackLocale: "en", messages: { en } })] } });
     wrappers.push(wrapper);
     await flushPromises();
+    return wrapper;
+  }
+
+  async function openMenu(state = "idle") {
+    const wrapper = await openConsole();
     mocks.emitTauri("agents-updated", [session({ state })]);
     await flushPromises();
     await wrapper.get(".sess").trigger("click");
@@ -82,9 +87,107 @@ describe("the AskHuman setting of a session, in the header menu", () => {
     await flushPromises();
     return wrapper;
   }
+
+  async function openLocalControls() {
+    const wrapper = await openConsole();
+    await wrapper.get('[data-testid="console-filter"]').trigger("click");
+    document.body.querySelector<HTMLButtonElement>('[data-testid="cross-away-trigger"]')!.click();
+    await flushPromises();
+    return wrapper;
+  }
   const choices = () => [...document.body.querySelectorAll<HTMLButtonElement>(".inbox-row-menu [role='menuitemradio'][data-setting]")];
   const texts = () => choices().map((c) => c.textContent?.trim());
   const checked = () => choices().map((c) => c.getAttribute("aria-checked"));
+
+  it("resumes only this Mac from its mute banner even without sessions or peers", async () => {
+    const mutedAgents = [{ agent: "codex", sinceMs: 1, replies: 0 }];
+    away = { ...away, global: { muteAll: true, sinceMs: 2, replies: 0 }, mutedAgents };
+    const wrapper = await openConsole();
+    mocks.emitTauri("agents-updated", []);
+    await flushPromises();
+    const banner = wrapper.get('[data-testid="mute-banner"]');
+    expect(banner.text()).toContain("AskHuman is muted on this Mac");
+    expect(banner.text()).not.toContain("Codex");
+    expect(wrapper.find('[data-testid="away-banner"]').exists()).toBe(false);
+    expect(banner.get("button").text()).toBe("Resume takeover");
+    away = { ...away, global: null };
+    await banner.get("button").trigger("click");
+    await flushPromises();
+    expect(mocks.invoke).toHaveBeenCalledWith("away_apply", { op: { op: "endMute", allAgents: false } });
+    expect(banner.text()).toContain("Codex");
+    expect(banner.get("button").text()).toBe("Resume all");
+  });
+
+  it("ends only host mute from the local menu if away mode started since the last snapshot", async () => {
+    away.global = { muteAll: true, sinceMs: 2, replies: 0 };
+    const wrapper = await openLocalControls();
+    mocks.emitTauri("agents-updated", [session()]);
+    away = { ...away, global: { sinceMs: 3, replies: 0 } };
+    await wrapper.get('[data-away-action="off"]').trigger("click");
+    await flushPromises();
+    expect(mocks.invoke).toHaveBeenCalledWith("away_apply", { op: { op: "endMute", allAgents: false } });
+    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("Away mode is on");
+  });
+
+  it("resumes every muted Agent by name without ending away mode", async () => {
+    const wrapper = await openConsole();
+    const mutedAgents = ["codex", "claude"].map(agent => ({ agent, sinceMs: 1, replies: 0 }));
+    away = { ...away, global: { sinceMs: 1, replies: 0 } };
+    mocks.emitTauri("agents-updated", [session()]);
+    mocks.emitTauri("away-updated", { ...away, mutedAgents });
+    await flushPromises();
+    const banner = wrapper.get('[data-testid="mute-banner"]');
+    expect(banner.text()).toContain("Codex, Claude Code");
+    expect(banner.get("button").text()).toBe("Resume all");
+    await banner.get("button").trigger("click");
+    await flushPromises();
+    expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "away_apply")).toEqual([
+      ["away_apply", { op: { op: "agentMute", agent: "codex", muted: false } }],
+      ["away_apply", { op: { op: "agentMute", agent: "claude", muted: false } }],
+    ]);
+    expect(wrapper.find('[data-testid="mute-banner"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="away-banner-title"]').text()).toBe("Away mode is on");
+  });
+
+  it("offers local mute without a Mac picker and links to a pending request on rejection", async () => {
+    const wrapper = await openLocalControls();
+    expect(wrapper.find('[data-testid="cross-away-scope"]').exists()).toBe(false);
+    away = { ...away, blocked: { count: 1, firstRequestId: "req-1" } };
+    await wrapper.get('[data-away-action="mute"]').trigger("click");
+    await flushPromises();
+    expect(mocks.invoke).toHaveBeenCalledWith("away_apply", { op: { op: "setGlobal", mode: "mute" } });
+    expect(wrapper.find('[data-testid="mute-banner"]').exists()).toBe(false);
+    const notice = wrapper.get('[data-testid="mute-blocked"]');
+    expect(notice.text()).toContain("Answer 1 pending request before muting.");
+    await notice.get("button").trigger("click");
+    expect(mocks.invoke).toHaveBeenCalledWith("focus_request", { requestId: "req-1" });
+    mocks.emitTauri("away-updated", { sessions: [], escalatedWaiting: 0 });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="mute-blocked"]').exists()).toBe(false);
+  });
+
+  it("sends a local mute operation even when the cache still lists pending requests", async () => {
+    away.pendingBlocks = { total: 2, firstRequestId: "first" };
+    const wrapper = await openLocalControls();
+    expect(wrapper.get('[data-away-action="mute"]').attributes("title")).toBe("2 pending requests");
+    away = { global: { muteAll: true, sinceMs: 2, replies: 0 }, sessions: [], escalatedWaiting: 0 };
+    await wrapper.get('[data-away-action="mute"]').trigger("click");
+    await flushPromises();
+    expect(mocks.invoke).toHaveBeenCalledWith("away_apply", { op: { op: "setGlobal", mode: "mute" } });
+    expect(wrapper.find('[data-testid="mute-blocked"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="mute-banner"]').text()).toContain("AskHuman is muted on this Mac");
+  });
+
+  it("shows a restoration notice without a count or a jump to a stale request", async () => {
+    away.pendingBlocks = { total: 2, firstRequestId: "first" };
+    const wrapper = await openLocalControls();
+    away = { ...away, blocked: { count: 0, reason: "restoring" } };
+    await wrapper.get('[data-away-action="mute"]').trigger("click");
+    await flushPromises();
+    const notice = wrapper.get('[data-testid="mute-blocked"]');
+    expect(notice.text()).toBe("Still restoring pending requests. Try again in a moment.");
+    expect(notice.find("button").exists()).toBe(false);
+  });
 
   it("offers normal, away and off for this session, the usual one checked", async () => {
     await openMenu();

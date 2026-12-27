@@ -6,6 +6,7 @@ import type {
   AgentRecord,
   AgentRunState,
   ImageAttachment,
+  MuteBlocked,
   TaskSkillItem,
   TranscriptEventJson,
 } from "./types";
@@ -79,6 +80,7 @@ export interface ConsoleHost {
 
 export type AwayResult =
   | { status: "applied"; state: unknown }
+  | { status: "blocked"; state: MuteBlocked }
   | { status: "offline" }
   | { status: "failed"; state: string };
 

@@ -405,7 +405,7 @@ impl Host for TestHost {
     fn mute_all(&self) -> bool {
         self.muted.load(Ordering::SeqCst)
     }
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
+    fn apply_mac_away(&self, set: &wire::AwaySet) -> Result<(), &'static str> {
         if let Some(mute) = set.mute_all {
             self.muted.store(mute, Ordering::SeqCst);
         }
@@ -631,13 +631,13 @@ impl Host for TestHost {
         result
     }
 
-    fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> bool {
+    fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> Result<(), &'static str> {
         if !self.away_supported.load(Ordering::SeqCst) {
-            return false;
+            return Err("unsupported");
         }
         self.away_ops.lock().unwrap().push(op.clone());
         self.away_engine.apply(op, self.now_ms() as u64);
-        true
+        Ok(())
     }
 
     fn mac_idle_secs(&self) -> Option<u64> {

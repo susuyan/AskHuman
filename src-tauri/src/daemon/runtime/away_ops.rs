@@ -6,16 +6,34 @@ use super::*;
 use crate::app::RenderOutcome;
 use crate::cli::output;
 use crate::daemon::away::{self, AutoReply, AwayOp, AwaySnapshot};
+use crate::daemon::request::MuteTarget;
+use crate::integrations::{agent_lifecycle, agent_mode};
 
-/// The state as every surface should see it: the engine's picture plus the escalated questions
-/// that are still waiting for an answer.
-pub(super) fn away_snapshot(state: &Arc<ServerState>) -> AwaySnapshot {
+/// The phone gateway reads this on each tick. Keep it in memory.
+pub(super) fn away_snapshot_light(state: &Arc<ServerState>) -> AwaySnapshot {
     let mut snapshot = state.away.snapshot();
     snapshot.escalated_waiting = state.registry.escalated_waiting() as u32;
+    snapshot.pending_blocks = state.registry.blocking_pending_summary();
     snapshot
 }
 
-/// The picture to attach to a pushed frame (console, menu bar): nothing while nothing is set.
+pub(super) fn away_snapshot(state: &Arc<ServerState>) -> AwaySnapshot {
+    let mut snapshot = away_snapshot_light(state);
+    // A project Dev daemon must never inspect the user's ordinary integration files.
+    if !crate::development::session::requires_test_profile() {
+        snapshot.configured_agents = AgentKind::ALL
+            .into_iter()
+            .filter(|&kind| {
+                agent_mode::current(agent_lifecycle::target_for_kind(kind))
+                    != agent_mode::Mode::None
+            })
+            .map(|kind| kind.as_str().to_owned())
+            .collect();
+    }
+    snapshot
+}
+
+/// Use the same emptiness check as the tray, including configured agents and pending blocks.
 pub(super) fn away_for_frame(state: &Arc<ServerState>) -> Option<AwaySnapshot> {
     let snapshot = away_snapshot(state);
     (!snapshot.is_empty()).then_some(snapshot)
@@ -28,11 +46,64 @@ pub(super) fn broadcast_away(state: &Arc<ServerState>) {
 
 /// Applies one operation from a surface (tray, console, phone, CLI) and returns the new picture.
 pub(super) fn apply_away_op(state: &Arc<ServerState>, op: &AwayOp) -> AwaySnapshot {
-    let outcome = state.away.apply(op, now_ms());
+    let target = match op {
+        AwayOp::SetGlobal {
+            mode: away::GlobalMode::Mute,
+            ..
+        } => Some(MuteTarget::Host),
+        AwayOp::AgentMute { agent, muted: true } => AgentKind::parse(agent).map(MuteTarget::Agent),
+        _ => None,
+    };
+    let (outcome, unmuted) = {
+        // Registration and supervisor handoff use the same lock as the pending check.
+        let routing = state.collab_supervision.routing.lock().unwrap();
+        let blocked = target.and_then(|target| {
+            if state.recovery.as_ref().is_some_and(|r| r.is_restoring()) {
+                Some(away::MuteBlocked {
+                    reason: Some("restoring".into()),
+                    count: 0,
+                    agents: Vec::new(),
+                    first_request_id: None,
+                })
+            } else {
+                state.registry.blocking_pending_for(target)
+            }
+        });
+        if let Some(blocked) = blocked {
+            drop(routing);
+            let mut snapshot = away_snapshot(state);
+            snapshot.blocked = Some(blocked);
+            return snapshot;
+        }
+        let mut muted = if matches!(op, AwayOp::State) || target.is_some() {
+            Vec::new()
+        } else {
+            state
+                .agents
+                .listed_sessions()
+                .into_iter()
+                .filter(|(kind, sid)| {
+                    state.away.is_muted(Some(*kind), Some(sid))
+                        && state.agents.has_active_session(*kind, sid)
+                })
+                .collect()
+        };
+        let outcome = state.away.apply(op, now_ms());
+        muted.retain(|(kind, sid)| !state.away.is_muted(Some(*kind), Some(sid)));
+        (outcome, muted)
+    };
     if outcome.changed {
         log(&format!("away state changed by {op:?}"));
-        if let Some(key) = outcome.unmuted_session.as_deref() {
-            queue_unmute_notice(state, key);
+        if !unmuted.is_empty() {
+            let snapshot = state.agents.snapshot();
+            for (kind, sid) in unmuted {
+                if let Some(record) = snapshot.as_array().and_then(|rows| {
+                    rows.iter()
+                        .find(|r| r["kind"] == kind.as_str() && r["sessionId"] == sid)
+                }) {
+                    queue_unmute_notice(state, record, &sid);
+                }
+            }
         }
         broadcast_away(state);
     }
@@ -53,11 +124,15 @@ pub(super) async fn target_away(
         );
         return results;
     }
-    if matches!(
-        &scope,
-        ipc::AwayScope::Local | ipc::AwayScope::AllOnline | ipc::AwayScope::AllAway
-    ) {
-        results.insert("local".into(), apply_away_op(state, &op).into());
+    if matches!(&scope, ipc::AwayScope::Local | ipc::AwayScope::AllOnline)
+        || (matches!(&scope, ipc::AwayScope::AllAway) && state.away.any_away())
+    {
+        let snapshot = apply_away_op(state, &op);
+        let result = match snapshot.blocked {
+            Some(blocked) => ipc::AwayResult::Blocked(blocked),
+            None => snapshot.into(),
+        };
+        results.insert("local".into(), result);
     }
     let g = ios_gateway(state);
     let hosts = match scope {
@@ -88,15 +163,8 @@ pub(super) async fn target_away(
 /// Tells a session it may use AskHuman again, through the interject queue only (spec D15): a
 /// message sent through another channel could start a new billed turn. A session without an Agent
 /// session id (MCP instance keys) has no queue and is simply no longer intercepted.
-fn queue_unmute_notice(state: &Arc<ServerState>, session_key: &str) {
-    let Some(session_id) = session_key.strip_prefix("sid:") else {
-        return;
-    };
+fn queue_unmute_notice(state: &Arc<ServerState>, record: &serde_json::Value, session_id: &str) {
     use crate::agents::messenger::{MessageRequest, Sender};
-    let snapshot = state.agents.snapshot();
-    let Some(record) = inbound::find_agent_by_session(&snapshot, session_id) else {
-        return;
-    };
     let Some(messenger) = agent_control::messenger(state, record, &|_, _| false) else {
         return;
     };
@@ -111,11 +179,10 @@ fn queue_unmute_notice(state: &Arc<ServerState>, session_key: &str) {
             away::UNMUTE_NOTICE,
             vec![],
         );
-        match adapter.send_hook(&request, &state.interject) {
-            Some(crate::agents::messenger::DeliveryOutcome::Rejected { reason }) => {
-                log(&format!("cannot queue unmute notice: {reason}"))
-            }
-            _ => broadcast_agents_state(state),
+        if let Some(crate::agents::messenger::DeliveryOutcome::Rejected { reason }) =
+            adapter.send_hook(&request, &state.interject)
+        {
+            log(&format!("cannot queue unmute notice: {reason}"))
         }
     }
 }
@@ -148,6 +215,28 @@ pub(super) fn sweep(state: &Arc<ServerState>) {
         .collect();
     if state.away.sweep(&active, now_ms()) {
         broadcast_away(state);
+    }
+}
+
+/// Recheck mute at registration after asynchronous routing. An ordinary away verdict already
+/// consumed its escalation or requested-ask allowance, so only a muted ask is judged again.
+pub(super) fn mute_at_admission(state: &ServerState, task: &TaskRequest) -> Option<AutoReply> {
+    let kind = task.agent_kind.as_deref().and_then(AgentKind::parse);
+    if !state.away.is_muted(kind, task.agent_session_id.as_deref()) {
+        return None;
+    }
+    if task.stop_confirmation
+        || crate::agents::failure::is_card_id(task.native_request_id.as_deref())
+    {
+        // These hooks treat an automatic reply as a silent end, never as a continuation.
+        return Some(AutoReply {
+            kind: away::AutoKind::Mute,
+            text: away::guidance(away::AutoKind::Mute, false, None, Lang::resolve(&task.lang)),
+        });
+    }
+    match state.away.judge_task(task, now_ms()) {
+        away::Verdict::Reply(reply) => Some(reply),
+        _ => None,
     }
 }
 
@@ -524,6 +613,207 @@ mod tests {
     }
 
     #[test]
+    fn a_mute_during_routing_stops_new_asks_and_native_cards_before_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut ask = task();
+        assert_eq!(state.away.judge_task(&ask, 1), away::Verdict::Deliver);
+        state.away.apply(&AwayOp::Start { note: None }, 2);
+        assert!(mute_at_admission(&state, &ask).is_none());
+        assert_eq!(state.away.snapshot().global.unwrap().replies, 0);
+        state.away.apply(
+            &AwayOp::AgentMute {
+                agent: "claude".into(),
+                muted: true,
+            },
+            3,
+        );
+        assert_eq!(
+            mute_at_admission(&state, &ask).unwrap().kind,
+            AutoKind::Mute
+        );
+        assert_eq!(state.away.snapshot().muted_agents[0].replies, 1);
+        ask.stop_confirmation = true;
+        assert_eq!(
+            mute_at_admission(&state, &ask).unwrap().kind,
+            AutoKind::Mute
+        );
+        ask.stop_confirmation = false;
+        ask.native_request_id = Some(crate::agents::failure::card_id(
+            AgentKind::Claude,
+            "abc",
+            "r1",
+        ));
+        assert_eq!(
+            mute_at_admission(&state, &ask).unwrap().kind,
+            AutoKind::Mute
+        );
+        ask.native_request_id = Some("note/update".into());
+        ask.r#async = true;
+        assert!(mute_at_admission(&state, &ask).is_none());
+    }
+
+    #[test]
+    fn restoring_refuses_host_and_agent_mutes_before_pending_cards_are_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = test_state(dir.path());
+        let runtime =
+            live_update::Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry)
+                .unwrap();
+        Arc::get_mut(&mut state).unwrap().recovery = Some(runtime);
+        for op in [
+            AwayOp::SetGlobal {
+                mode: away::GlobalMode::Mute,
+                note: None,
+            },
+            AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+        ] {
+            let blocked = apply_away_op(&state, &op).blocked.unwrap();
+            assert_eq!(blocked.reason.as_deref(), Some("restoring"));
+            assert_eq!(blocked.count, 0);
+            assert!(!state.away.snapshot().has_any_mute());
+        }
+        assert!(apply_away_op(&state, &AwayOp::EndMute { all_agents: true })
+            .blocked
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unbound_mcp_ask_is_judged_by_family_without_guessing_a_session() {
+        let mut ask = task();
+        ask.agent_kind = None;
+        ask.agent_session_id = None;
+        ask.from_mcp = true;
+        ask.caller_pid = 0;
+        assert!(
+            resolve_unbound_caller(&mut ask, |_| panic!("rejected hint"))
+                .await
+                .is_none()
+        );
+        ask.caller_pid = 123;
+        resolve_unbound_caller(&mut ask, |pid| {
+            assert_eq!(pid, 123);
+            Some((AgentKind::Codex, 456))
+        })
+        .await;
+        assert_eq!(ask.agent_kind.as_deref(), Some("codex"));
+        assert!(ask.agent_session_id.is_none());
+        let engine = away::AwayEngine::in_memory();
+        engine.apply(
+            &AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+            1,
+        );
+        assert!(
+            matches!(engine.judge_task(&ask, 2), away::Verdict::Reply(r) if r.kind == AutoKind::Mute)
+        );
+    }
+
+    #[test]
+    fn mute_blocks_only_the_host_and_the_agent_waiting_for_an_answer() {
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_project_dev_target(dir.path());
+        let state = test_state(dir.path());
+        assert!(away_for_frame(&state).is_none());
+        let mut ask = task();
+        ask.agent_kind = Some("codex".into());
+        let (entry, _rx) = state.registry.create(ask, None);
+        let global = AwayOp::SetGlobal {
+            mode: away::GlobalMode::Mute,
+            note: None,
+        };
+        let agent = |name: &str, muted| AwayOp::AgentMute {
+            agent: name.into(),
+            muted,
+        };
+        let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        state.agent_subs.lock().unwrap().push(tx);
+
+        for op in [&global, &agent("codex", true)] {
+            let snapshot = apply_away_op(&state, op);
+            let blocked = snapshot.blocked.unwrap();
+            assert_eq!(blocked.count, 1);
+            assert_eq!(blocked.agents, ["codex"]);
+            assert_eq!(blocked.first_request_id.as_ref(), Some(&entry.request_id));
+            assert!(!state.away.snapshot().has_any_mute());
+            assert!(frames.try_recv().is_err());
+        }
+        let frame = away_for_frame(&state).unwrap();
+        assert!(frame.blocked.is_none());
+        assert!(frame.configured_agents.is_empty());
+        assert!(!frame.any_away());
+        assert!(crate::app::away_capsule::view_model(&frame, &[], &[]).is_none());
+        assert!(
+            matches!(build_tray_state(&state), ServerMsg::TrayState { away: Some(away), .. }
+            if away.pending_blocks == frame.pending_blocks)
+        );
+        assert_eq!(frame.pending_blocks.unwrap().total, 1);
+        let snapshot = apply_away_op(&state, &agent("antigravity", true));
+        assert!(snapshot.blocked.is_none());
+        assert!(snapshot.is_agent_muted("antigravity"));
+        assert!(matches!(
+            frames.try_recv(),
+            Ok(ServerMsg::AgentsState { .. })
+        ));
+        let snapshot = apply_away_op(&state, &agent("antigravity", false));
+        assert!(!snapshot.has_any_mute());
+        for op in [
+            AwayOp::Start { note: None },
+            AwayOp::End,
+            AwayOp::SetGlobal {
+                mode: away::GlobalMode::Off,
+                note: None,
+            },
+            AwayOp::Session {
+                session_key: "sid:abc".into(),
+                setting: away::SessionSetting::Mute,
+                note: None,
+            },
+        ] {
+            assert!(apply_away_op(&state, &op).blocked.is_none());
+        }
+        state.registry.remove(&entry.request_id);
+        let snapshot = apply_away_op(&state, &global);
+        assert!(snapshot.is_global_muted());
+        assert!(snapshot.pending_blocks.is_none());
+    }
+
+    #[tokio::test]
+    async fn local_target_reports_blocked_until_only_an_async_note_remains() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let mut note = task();
+        note.r#async = true;
+        note.native_request_id = Some("note/update".into());
+        let (_note, _note_rx) = state.registry.create(note, None);
+        let (ask, _rx) = state.registry.create(task(), None);
+        let op = AwayOp::AgentMute {
+            agent: "claude".into(),
+            muted: true,
+        };
+        let results = target_away(&state, ipc::AwayScope::Local, "one", op.clone()).await;
+        assert!(matches!(&results["local"], ipc::AwayResult::Blocked(b) if b.count == 1));
+        state.registry.remove(&ask.request_id);
+        let results = target_away(&state, ipc::AwayScope::Local, "two", op).await;
+        assert!(matches!(&results["local"], ipc::AwayResult::Applied(_)));
+        assert!(state.away.snapshot().is_agent_muted("claude"));
+        let snapshot = apply_away_op(
+            &state,
+            &AwayOp::SetGlobal {
+                mode: away::GlobalMode::Mute,
+                note: None,
+            },
+        );
+        assert!(snapshot.is_global_muted());
+    }
+
+    #[test]
     fn escalated_questions_are_counted_while_they_wait() {
         let dir = tempfile::tempdir().unwrap();
         let state = test_state(dir.path());
@@ -542,6 +832,45 @@ mod tests {
         assert_eq!(away_snapshot(&state).escalated_waiting, 1);
         state.registry.remove(&escalated.request_id);
         assert_eq!(away_snapshot(&state).escalated_waiting, 0);
+    }
+
+    #[test]
+    fn unmute_notices_follow_the_last_effective_layer_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        state.agents.apply_event(
+            AgentKind::Claude,
+            LifecycleEvent::TurnStart,
+            "abc",
+            None,
+            None,
+            0,
+        );
+        let agent = |muted| AwayOp::AgentMute {
+            agent: "claude".into(),
+            muted,
+        };
+        let session = |setting| AwayOp::Session {
+            session_key: "sid:abc".into(),
+            setting,
+            note: None,
+        };
+        apply_away_op(&state, &agent(true));
+        apply_away_op(&state, &session(away::SessionSetting::Mute));
+        apply_away_op(&state, &session(away::SessionSetting::Follow));
+        assert!(state.interject.queued_sessions().is_empty());
+        apply_away_op(
+            &state,
+            &AwayOp::SetGlobal {
+                mode: away::GlobalMode::Mute,
+                note: None,
+            },
+        );
+        apply_away_op(&state, &AwayOp::EndMute { all_agents: false });
+        assert!(state.interject.queued_sessions().is_empty());
+        apply_away_op(&state, &agent(false));
+        assert_eq!(state.interject.queued_sessions(), ["abc"]);
+        assert!(state.interject.pending_sessions().is_empty());
     }
 
     #[test]

@@ -420,7 +420,7 @@ fn confirmation_suppression_reason(
         kind,
         session_id,
         input,
-        &crate::daemon::away::session_muted,
+        &|sid| crate::daemon::away::is_muted(Some(kind), Some(sid)),
         &super::delegated::silenced,
     )
 }
@@ -1084,6 +1084,35 @@ mod tests {
             .as_deref(),
             Some("codex_transcript_path_null")
         );
+    }
+
+    #[test]
+    fn stop_checks_agent_and_host_mutes() {
+        use crate::daemon::away::{AwayEngine, AwayOp, GlobalMode};
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(dir.path());
+        let engine = AwayEngine::load();
+        engine.apply(
+            &AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+            1,
+        );
+        let reason = |kind| confirmation_suppression_reason(kind, "s", &json!({}));
+        assert_eq!(reason(AgentKind::Codex).as_deref(), Some(MUTED_REASON));
+        assert_eq!(reason(AgentKind::Claude), None);
+        engine.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            2,
+        );
+        for kind in AgentKind::ALL {
+            assert_eq!(reason(kind).as_deref(), Some(MUTED_REASON));
+        }
     }
 
     #[test]

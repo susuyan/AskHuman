@@ -1798,6 +1798,7 @@ pub(super) fn apply(
             gateway.agent_event(AgentEventInfo {
                 agent_key: ios_agents::agent_key(kind, sid),
                 event: ios_agents::event_kind(event),
+                muted: state.away.is_muted(Some(kind), Some(sid)),
                 failed: observation
                     .result
                     .as_ref()

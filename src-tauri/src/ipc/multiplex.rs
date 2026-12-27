@@ -297,6 +297,7 @@ pub enum BodyStatus {
 #[serde(tag = "status", content = "state", rename_all = "camelCase")]
 pub enum AwayResult {
     Applied(Value),
+    Blocked(crate::daemon::away::MuteBlocked),
     Offline,
     Failed(String),
 }

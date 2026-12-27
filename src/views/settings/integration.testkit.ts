@@ -121,3 +121,20 @@ export function sessionTitleContext(
     clearSessionTitles: vi.fn(async () => 0),
   };
 }
+
+/** The runtime switches are independent of the installed integration. */
+export function agentMuteContext() {
+  const mutedAgents = ref(new Set<AgentId>());
+  return {
+    mutedAgents,
+    hostMuted: ref(false),
+    isAgentMuted: (id: AgentId) => mutedAgents.value.has(id),
+    pendingHint: vi.fn<(id?: AgentId) => string | undefined>(),
+    muteBusy: ref(false),
+    muteBlocked: ref<{ message: string; firstRequestId?: string | null } | null>(null),
+    muteError: ref(""),
+    toggleHostMute: vi.fn(),
+    toggleAgentMute: vi.fn(),
+    openBlockingRequest: vi.fn(),
+  };
+}

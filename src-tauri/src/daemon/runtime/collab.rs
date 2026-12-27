@@ -1923,13 +1923,18 @@ fn supervisor_label(sup: &Session) -> String {
     )
 }
 
-type RegisteredAsk = (
+pub(super) type RegisteredAsk = (
     Arc<RequestEntry>,
     tokio::sync::mpsc::UnboundedReceiver<RenderOutcome>,
     bool,
 );
 
-/// Choose the route and publish the entry under the same lock as detach and session cleanup.
+pub(super) enum Registration {
+    Created(RegisteredAsk),
+    Muted(Box<TaskRequest>, crate::daemon::away::AutoReply),
+}
+
+/// Choose the final route and check mute under the same lock as detach and promotion.
 pub(super) fn register_ask(
     state: &Arc<ServerState>,
     task: TaskRequest,
@@ -1937,7 +1942,7 @@ pub(super) fn register_ask(
     escalated: Option<crate::models::EscalationReason>,
     recovery: Option<Arc<crate::daemon::recovery::RequestContext>>,
     restoring: bool,
-) -> anyhow::Result<RegisteredAsk> {
+) -> anyhow::Result<Registration> {
     let store = &state.collab_supervision;
     let _routing = store.routing.lock().unwrap();
     let mut supervisor = if task.r#async {
@@ -1973,6 +1978,11 @@ pub(super) fn register_ask(
         }
     }
     let supervised = supervisor.is_some();
+    if !restoring && !supervised {
+        if let Some(reply) = super::away_ops::mute_at_admission(state, &task) {
+            return Ok(Registration::Muted(Box::new(task), reply));
+        }
+    }
     let source = recovery
         .as_ref()
         .and_then(|_| super::SessionInterjections::for_task(state, &task));
@@ -1993,7 +2003,7 @@ pub(super) fn register_ask(
             }
         }));
     }
-    Ok((entry, rx, supervised))
+    Ok(Registration::Created((entry, rx, supervised)))
 }
 
 fn save_route(entry: &RequestEntry, human: bool) {
@@ -2233,7 +2243,11 @@ pub(super) fn finish_answer(
     entry: &RequestEntry,
     mut outcome: RenderOutcome,
 ) -> RenderOutcome {
-    if outcome.exit_code != 0 || !entry.coordinator.answered() {
+    if outcome.exit_code != 0
+        || !entry.coordinator.answered()
+        || entry.coordinator.winner_channel_id().as_deref()
+            == Some(crate::daemon::away::CHANNEL_MUTE)
+    {
         return outcome;
     }
     if let (Some(kind), Some(sid)) = (entry.agent_family(), &entry.agent_session_id) {
@@ -2308,11 +2322,43 @@ fn promote_entry_to_human(
     reason: ClosedReason,
     explanation: &str,
 ) -> bool {
+    use crate::daemon::away::{AskFacts, Verdict, CHANNEL_MUTE};
     let mut owner = entry.supervised_by.lock().unwrap();
-    if owner.is_none()
-        || entry.coordinator.is_finalizing()
-        || entry.human_dispatched.swap(true, Ordering::SeqCst)
-    {
+    if owner.is_none() || entry.coordinator.is_finalizing() {
+        return false;
+    }
+    let kind = entry.agent_family();
+    if state.away.is_muted(kind, entry.agent_session_id.as_deref()) {
+        let facts = AskFacts {
+            agent_kind: kind,
+            session_key: entry.away_session_key.as_deref(),
+            whats_next: entry.request().whats_next,
+            is_async: false,
+            escalate: false,
+            escalation_reason: None,
+            lang: entry.coordinator.request_lang(),
+            todo_offer: None,
+        };
+        if let Verdict::Reply(reply) = state.away.judge(&facts, now_ms()) {
+            // Keep the same waiter and durable decision as a supervisor answer.
+            if !entry.coordinator.try_submit(ChannelResult {
+                action: ChannelAction::Send,
+                answers: vec![QuestionAnswer {
+                    user_input: Some(reply.text),
+                    ..Default::default()
+                }],
+                ..ChannelResult::cancel(CHANNEL_MUTE)
+            }) {
+                return false;
+            }
+            let sup = owner.take().unwrap();
+            drop(owner);
+            state.collab_supervision.close(&entry.request_id, reason);
+            reconcile_supervisor_pointer(state, &sup);
+            return true;
+        }
+    }
+    if entry.human_dispatched.swap(true, Ordering::SeqCst) {
         return false;
     }
     let sup = owner.take().unwrap();
@@ -3677,7 +3723,11 @@ mod supervision_tests {
     }
 
     fn submit(state: &Arc<ServerState>, task: TaskRequest) -> RegisteredAsk {
-        let (entry, rx, supervised) = register_ask(state, task, None, None, None, false).unwrap();
+        let Registration::Created((entry, rx, supervised)) =
+            register_ask(state, task, None, None, None, false).unwrap()
+        else {
+            panic!("expected a registered ask");
+        };
         if supervised {
             announce_request(state, &entry, false);
             assert!(entry.coordinator.has_channel("supervisor"));
@@ -4178,6 +4228,30 @@ mod supervision_tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn muted_child_promotion_replies_without_attaching_human_channels() {
+        use crate::daemon::away::AwayOp;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let mut ask = task("first", false);
+        ask.output_format = OutputFormat::Json;
+        let (entry, mut rx, _) = submit(&state, ask);
+        let op = AwayOp::AgentMute {
+            agent: CHILD.as_str().into(),
+            muted: true,
+        };
+        assert!(super::super::away_ops::apply_away_op(&state, &op)
+            .blocked
+            .is_none());
+        promote_all_supervised_to_human(&state);
+        let result: Value = serde_json::from_str(&rx.recv().await.unwrap().stdout).unwrap();
+        assert_eq!(result["action"], "auto_reply");
+        assert_eq!(result["channel"], "mute");
+        assert!(!entry.coordinator.has_channel("popup"));
+        assert!(!entry.human_dispatched.load(Ordering::SeqCst));
+        assert_eq!(state.away.snapshot().muted_agents[0].replies, 1);
+    }
+
     #[tokio::test]
     async fn disabling_collaboration_promotes_all_requests_and_withdraws_only_inbox_notices() {
         use crate::onboarding::testutil;

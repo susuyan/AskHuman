@@ -694,7 +694,7 @@ export default {
         note: "附加指示",
         notePlaceholder: "附加指示（可选），例如：别动生产环境",
         mute: "本会话不再使用 AskHuman",
-        muteText: "Agent 不再向你提问，权限审批与出错通知除外",
+        muteText: "AskHuman 不再弹出提问、权限审批和出错确认。",
         undo: "取消",
       },
       send: {

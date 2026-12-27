@@ -93,7 +93,7 @@ fn caller_session_key() -> Option<String> {
 /// Whether this process was started by an Agent. An Agent must not turn away mode off itself: the
 /// user decides when they are back (N6). Also checks shared multi-session agent host daemons
 /// (`grok-agents`, `codex app-server`, `agy acp`) so `env -i AskHuman away off` is still refused.
-fn invoked_by_agent() -> bool {
+pub(super) fn invoked_by_agent() -> bool {
     super::caller_agent_hint()
         .or_else(crate::agents::detect::detect_invoking_agent)
         .is_some()
@@ -317,6 +317,10 @@ pub fn everywhere_report(
                 lang,
                 &format!("could not end away mode on {name}: {error}"),
                 &format!("{name} 上的离开模式没能结束：{error}"),
+            )),
+            AwayResult::Blocked(blocked) => report.errors.push(format!(
+                "{name} — {}",
+                super::mute_cmd::blocked_message(blocked, lang)
             )),
         }
     }
@@ -710,6 +714,7 @@ mod tests {
                 replies: 6,
                 replies_by_session: BTreeMap::new(),
             }),
+            muted_agents: BTreeMap::new(),
             sessions: sessions
                 .iter()
                 .map(|(key, mode)| {

@@ -55,7 +55,7 @@ export interface AskRequest {
 /** Why a question came through away mode: the Agent asked for it, it asked repeatedly, or the user asked it to ask. */
 export type EscalationReason = "asked" | "repeated" | "requested";
 
-// ===== Away mode and per-session mute (docs/specs/special-replies.md; mirrors `daemon::away`) =====
+// ===== Away mode and mute (mirrors `daemon::away`) =====
 
 /** A session's own setting; a session without one follows the global switch. */
 export type AwaySessionMode = "away" | "mute" | "normal";
@@ -64,6 +64,7 @@ export type AwaySessionMode = "away" | "mute" | "normal";
 export type AwaySessionSetting = "follow" | AwaySessionMode;
 
 export interface AwayGlobalView {
+  muteAll?: boolean;
   sinceMs: number;
   note?: string | null;
   /** Automatic replies handed out since the switch went on. */
@@ -81,10 +82,39 @@ export interface AwaySessionView {
   replies: number;
 }
 
+export interface MutedAgentView {
+  agent: string;
+  sinceMs: number;
+  replies: number;
+}
+
+export interface AgentPendingBlock {
+  count: number;
+  firstRequestId: string;
+}
+
+export interface PendingBlocksView {
+  total: number;
+  firstRequestId?: string | null;
+  byAgent?: Record<string, AgentPendingBlock>;
+}
+
+export interface MuteBlocked {
+  count: number;
+  reason?: string | null;
+  agents?: string[];
+  firstRequestId?: string | null;
+}
+
 /** The state as every surface shows it. */
 export interface AwaySnapshot {
   /** Present while the global switch is on. */
   global?: AwayGlobalView | null;
+  mutedAgents?: MutedAgentView[];
+  configuredAgents?: string[];
+  pendingBlocks?: PendingBlocksView | null;
+  /** Only the caller of a rejected mute operation gets this field. */
+  blocked?: MuteBlocked | null;
   sessions: AwaySessionView[];
   /** Escalated questions that are waiting for an answer right now. */
   escalatedWaiting: number;
@@ -149,6 +179,8 @@ export type AwayOp =
   | { op: "state" }
   | { op: "start"; note?: string | null }
   | { op: "setGlobal"; mode: "off" | "away" | "mute"; note?: string | null }
+  | { op: "agentMute"; agent: string; muted: boolean }
+  | { op: "endMute"; allAgents?: boolean }
   | { op: "end" }
   | { op: "session"; sessionKey: string; setting: AwaySessionSetting; note?: string | null };
 

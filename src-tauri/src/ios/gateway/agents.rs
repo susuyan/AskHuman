@@ -570,12 +570,12 @@ impl Actor {
                 });
                 if outcome == TurnOutcome::Failed {
                     self.live.failed.insert(key.clone());
-                    if !carded {
+                    if !carded && !info.muted {
                         self.announce(&key, "failed", now);
                     }
                 } else if outcome == TurnOutcome::Incomplete {
                     self.live.failed.remove(&key);
-                    if !carded {
+                    if !carded && !info.muted {
                         self.announce(&key, "incomplete", now);
                     }
                 } else if outcome == TurnOutcome::Completed {
@@ -682,6 +682,9 @@ impl Actor {
     /// for the configured time (`flush_follow_notices`). Whatever reaches the phone, or no longer
     /// needs to, ends the follow: it was for this one result.
     fn announce(&mut self, agent_key: &str, kind: &str, now: i64) {
+        if matches!(kind, "failed" | "incomplete") && self.host.is_muted(agent_key) {
+            return;
+        }
         let followers = self.followers(agent_key);
         if followers.is_empty() {
             return;
@@ -840,6 +843,13 @@ impl Actor {
                 continue;
             }
             let target = (notice.phone_id.clone(), notice.agent_key.clone());
+            if matches!(
+                notice.plain.k.as_str(),
+                "follow.failed" | "follow.incomplete"
+            ) && self.host.is_muted(&notice.agent_key)
+            {
+                continue;
+            }
             if self.is_looking(&notice.phone_id) {
                 // It can see the Agent in the list.
                 dealt.push(target);

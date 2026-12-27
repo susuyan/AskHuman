@@ -711,7 +711,7 @@ export default {
         note: "Extra instruction",
         notePlaceholder: "Extra instruction (optional), e.g. leave production alone",
         mute: "Stop using AskHuman in this session",
-        muteText: "The Agent stops asking you; permission approvals and error notices stay",
+        muteText: "AskHuman stops showing questions, permission approvals, and error confirmations.",
         undo: "Undo",
       },
       send: {

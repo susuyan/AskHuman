@@ -7,11 +7,13 @@ import BrandBadge from "../../setup/BrandBadge.vue";
 import { agentTags } from "../agentCard";
 import { useSettingsContext } from "../context";
 import ManualPromptGroup from "../ManualPromptGroup.vue";
+import MuteNotice from "../MuteNotice.vue";
 import SCallout from "../shell/SCallout.vue";
 import SGroup from "../shell/SGroup.vue";
 import SPageHead from "../shell/SPageHead.vue";
 import SPill from "../shell/SPill.vue";
 import SRow from "../shell/SRow.vue";
+import SSwitch from "../shell/SSwitch.vue";
 
 const { t } = useI18n();
 const ctx = useSettingsContext();
@@ -19,6 +21,12 @@ const {
   AGENTS,
   modes,
   modeReadError,
+  hostMuted,
+  isAgentMuted,
+  pendingHint,
+  muteBusy,
+  toggleHostMute,
+  toggleAgentMute,
   piVersionLoading,
   modeLoading,
   updateSummary,
@@ -29,6 +37,8 @@ const {
 } = ctx;
 // The window renders its pages once the config has loaded.
 const config = computed(() => ctx.config.value!);
+const integrated = (id: AgentId) => modes.value[id].mode !== "none" && !modeReadError.value[id];
+const muted = (id: AgentId) => hostMuted.value || isAgentMuted(id);
 
 function tagsOf(id: AgentId) {
   return agentTags({
@@ -41,7 +51,7 @@ function tagsOf(id: AgentId) {
 
 /** An Agent that follows the default style says nothing; one that has its own style says which. */
 function ownStyleLine(id: AgentId): string | undefined {
-  if (modes.value[id].mode === "none" || modeReadError.value[id]) return undefined;
+  if (!integrated(id)) return undefined;
   if (!config.value.general.agentCollaborationStyles?.[id]?.style) return undefined;
   return t("settings.integration.collabSummary", { style: collaborationSummary(id) });
 }
@@ -72,6 +82,17 @@ const updateParts = computed(() => {
   </SCallout>
 
   <SGroup>
+    <SRow :title="t('settings.ui.agents.muteHost')" :desc="t('settings.ui.agents.muteDesc')">
+      <SSwitch
+        controlled
+        :model-value="hostMuted"
+        :disabled="muteBusy"
+        :label="t('settings.ui.agents.muteHost')"
+        :title="hostMuted ? undefined : pendingHint()"
+        testid="mute-host"
+        @change="toggleHostMute"
+      />
+    </SRow>
     <SRow
       link
       :title="t('settings.ui.nav.behavior')"
@@ -83,6 +104,7 @@ const updateParts = computed(() => {
     </SRow>
   </SGroup>
 
+  <MuteNotice />
   <SGroup id="agents-list" title="Agents">
     <SRow
       v-for="agent in AGENTS"
@@ -96,7 +118,7 @@ const updateParts = computed(() => {
       <template #lead><BrandBadge :id="agent.id" :label="agent.title" size="row" /></template>
       <span v-if="modeLoading.has(agent.id)" aria-busy="true">{{ t("common.loading") }}</span>
       <template v-else>
-        <SPill v-if="modes[agent.id].mode !== 'none' && !modeReadError[agent.id]" tone="muted" flat>{{
+        <SPill v-if="integrated(agent.id)" tone="muted" flat>{{
           modes[agent.id].mode === "mcp" ? t("settings.integration.modeMcp") : t("settings.integration.modeCli")
         }}</SPill>
         <SPill v-if="tagsOf(agent.id).length === 0" tone="muted" dot flat>{{
@@ -112,9 +134,29 @@ const updateParts = computed(() => {
         >
           {{ t(`settings.integration.tag.${tag.key}`) }}
         </SPill>
+        <template v-if="integrated(agent.id)">
+          <SPill v-if="muted(agent.id)">{{ t("settings.ui.agents.muted") }}</SPill>
+          <SSwitch
+            controlled
+            :model-value="!muted(agent.id)"
+            :disabled="muteBusy || hostMuted"
+            :label="t('settings.ui.agents.takeover', { agent: agent.title })"
+            :title="(!muted(agent.id) && pendingHint(agent.id)) || t('settings.ui.agents.takeover', { agent: agent.title })"
+            :testid="`takeover-${agent.id}`"
+            @click.stop
+            @change="toggleAgentMute(agent.id)"
+          />
+        </template>
       </template>
     </SRow>
   </SGroup>
 
   <ManualPromptGroup />
 </template>
+
+<style scoped>
+#agents-list :deep(.sx-row-ctl) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+</style>

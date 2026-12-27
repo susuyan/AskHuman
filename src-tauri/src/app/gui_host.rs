@@ -10,6 +10,7 @@
 
 use crate::app::tray_menu::{Node, TrayMenu, AGENTS_MENU};
 use crate::config::{AppConfig, DaemonLifecycleMode, MenuBarIconMode, WindowEffect};
+use crate::daemon::away::{AwayOp, AwaySnapshot, GlobalMode, GlobalView};
 use crate::daemon::lifecycle::{self, Fingerprint, LockGuard};
 use crate::gui_host::{HostMsg, WindowKind};
 use crate::i18n::{self, Lang};
@@ -105,8 +106,8 @@ pub struct TrayData {
     pub agents: Vec<ipc::TrayAgentInfo>,
     /// Each channel's latest unrecovered fault (R7: a tray warning row that opens that channel's settings page).
     pub channel_issues: Vec<ipc::ChannelIssueInfo>,
-    /// Away mode and per-session mute (icon moon badge, menu group, per-Agent toggles, capsule).
-    pub away: Option<crate::daemon::away::AwaySnapshot>,
+    /// Local away and mute settings, configured Agents and pending mute blockers.
+    pub away: Option<AwaySnapshot>,
     /// Paired remote Mac peers for the tray Macs submenu and cross-Mac actions.
     pub mac_peers: Vec<ipc::TrayMacPeerInfo>,
     /// True when the active Popup Host was kept across a live update (older binary).
@@ -117,9 +118,13 @@ pub struct TrayData {
 }
 
 impl TrayData {
+    fn local_away(&self) -> Option<&GlobalView> {
+        self.away.as_ref().filter(|a| a.is_away())?.global.as_ref()
+    }
+
     /// Whether the global away switch is on.
     fn away_on(&self) -> bool {
-        self.away.as_ref().is_some_and(|away| away.is_away())
+        self.local_away().is_some()
     }
 
     /// Whether this Mac's menu bar should keep reminding of away mode: its own switch, or the
@@ -134,7 +139,7 @@ impl TrayData {
 /// on, plus every other Mac that is away and online. `None` when there is nothing to end here
 /// (an away Mac that is offline cannot be ended; its status row stays instead).
 fn away_end_label(data: &TrayData, lang: Lang) -> Option<String> {
-    let local = data.away.as_ref().is_some_and(|a| a.global.is_some());
+    let local = data.away_on();
     let remote: Vec<&str> = data
         .mac_peers
         .iter()
@@ -200,6 +205,11 @@ fn away_issues(
                 Some(i18n::tr(lang, "tray.awayUnreached").replace("{name}", &name_of(id)))
             }
             ipc::AwayResult::Failed(error) => Some(format!("{}: {error}", name_of(id))),
+            ipc::AwayResult::Blocked(blocked) => Some(format!(
+                "{}: {} pending request(s)",
+                name_of(id),
+                blocked.count
+            )),
         })
         .collect()
 }
@@ -735,7 +745,10 @@ fn is_dark_tray() -> bool {
 }
 
 fn decode_icon(bytes: &'static [u8], dark: bool) -> Option<Image<'static>> {
-    let image = Image::from_bytes(bytes).ok()?;
+    Some(prepare_tray_icon(Image::from_bytes(bytes).ok()?, dark))
+}
+
+fn prepare_tray_icon(image: Image<'static>, dark: bool) -> Image<'static> {
     #[cfg(target_os = "windows")]
     let image = compact_windows_tray_icon(image);
 
@@ -749,7 +762,27 @@ fn decode_icon(bytes: &'static [u8], dark: bool) -> Option<Image<'static>> {
     #[cfg(target_os = "macos")]
     let _ = dark;
 
-    Some(image)
+    image
+}
+
+/// Replace the moon with a slashed circle before platform scaling or tinting.
+/// The badge center and radius match the 48 x 36 template in gen_tray_away_icon.py.
+fn muted_icon() -> Option<Image<'static>> {
+    let image = Image::from_bytes(icon_bytes::IDLE_AWAY).ok()?;
+    let mut rgba = image.rgba().to_vec();
+    let width = image.width() as usize;
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let x = (i % width) as f32 + 0.5 - 39.4;
+        let y = (i / width) as f32 + 0.5 - 7.7;
+        let radius = x.hypot(y);
+        if radius <= 5.5 {
+            let rim = radius - 4.3;
+            let slash = 1.8 - (x + y).abs() * std::f32::consts::FRAC_1_SQRT_2;
+            let alpha = (255.0 * rim.max(slash).clamp(0.0, 1.0)) as u8;
+            pixel.copy_from_slice(&[0, 0, 0, alpha]);
+        }
+    }
+    Some(Image::new_owned(rgba, image.width(), image.height()))
 }
 
 /// Trim transparent pixels and place the result on a square canvas with a one-pixel safety edge.
@@ -824,14 +857,28 @@ fn icon_source(
 }
 
 fn icon_for(
-    daemon_up: bool,
-    active_requests: usize,
+    status: TrayStatus,
+    data: &TrayData,
     integration_attention: bool,
-    away: bool,
     dark: bool,
 ) -> Option<Image<'static>> {
+    let up = status == TrayStatus::Running;
+    if up
+        && data.active_requests == 0
+        && data
+            .away
+            .as_ref()
+            .is_some_and(AwaySnapshot::is_global_muted)
+    {
+        return Some(prepare_tray_icon(muted_icon()?, dark));
+    }
     decode_icon(
-        icon_source(daemon_up, active_requests, integration_attention, away),
+        icon_source(
+            status != TrayStatus::Stopped,
+            data.active_requests,
+            integration_attention,
+            up && data.any_away(),
+        ),
         dark,
     )
 }
@@ -911,15 +958,7 @@ pub fn refresh_tray(app: &AppHandle) {
         return;
     }
     let attention = !snapshot.integration_updates.is_empty();
-    let icon = || {
-        icon_for(
-            status != TrayStatus::Stopped,
-            data.active_requests,
-            attention,
-            up && data.any_away(),
-            snapshot.dark_tray,
-        )
-    };
+    let icon = || icon_for(status, &data, attention, snapshot.dark_tray);
     // Tauri owns the registered icon. Take the mutable menu out of its slot so no mutex
     // spans native calls, including callbacks that can reenter the main loop.
     let (tray, mut menu, creating) = if let Some(tray) = app.tray_by_id(TRAY_ID) {
@@ -978,6 +1017,10 @@ pub fn refresh_tray(app: &AppHandle) {
     if up && data.any_away() {
         tip.push_str(" · ");
         tip.push_str(i18n::tr(lang, "tray.awayTooltip"));
+    }
+    if let Some(away) = data.away.as_ref().filter(|a| up && a.has_any_mute()) {
+        tip.push_str(" · ");
+        tip.push_str(&mute_title(away, lang));
     }
     if attention {
         tip.push_str(" · ");
@@ -1068,13 +1111,19 @@ fn menu_signature(
         .join(";");
     // The away group shows how long away mode has been on, to the minute.
     let away = data
-        .away
-        .as_ref()
-        .and_then(|a| a.global.as_ref())
+        .local_away()
         .map(|g| fmt_away_for(g.since_ms, lang))
         .unwrap_or_default();
+    let mute = data.away.as_ref().map(|a| {
+        (
+            a.is_global_muted(),
+            &a.configured_agents,
+            a.muted_agents.iter().map(|m| &m.agent).collect::<Vec<_>>(),
+            &a.pending_blocks,
+        )
+    });
     format!(
-        "{:?}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{}",
+        "{:?}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}|{mute:?}|{}|{}|{}",
         lang,
         status,
         data.version,
@@ -1230,6 +1279,15 @@ fn emit_local_setup_status(app: &AppHandle) {
 
 pub(super) fn watch_setup_changes(app: AppHandle) {
     let gui_host = app.try_state::<HostState>().is_some();
+    // Embedded Settings runs in the Popup Host, outside the GUI Host's event bus.
+    if !gui_host {
+        let popup = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = watch_popup_away(&popup).await {
+                eprintln!("[popup] away subscription: {error}");
+            }
+        });
+    }
     tauri::async_runtime::spawn(async move {
         let mut changes = crate::daemon::config_watch::spawn_file(
             crate::paths::state_dir(),
@@ -1357,6 +1415,68 @@ fn checked_label(text: &str, on: bool) -> String {
     } else {
         text.to_string()
     }
+}
+
+fn mute_title(snapshot: &AwaySnapshot, lang: Lang) -> String {
+    if snapshot.is_global_muted() {
+        i18n::tr(lang, "tray.muteMenuAll").to_string()
+    } else if snapshot.muted_agents.is_empty() {
+        i18n::tr(lang, "tray.muteMenu").to_string()
+    } else {
+        i18n::tr(lang, "tray.muteMenuCount")
+            .replace("{n}", &snapshot.muted_agents.len().to_string())
+    }
+}
+
+fn mute_menu(snapshot: &AwaySnapshot, lang: Lang) -> Node {
+    let pending = snapshot.pending_blocks.as_ref();
+    let all = i18n::tr(lang, "tray.muteAll");
+    let host = if snapshot.is_global_muted() {
+        Node::item("mute_all:off", checked_label(all, true), true)
+    } else if let Some(block) = pending.filter(|b| b.total > 0) {
+        let label = i18n::tr(lang, "tray.muteAllBlocked").replace("{n}", &block.total.to_string());
+        match &block.first_request_id {
+            Some(id) => Node::item(format!("focus_req:{id}"), label, true),
+            None => Node::item("st.mute_all_blocked", label, false),
+        }
+    } else {
+        Node::item("mute_all:on", all, true)
+    };
+    let mut rows = vec![host];
+    // Keep the original order and let the user unmute an Agent after removing its integration.
+    let mut seen = std::collections::HashSet::new();
+    let agents = snapshot
+        .configured_agents
+        .iter()
+        .chain(snapshot.muted_agents.iter().map(|m| &m.agent));
+    for agent in agents.filter(|&agent| seen.insert(agent)) {
+        if rows.len() == 1 {
+            rows.push(Node::separator("sep.mute_agents"));
+        }
+        let label = agent_kind_label(agent);
+        let row = if snapshot.is_agent_muted(agent) {
+            Node::item(
+                format!("mute_agent:{agent}:off"),
+                checked_label(label, true),
+                true,
+            )
+        } else if let Some(block) = pending
+            .and_then(|p| p.by_agent.get(agent))
+            .filter(|b| b.count > 0)
+        {
+            Node::item(
+                format!("focus_req:{}", block.first_request_id),
+                i18n::tr(lang, "tray.muteAgentBlocked")
+                    .replace("{agent}", label)
+                    .replace("{n}", &block.count.to_string()),
+                true,
+            )
+        } else {
+            Node::item(format!("mute_agent:{agent}:on"), label, true)
+        };
+        rows.push(row);
+    }
+    Node::submenu("mute_menu", mute_title(snapshot, lang), true, rows)
 }
 
 /// Maps the setting named in a tray menu id back to the daemon's enum.
@@ -1583,7 +1703,7 @@ fn build_specs(
         // One status row for every Mac that is away (this one first), then a single way out that
         // reaches all of them: ending away mode on one Mac and forgetting the others is what
         // these rows are here to prevent. An away Mac that is offline only shows its row.
-        let local_global = data.away.as_ref().and_then(|a| a.global.as_ref());
+        let local_global = data.local_away();
         if let Some(global) = local_global {
             actions.push(Node::item(
                 "st.away",
@@ -1630,6 +1750,10 @@ fn build_specs(
             i18n::tr(lang, label),
             true,
             actions,
+        ));
+        nodes.push(mute_menu(
+            data.away.as_ref().unwrap_or(&AwaySnapshot::default()),
+            lang,
         ));
         if !data.mac_peers.is_empty() {
             let online_count = data.mac_peers.iter().filter(|m| m.online).count();
@@ -1933,6 +2057,36 @@ fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+fn mute_op(id: &str) -> Option<AwayOp> {
+    let (target, action) = id.strip_prefix("mute_")?.rsplit_once(':')?;
+    match (target, action) {
+        ("all", "on") => Some(AwayOp::SetGlobal {
+            mode: GlobalMode::Mute,
+            note: None,
+        }),
+        ("all", "off") => Some(AwayOp::EndMute { all_agents: false }),
+        (_, "on" | "off") => Some(AwayOp::AgentMute {
+            agent: target.strip_prefix("agent:")?.to_string(),
+            muted: action == "on",
+        }),
+        _ => None,
+    }
+}
+
+async fn focus_request(request_id: String) {
+    if let Ok(stream) = crate::client::connect_stream().await {
+        let (_r, mut w) = stream.into_split();
+        let _ = ipc::write_msg(
+            &mut w,
+            &ClientMsg::FocusRequest {
+                request_id,
+                settings_tab: None,
+            },
+        )
+        .await;
+    }
+}
+
 /// 托盘菜单事件分派（由 launch() 的全局 `on_menu_event` 在宿主进程中调用）。
 pub fn on_menu_event(app: &AppHandle, id: &str) {
     if id == "open_inbox" {
@@ -1941,18 +2095,16 @@ pub fn on_menu_event(app: &AppHandle, id: &str) {
     }
     // 待答子菜单项：聚焦对应弹窗（向 daemon 发 FocusRequest，由 daemon 转发到该请求的弹窗进程）。
     if let Some(request_id) = id.strip_prefix("focus_req:") {
-        let request_id = request_id.to_string();
+        tauri::async_runtime::spawn(focus_request(request_id.to_string()));
+        return;
+    }
+    if let Some(op) = mute_op(id) {
         tauri::async_runtime::spawn(async move {
-            if let Ok(stream) = crate::client::connect_stream().await {
-                let (_r, mut w) = stream.into_split();
-                let _ = ipc::write_msg(
-                    &mut w,
-                    &ClientMsg::FocusRequest {
-                        request_id,
-                        settings_tab: None,
-                    },
-                )
-                .await;
+            // A request can arrive while the menu is open.
+            if let Ok(snapshot) = crate::client::away_op(op).await {
+                if let Some(id) = snapshot.blocked.and_then(|block| block.first_request_id) {
+                    focus_request(id).await;
+                }
             }
         });
         return;
@@ -3142,6 +3294,36 @@ async fn handle_host_conn(stream: transport::Stream, app: AppHandle) {
 
 // ===== daemon 状态订阅（非保活）=====
 
+/// An absent snapshot clears the previous state in open Settings windows.
+fn away_update(
+    previous: Option<&AwaySnapshot>,
+    next: Option<&AwaySnapshot>,
+) -> Option<AwaySnapshot> {
+    (previous != next).then(|| next.cloned().unwrap_or_default())
+}
+
+fn emit_away_update(app: &AppHandle, update: Option<AwaySnapshot>) {
+    use tauri::Emitter;
+    if let Some(snapshot) = update {
+        let _ = app.emit("away-updated", snapshot);
+    }
+}
+
+/// The Popup Host exits with its daemon. Use a non-keepalive stream for that lifetime.
+async fn watch_popup_away(app: &AppHandle) -> std::io::Result<()> {
+    let mut stream = crate::client::connect_stream().await?;
+    ipc::write_msg(&mut stream, &ClientMsg::TraySubscribe).await?;
+    let mut reader = BufReader::new(stream);
+    let mut previous = None;
+    while let Some(message) = ipc::read_msg::<_, ServerMsg>(&mut reader).await? {
+        if let ServerMsg::TrayState { away, .. } = message {
+            emit_away_update(app, away_update(previous.as_ref(), away.as_ref()));
+            previous = away;
+        }
+    }
+    Ok(())
+}
+
 fn start_status_subscription(app: AppHandle) {
     // 事件驱动重连信号：daemon metadata 出现/变化（daemon 起停）即唤醒下方循环立即重连，
     // 取代「daemon 关着时每 2s 盲连」的忙轮询。配 30s 兜底超时防漏事件。
@@ -3199,6 +3381,7 @@ fn start_status_subscription(app: AppHandle) {
                                 if let Some(state) = app.try_state::<HostState>() {
                                     let mut data = state.data.lock().unwrap();
                                     let unpinned = data.inbox_pinned && !inbox_pinned;
+                                    let update = away_update(data.away.as_ref(), away.as_ref());
                                     *data = TrayData {
                                         version,
                                         uptime_secs,
@@ -3220,6 +3403,8 @@ fn start_status_subscription(app: AppHandle) {
                                         inbox_pinned,
                                     };
                                     drop(data);
+                                    // Settings can stay open after the console subscription stops.
+                                    emit_away_update(&app, update);
                                     if unpinned || (active_requests == 0 && !inbox_pinned) {
                                         schedule_unpin_hosted_windows(&app);
                                     }
@@ -3688,6 +3873,7 @@ fn restart_host(app: &AppHandle, state: &HostState, has_login_item: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::away::{AgentPendingBlock, MutedAgentView, PendingBlocksView};
 
     fn test_host() -> HostState {
         let mut config = AppConfig::default();
@@ -4282,13 +4468,37 @@ mod tests {
         assert!(decode_icon(icon_bytes::IDLE_AWAY, true).is_some());
     }
 
+    #[test]
+    fn host_mute_has_a_distinct_badge_below_pending_replies() {
+        let mut snapshot = away_snapshot(1_000);
+        snapshot.global.as_mut().unwrap().mute_all = true;
+        let mut data = TrayData {
+            away: Some(snapshot),
+            ..Default::default()
+        };
+        let icon = |data: &TrayData| icon_for(TrayStatus::Running, data, true, false).unwrap();
+        let muted = icon(&data);
+        for bytes in [
+            icon_bytes::IDLE,
+            icon_bytes::IDLE_AWAY,
+            icon_bytes::IDLE_ATTENTION,
+        ] {
+            assert_ne!(muted.rgba(), decode_icon(bytes, false).unwrap().rgba());
+        }
+        data.active_requests = 1;
+        assert_eq!(
+            icon(&data).rgba(),
+            decode_icon(icon_bytes::ACTIVE, false).unwrap().rgba()
+        );
+    }
+
     fn now_ms_u64() -> u64 {
         crate::history::now_ms() as u64
     }
 
-    fn away_snapshot(since_ms: u64) -> crate::daemon::away::AwaySnapshot {
-        crate::daemon::away::AwaySnapshot {
-            global: Some(crate::daemon::away::GlobalView {
+    fn away_snapshot(since_ms: u64) -> AwaySnapshot {
+        AwaySnapshot {
+            global: Some(GlobalView {
                 mute_all: false,
                 since_ms,
                 note: None,
@@ -4312,16 +4522,35 @@ mod tests {
         )
     }
 
-    fn away_items(nodes: &[Node]) -> &[Node] {
+    fn submenu<'a>(nodes: &'a [Node], key: &str) -> (&'a str, &'a [Node]) {
         nodes
             .iter()
             .find_map(|n| match n {
-                Node::Submenu { key, children, .. } if key == "away_menu" => {
-                    Some(children.as_slice())
-                }
+                Node::Submenu {
+                    key: k,
+                    text,
+                    children,
+                    ..
+                } if k == key => Some((text.as_str(), children.as_slice())),
                 _ => None,
             })
-            .expect("away submenu")
+            .unwrap_or_else(|| panic!("missing submenu {key}"))
+    }
+
+    fn away_items(nodes: &[Node]) -> &[Node] {
+        submenu(nodes, "away_menu").1
+    }
+
+    fn pending_with_codex(first: Option<&str>) -> PendingBlocksView {
+        let codex = AgentPendingBlock {
+            count: 1,
+            first_request_id: "req-1".into(),
+        };
+        PendingBlocksView {
+            total: 2,
+            first_request_id: first.map(str::to_owned),
+            by_agent: [("codex".into(), codex)].into(),
+        }
     }
 
     #[test]
@@ -4359,7 +4588,7 @@ mod tests {
         );
         assert_eq!(sections[1], ["st.pending_count"]);
         assert_eq!(sections[2][0], AGENTS_MENU);
-        assert_eq!(sections[3], ["away_menu"]);
+        assert_eq!(sections[3], ["away_menu", "mute_menu"]);
         assert_eq!(sections[4], ["check_update"]);
         assert!(sections[5].ends_with(&["st.title", "restart_daemon", "stop_daemon"]));
         assert_eq!(
@@ -4379,7 +4608,7 @@ mod tests {
             .all(|s| !s.is_empty()));
         assert!(!stopped
             .iter()
-            .any(|n| matches!(n.key(), "sep.pending" | "away_menu")));
+            .any(|n| matches!(n.key(), "sep.pending" | "away_menu" | "mute_menu")));
         assert_eq!(item(&stopped, "st.title"), ("后台服务已停止", false));
         assert_eq!(stopped.last().unwrap().key(), "start_daemon");
     }
@@ -4391,6 +4620,203 @@ mod tests {
         assert_eq!(item(nodes, "away_start"), ("Turn On Away Mode", true));
         assert!(!has_item(nodes, "away_end"));
         assert!(!has_item(nodes, "st.away"));
+    }
+
+    #[test]
+    fn single_mac_mute_menu_keeps_configured_order_without_duplicates() {
+        let nodes = menu_for(&TrayData {
+            away: Some(AwaySnapshot {
+                configured_agents: vec!["codex".into(), "antigravity".into(), "codex".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let (title, rows) = submenu(&nodes, "mute_menu");
+        assert_eq!(title, "Mute takeover");
+        assert_eq!(
+            rows.iter().map(Node::key).collect::<Vec<_>>(),
+            [
+                "mute_all:on",
+                "sep.mute_agents",
+                "mute_agent:codex:on",
+                "mute_agent:antigravity:on"
+            ]
+        );
+        assert_eq!(
+            item(rows, "mute_all:on"),
+            ("Mute all Agents on this Mac", true)
+        );
+        assert_eq!(item(rows, "mute_agent:codex:on"), ("Codex", true));
+        let empty = menu_for(&TrayData::default());
+        assert_eq!(submenu(&empty, "mute_menu").1.len(), 1);
+    }
+
+    #[test]
+    fn mute_menu_focuses_only_requests_that_block_the_target() {
+        let mut data = TrayData {
+            away: Some(AwaySnapshot {
+                configured_agents: vec!["codex".into(), "antigravity".into()],
+                pending_blocks: Some(pending_with_codex(Some("req-1"))),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let nodes = menu_for(&data);
+        let (_, rows) = submenu(&nodes, "mute_menu");
+        assert_eq!(
+            item(&rows[..1], "focus_req:req-1"),
+            ("Mute all Agents (answer 2 pending first)", true)
+        );
+        assert_eq!(
+            item(&rows[2..], "focus_req:req-1"),
+            ("Codex (answer 1 pending)", true)
+        );
+        assert_eq!(
+            item(rows, "mute_agent:antigravity:on"),
+            ("Antigravity", true)
+        );
+
+        data.away.as_mut().unwrap().pending_blocks = Some(pending_with_codex(None));
+        let nodes = build_specs(
+            TrayStatus::Running,
+            Lang::Zh,
+            &data,
+            &TrayHostSnapshot::default(),
+            &UpdateActionState::Idle,
+        );
+        let (_, rows) = submenu(&nodes, "mute_menu");
+        assert_eq!(
+            item(rows, "st.mute_all_blocked"),
+            ("静音本机全部 Agent（先处理 2 条请求）", false)
+        );
+        assert_eq!(
+            item(rows, "focus_req:req-1"),
+            ("Codex（先处理 1 条请求）", true)
+        );
+    }
+
+    #[test]
+    fn mute_menu_keeps_individual_switches_and_does_not_mark_the_host_away() {
+        let mut snapshot = away_snapshot(1_000);
+        snapshot.global.as_mut().unwrap().mute_all = true;
+        snapshot.pending_blocks = Some(pending_with_codex(Some("req-1")));
+        snapshot.configured_agents = vec!["codex".into()];
+        snapshot.muted_agents = ["codex", "claude"]
+            .map(|agent| MutedAgentView {
+                agent: agent.into(),
+                since_ms: 1_000,
+                replies: 0,
+            })
+            .into();
+        let mut data = TrayData {
+            away: Some(snapshot),
+            ..Default::default()
+        };
+        let nodes = menu_for(&data);
+        let (title, rows) = submenu(&nodes, "mute_menu");
+        assert_eq!(title, "Mute takeover (All muted)");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            item(rows, "mute_all:off"),
+            ("✓ Mute all Agents on this Mac", true)
+        );
+        assert_eq!(item(rows, "mute_agent:codex:off"), ("✓ Codex", true));
+        assert_eq!(item(rows, "mute_agent:claude:off"), ("✓ Claude Code", true));
+        let (title, away) = submenu(&nodes, "away_menu");
+        assert_eq!(title, "Away Mode");
+        assert!(has_item(away, "away_start"));
+        assert!(!has_item(away, "st.away"));
+        assert!(!has_item(away, "away_end"));
+
+        let snapshot = data.away.as_mut().unwrap();
+        snapshot.global = None;
+        snapshot.pending_blocks = None;
+        data.mac_peers
+            .push(mac_peer("studio", "Studio", true, None));
+        let nodes = menu_for(&data);
+        let (title, rows) = submenu(&nodes, "mute_menu");
+        assert_eq!(title, "Mute takeover (2 muted)");
+        assert!(has_item(rows, "mute_all:on"));
+        assert!(has_item(rows, "mute_agent:claude:off"));
+    }
+
+    #[test]
+    fn mute_actions_set_the_explicit_target_state() {
+        assert_eq!(
+            mute_op("mute_all:on"),
+            Some(AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            })
+        );
+        assert_eq!(
+            mute_op("mute_all:off"),
+            Some(AwayOp::EndMute { all_agents: false })
+        );
+        for (action, muted) in [("on", true), ("off", false)] {
+            assert_eq!(
+                mute_op(&format!("mute_agent:codex:{action}")),
+                Some(AwayOp::AgentMute {
+                    agent: "codex".into(),
+                    muted
+                })
+            );
+        }
+        assert_eq!(mute_op("mac_pause:on:off"), None);
+        assert_eq!(mute_op("mute_agent:codex:unknown"), None);
+    }
+
+    #[test]
+    fn tray_emits_away_changes_and_clears_only_once() {
+        assert_eq!(away_update(None, None), None);
+        let pending = AwaySnapshot {
+            configured_agents: vec!["codex".into()],
+            pending_blocks: Some(pending_with_codex(Some("req-1"))),
+            ..Default::default()
+        };
+        assert_eq!(away_update(None, Some(&pending)), Some(pending.clone()));
+        assert_eq!(away_update(Some(&pending), Some(&pending)), None);
+
+        let answered = AwaySnapshot {
+            pending_blocks: None,
+            ..pending.clone()
+        };
+        assert_eq!(
+            away_update(Some(&pending), Some(&answered)),
+            Some(answered.clone())
+        );
+        assert_eq!(
+            away_update(Some(&answered), None),
+            Some(AwaySnapshot::default())
+        );
+    }
+
+    #[test]
+    fn menu_signature_tracks_mute_targets_and_blocking_request_ids() {
+        let signature = |snapshot: &AwaySnapshot| {
+            menu_signature(
+                TrayStatus::Running,
+                Lang::En,
+                &TrayData {
+                    away: Some(snapshot.clone()),
+                    ..Default::default()
+                },
+                &TrayHostSnapshot::default(),
+                &UpdateActionState::Idle,
+            )
+        };
+        let mut snapshot = away_snapshot(1_000);
+        let away = signature(&snapshot);
+        snapshot.global.as_mut().unwrap().mute_all = true;
+        let muted = signature(&snapshot);
+        assert_ne!(away, muted);
+        snapshot.configured_agents.push("codex".into());
+        assert_ne!(muted, signature(&snapshot));
+        snapshot.global = None;
+        snapshot.pending_blocks = Some(pending_with_codex(Some("req-1")));
+        let blocked = signature(&snapshot);
+        snapshot.pending_blocks = Some(pending_with_codex(Some("req-2")));
+        assert_ne!(blocked, signature(&snapshot));
     }
 
     /// What this crate decides is which file a host writes and which file it reacts to, so that is
@@ -5160,48 +5586,37 @@ mod tests {
 
         let nodes_a = menu_for(&base);
         let nodes_b = menu_for(&renamed);
-        let find_sub = |nodes: &[Node], key: &str| {
-            nodes.iter().find_map(|n| match n {
-                Node::Submenu {
-                    key: k,
-                    text,
-                    children,
-                    ..
-                } if k == key => Some((text.clone(), children.clone())),
-                _ => None,
-            })
-        };
-        let (_, pending_items) = find_sub(&nodes_a, "st.pending_menu").expect("pending submenu");
+        let (_, pending_items) = submenu(&nodes_a, "st.pending_menu");
         assert!(matches!(
             &pending_items[0],
             Node::Item { key, text, enabled: true }
                 if key == "focus_req:remote/ui-1" && text == "[Studio Mac] deploy?"
         ));
 
-        let (title_a, peers_a) = find_sub(&nodes_a, "mac_peers_menu").expect("macs submenu");
-        let (_, peers_b) = find_sub(&nodes_b, "mac_peers_menu").expect("macs submenu after rename");
+        let (title_a, peers_a) = submenu(&nodes_a, "mac_peers_menu");
+        let (_, peers_b) = submenu(&nodes_b, "mac_peers_menu");
         assert!(title_a.contains("1/2"));
         // Same stable host_id key before and after rename/pause/away!
-        let peer_a = find_sub(&peers_a, "mac_peer:mac-a").expect("mac-a before");
-        let peer_b = find_sub(&peers_b, "mac_peer:mac-a").expect("mac-a after");
+        let peer_a = submenu(peers_a, "mac_peer:mac-a");
+        let peer_b = submenu(peers_b, "mac_peer:mac-a");
         assert!(peer_a.0.contains("Studio Mac"));
         assert!(peer_b.0.contains("Home Studio"));
         assert!(peer_b.0.contains("Paused"));
         // Offline peer disables its per-Mac Away action.
-        let offline = find_sub(&peers_a, "mac_peer:mac-b").expect("mac-b offline");
+        let offline = submenu(peers_a, "mac_peer:mac-b");
         assert!(matches!(
             &offline.1[1],
             Node::Item { key, enabled: false, .. } if key == "mac_away:start:mac-b"
         ));
         // Mixed Away state (mac-a away, local not away): the bulk "turn on" stays, and the way out
         // is the single "End Away Mode" that names the Mac it reaches (no separate bulk end).
-        let (title, actions) = find_sub(&nodes_b, "away_menu").expect("away submenu");
+        let (title, actions) = submenu(&nodes_b, "away_menu");
         assert_eq!(title, "☾ Away Mode On");
-        assert!(has_item(&actions, "away_start"));
-        assert!(has_item(&actions, "away_all_start"));
-        assert!(!has_item(&actions, "away_all_end"));
+        assert!(has_item(actions, "away_start"));
+        assert!(has_item(actions, "away_all_start"));
+        assert!(!has_item(actions, "away_all_end"));
         assert_eq!(
-            item(&actions, "away_end"),
+            item(actions, "away_end"),
             ("End Away Mode (Home Studio)", true)
         );
     }

@@ -20,6 +20,7 @@ import CursorDesktopSettings from "../CursorDesktopSettings.vue";
 import CursorMaxCard from "../CursorMaxCard.vue";
 import DshHostSettings from "../DshHostSettings.vue";
 import ManualPromptGroup from "../ManualPromptGroup.vue";
+import MuteNotice from "../MuteNotice.vue";
 import PermissionRulesCard from "../PermissionRulesCard.vue";
 import SAdvanced from "../shell/SAdvanced.vue";
 import SCallout from "../shell/SCallout.vue";
@@ -28,6 +29,7 @@ import SPageHead from "../shell/SPageHead.vue";
 import SPill from "../shell/SPill.vue";
 import SRow from "../shell/SRow.vue";
 import SSeg from "../shell/SSeg.vue";
+import SSwitch from "../shell/SSwitch.vue";
 import { useAgentCollaboration } from "../useAgentCollaboration";
 
 const { t } = useI18n();
@@ -39,6 +41,11 @@ const {
   AGENTS,
   modes,
   modeReadError,
+  hostMuted,
+  isAgentMuted,
+  pendingHint,
+  muteBusy,
+  toggleAgentMute,
   piVersionLoading,
   modeLoading,
   modeBusy,
@@ -310,7 +317,23 @@ const piVersionMessage = computed(() =>
           @change="(mode: AgentMode) => setMode(meta.id, mode)"
         />
       </SRow>
+      <SRow
+        v-if="integrated"
+        :title="t('settings.ui.agent.mute')"
+        :desc="hostMuted ? t('settings.ui.agent.hostMuted') : undefined"
+      >
+        <SSwitch
+          controlled
+          :model-value="isAgentMuted(id)"
+          :label="t('settings.ui.agent.mute')"
+          :title="isAgentMuted(id) ? undefined : pendingHint(id)"
+          :disabled="muteBusy || busy"
+          :testid="`mute-${id}`"
+          @change="toggleAgentMute(id)"
+        />
+      </SRow>
     </SGroup>
+    <MuteNotice v-if="integrated" />
 
     <!-- What AskHuman installed, with the options most people never touch folded at the end of the same
          card. The card is shown only while the Agent is integrated, as a style or a directory has nothing

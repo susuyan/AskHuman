@@ -629,19 +629,37 @@ impl Host for DaemonHost {
 
     fn away(&self) -> Option<AwayView> {
         let state = self.state.upgrade()?;
-        Some(AwayView::from_snapshot(&super::away_ops::away_snapshot(
-            &state,
-        )))
+        Some(AwayView::from_snapshot(
+            &super::away_ops::away_snapshot_light(&state),
+        ))
     }
 
     fn mute_all(&self) -> bool {
         self.state
             .upgrade()
-            .is_some_and(|s| s.away.snapshot().global.is_some_and(|g| g.mute_all))
+            .is_some_and(|s| s.away.is_muted(None, None))
     }
 
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
+    fn is_muted(&self, agent_key: &str) -> bool {
+        let Some((kind, sid)) = ios_agents::split_key(agent_key) else {
+            return self.mute_all();
+        };
+        self.state
+            .upgrade()
+            .is_some_and(|state| state.away.is_muted(Some(kind), Some(sid)))
+    }
+
+    fn apply_mac_away(&self, set: &wire::AwaySet) -> Result<(), &'static str> {
         use crate::daemon::away::{AwayOp, GlobalMode};
+        if set.mute_all.is_none() {
+            return self.away_apply(&if set.on {
+                AwayOp::Start {
+                    note: set.note.clone(),
+                }
+            } else {
+                AwayOp::End
+            });
+        }
         self.away_apply(&AwayOp::SetGlobal {
             mode: if set.mute_all == Some(true) {
                 GlobalMode::Mute
@@ -661,12 +679,13 @@ impl Host for DaemonHost {
         super::ios_multiplex::transcript_page(self.state.upgrade().as_deref(), get).await
     }
 
-    fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> bool {
-        let Some(state) = self.state.upgrade() else {
-            return false;
-        };
-        super::away_ops::apply_away_op(&state, op);
-        true
+    fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> Result<(), &'static str> {
+        let state = self.state.upgrade().ok_or("unsupported")?;
+        match super::away_ops::apply_away_op(&state, op).blocked {
+            Some(blocked) if blocked.reason.as_deref() == Some("restoring") => Err("restoring"),
+            Some(_) => Err("pending"),
+            None => Ok(()),
+        }
     }
 
     fn session_marks(&self) -> Option<Arc<Vec<wire::MarkEntry>>> {

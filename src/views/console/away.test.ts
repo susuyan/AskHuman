@@ -93,6 +93,8 @@ describe("awayMacs", () => {
       // The older flat shape.
       host({ hostId: "mac-f", hostName: "", away: { on: true, sinceMs: 7_000 } }),
       host({ hostId: "mac-g", away: { on: false } }),
+      host({ hostId: "mac-h", away: { on: true, muteAll: true } }),
+      host({ hostId: "mac-i", away: { global: { sinceMs: 1, muteAll: true } } }),
     ];
     expect(awayMacs(hosts)).toEqual<AwayMac[]>([
       { hostId: "mac-a", name: "Studio", online: true, sinceMs: 5_000 },

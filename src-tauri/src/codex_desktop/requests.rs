@@ -1,6 +1,7 @@
 //! Route live native requests through the existing first-answer-wins coordinator.
 use super::{Bridge, Session};
 use crate::{
+    agents::AgentKind,
     ipc::{self, ClientMsg, ServerMsg},
     models::*,
 };
@@ -108,6 +109,9 @@ fn owned_key(sid: &str, session: &Session, request: &Value) -> String {
 }
 
 fn prepare(sid: &str, s: &Session, r: &Value) -> Option<ClientMsg> {
+    if crate::daemon::away::is_muted(Some(AgentKind::Codex), Some(sid)) {
+        return None;
+    }
     let method = r["method"].as_str()?;
     let project = s.meta.as_ref()?.cwd.clone();
     let lang = crate::i18n::Lang::current();
@@ -545,6 +549,50 @@ fn response(r: &Value, answer: &Value) -> Option<(&'static str, Value)> {
 mod tests {
     use super::*;
     #[test]
+    fn muted_native_questions_and_approvals_stay_in_codex() {
+        use crate::daemon::away::{AwayEngine, AwayOp};
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(dir.path());
+        let path = crate::paths::away_file();
+        assert!(path.starts_with(dir.path()));
+        let engine = AwayEngine::load_from(&path);
+        let session = Session {
+            meta: Some(super::super::SessionMeta {
+                id: "s".into(),
+                title: "Example".into(),
+                manual_title: None,
+                cwd: "/project".into(),
+            }),
+            ..Default::default()
+        };
+        for muted in [false, true] {
+            engine.apply(
+                &AwayOp::AgentMute {
+                    agent: "codex".into(),
+                    muted,
+                },
+                1,
+            );
+            for method in [
+                "item/tool/requestUserInput",
+                "tool/requestUserInput",
+                "askhuman/requestUserInputAsync",
+                "item/commandExecution/requestApproval",
+                "item/fileChange/requestApproval",
+                "item/permissions/requestApproval",
+            ] {
+                let request = json!({"id":1,"method":method,"params":{"questions":[{"id":"q","question":"Choose"}]}});
+                assert_eq!(
+                    prepare("s", &session, &request).is_none(),
+                    muted,
+                    "{method}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn async_questions_expire_when_answered_or_disconnected() {
         let mut s = Session {
             connected: true,
@@ -575,6 +623,7 @@ mod tests {
             json!({"requestId":42,"response":{"answers":{"stable":{"answers":["A"]}}}})
         );
         assert!(response(&r, &json!({"action":"cancel"})).is_none());
+        assert!(response(&r, &json!({"action":"auto_reply","channel":"mute"})).is_none());
         assert!(response(&r, &json!({"action":"answer","answers":[]})).is_none());
     }
     #[test]

@@ -171,6 +171,15 @@ async fn target_away_reports_offline_hosts_and_global_mute_covers_future_session
         Effective::Mute { .. }
     ));
     assert!(h.mute_all());
+    let results = super::super::away_ops::target_away(
+        &state,
+        ipc::AwayScope::AllAway,
+        "end-away",
+        AwayOp::End,
+    )
+    .await;
+    assert!(!results.contains_key("local"));
+    assert!(h.mute_all());
     assert!(!state.away.is_away());
     assert!(h.away().unwrap().global.is_none());
     let legacy: wire::AwayState =
@@ -181,16 +190,58 @@ async fn target_away_reports_offline_hosts_and_global_mute_covers_future_session
         .unwrap()
         .get("muteAll")
         .is_none());
-    assert!(h.apply_mac_away(&wire::AwaySet {
+    h.apply_mac_away(&wire::AwaySet {
         client_msg_id: "end".into(),
         on: false,
         note: None,
-        mute_all: Some(false)
-    }));
+        mute_all: Some(false),
+    })
+    .unwrap();
     assert!(matches!(
         state.away.effective(Some("sid:future")),
         Effective::Normal
     ));
+}
+
+#[test]
+fn peer_mute_reports_a_pending_ask_without_changing_host_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = super::super::test_state(dir.path());
+    let h = host(&state);
+    let ask = serde_json::from_value(json!({
+        "message":{"text":"Question"}, "questions":[{"message":"Continue?", "predefinedOptions":[]}],
+        "isMarkdown":false, "source":"Example", "lang":"en"
+    })).unwrap();
+    let (_entry, _rx) = state.registry.create(ask, None);
+    let set = wire::AwaySet {
+        client_msg_id: "mute".into(),
+        on: false,
+        note: None,
+        mute_all: Some(true),
+    };
+    assert_eq!(h.apply_mac_away(&set), Err("pending"));
+    assert!(!h.mute_all());
+}
+
+#[test]
+fn peer_mute_reports_recovery_refusal_instead_of_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = super::super::test_state(dir.path());
+    let runtime = super::super::live_update::Runtime::open_at(
+        &dir.path().join("requests.sqlite3"),
+        &state.registry,
+    )
+    .unwrap();
+    Arc::get_mut(&mut state).unwrap().recovery = Some(runtime);
+    let h = host(&state);
+    let set = wire::AwaySet {
+        client_msg_id: "mute".into(),
+        on: false,
+        note: None,
+        mute_all: Some(true),
+    };
+    assert_eq!(h.apply_mac_away(&set), Err("restoring"));
+    assert!(!h.mute_all());
 }
 
 fn away_since(since_ms: i64) -> wire::AwayState {

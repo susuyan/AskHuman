@@ -2960,6 +2960,7 @@ async fn control_loop_from(
                             gateway.agent_event(crate::ios::gateway::AgentEventInfo {
                                 agent_key: ios_agents::agent_key(kind, &session_id),
                                 event: ios_agents::event_kind(ev),
+                                muted: state.away.is_muted(Some(kind), Some(&session_id)),
                                 failed,
                                 result: state.agents.last_turn_result(kind, &session_id),
                                 started_control,
@@ -3420,6 +3421,21 @@ async fn handle_submit_confirm_recoverable(
         return;
     }
 
+    let muted = |task: &ConfirmTask| {
+        !restoring
+            && state.away.is_muted(
+                AgentKind::parse(&task.agent_kind),
+                Some(&task.agent_session_id),
+            )
+    };
+    let fallback = ServerMsg::ConfirmFallback {
+        reason: ConfirmFallbackReason::NoAvailableChannel,
+    };
+    if muted(&task) {
+        let _ = ipc::write_msg(&mut w, &fallback).await;
+        return;
+    }
+
     // Permission memory auto-allow (spec codex-permission-remember §6): answer from stored
     // shadow rules before engaging any surface. A hit refreshes the rules' rolling retention.
     // Relaxed mode (D52) piggybacks here: an eligible shell request (hook-side verdict on
@@ -3488,6 +3504,10 @@ async fn handle_submit_confirm_recoverable(
         .await
         .unwrap_or(None);
         if let Some((source, detail)) = hit {
+            if muted(&task) {
+                let _ = ipc::write_msg(&mut w, &fallback).await;
+                return;
+            }
             match source {
                 "memory" => log(&format!(
                     "permission memory auto-allow for session {}",
@@ -3524,15 +3544,23 @@ async fn handle_submit_confirm_recoverable(
             .has_active_session(kind, &task.agent_session_id)
             .then(|| task.agent_session_id.clone())
     });
-    let created = match recovery {
-        Some(context) => {
-            state
+    // A mute can arrive during the permission lookup. Keep this check and insertion atomic.
+    let created = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        (!muted(&task)).then(|| match recovery {
+            Some(context) => {
+                state
+                    .registry
+                    .create_confirm_recoverable(task, agent_console_session_id, context)
+            }
+            None => state
                 .registry
-                .create_confirm_recoverable(task, agent_console_session_id, context)
-        }
-        None => state
-            .registry
-            .create_confirm(task, agent_console_session_id),
+                .create_confirm(task, agent_console_session_id),
+        })
+    };
+    let Some(created) = created else {
+        let _ = ipc::write_msg(&mut w, &fallback).await;
+        return;
     };
     let (entry, mut final_rx) = match created {
         Ok(created) => created,
@@ -3570,6 +3598,7 @@ async fn handle_submit_confirm_recoverable(
         entry.coordinator.cancel();
         entry.cancel.notify_waiters();
         state.registry.remove_confirm(&request_id);
+        broadcast_agents_state(state);
         return;
     }
     broadcast_agents_state(state);
@@ -3843,12 +3872,21 @@ async fn run_internal_collab_confirm(
             .has_active_session(kind, &task.agent_session_id)
             .then(|| task.agent_session_id.clone())
     });
-    let (entry, mut final_rx) = state.registry.create_collab_confirm(
-        task,
-        agent_session_title,
-        agent_console_session_id,
-        ttl,
-    )?;
+    let (entry, mut final_rx) = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        if state.away.is_muted(
+            AgentKind::parse(&task.agent_kind),
+            Some(&task.agent_session_id),
+        ) {
+            return Ok(None);
+        }
+        state.registry.create_collab_confirm(
+            task,
+            agent_session_title,
+            agent_console_session_id,
+            ttl,
+        )?
+    };
     drop(admission);
     let request_id = entry.request_id.clone();
     let mut guard = CollabConfirmGuard {
@@ -4006,10 +4044,7 @@ async fn run_internal_collab_confirm(
 /// is the moment the card withdraws itself. Owned notes have already released their Agent, and a thread
 /// question was left by an Agent that went on with its work: showing it says nothing about that Agent.
 fn marks_session_working(auto: bool, from_mcp: bool, native_request_id: Option<&str>) -> bool {
-    auto && !from_mcp
-        && !crate::agents::failure::is_card_id(native_request_id)
-        && !notes::is_note(native_request_id)
-        && !todo_questions::is_card(native_request_id)
+    auto && !from_mcp && !request::is_daemon_card(native_request_id)
 }
 
 /// An Antigravity process's environment only names a conversation. The name becomes the caller's
@@ -4439,6 +4474,22 @@ async fn handle_submit(
     handle_submit_recoverable(task, reader, writer, state, None).await;
 }
 
+/// Rejected identity hints set the PID to zero. Never reconstruct those identities.
+async fn resolve_unbound_caller(
+    task: &mut TaskRequest,
+    walk: impl FnOnce(u32) -> Option<(AgentKind, u32)> + Send + 'static,
+) -> Option<(AgentKind, u32)> {
+    if task.agent_kind.is_some() || task.caller_pid == 0 {
+        return None;
+    }
+    let pid = task.caller_pid;
+    let (kind, pid) = tokio::task::spawn_blocking(move || walk(pid))
+        .await
+        .ok()??;
+    task.agent_kind = Some(kind.as_str().into());
+    Some((kind, pid))
+}
+
 async fn handle_submit_recoverable(
     mut task: TaskRequest,
     mut reader: Reader,
@@ -4446,10 +4497,6 @@ async fn handle_submit_recoverable(
     state: &Arc<ServerState>,
     recovery: Option<Arc<super::recovery::RequestContext>>,
 ) {
-    let admission = match &state.recovery {
-        Some(runtime) => Some(runtime.admit().await),
-        None => None,
-    };
     let from_the_daemon = || {
         recovery
             .as_ref()
@@ -4475,6 +4522,13 @@ async fn handle_submit_recoverable(
         return;
     }
     adopt_antigravity_session_candidate(&mut task, &state.agents);
+    // A process match supplies the mute target, never a trusted session binding.
+    let kind_env = task.agent_kind.as_deref().and_then(AgentKind::parse);
+    let resolved = resolve_unbound_caller(&mut task, crate::agents::detect::walk_any_agent).await;
+    let admission = match &state.recovery {
+        Some(runtime) => Some(runtime.admit().await),
+        None => None,
+    };
     // 性能埋点关联 id（CLI 透传；空=关闭）。daemon 自身启动时无 ASKHUMAN_PERF env，
     // 故各阶段标记一律以本字段非空为开关（见 perf 模块说明）。
     let project = crate::project::for_session(
@@ -4506,22 +4560,13 @@ async fn handle_submit_recoverable(
     // 「自动激活」开启时：每次提问按「工作中」兜底登记会话（无 turn hook 也能驱动入站监听 / 切槽）；
     // 开关关时保持旧行为（仅刷新已追踪会话的活动，尊重「未装 hook = 不追踪」，不污染注册表）。
     let auto = AppConfig::load_without_secrets().channels.auto_activation;
-    // 方案5(b)：家族 + 会话来自 CLI 的 env 探测（即时、零 ps）；进程 pid 改由 daemon 从 `caller_pid`
-    // 异步 walk（见下 spawn_agent_resolve）。这里先用「能即时拿到的」刷新一次（env 有家族+会话 →
-    // 按 session 刷新，pid 此刻通常为 None；旧 CLI 仍可能带 pid），async 完成后再补 pid / MCP 兜底。
-    let kind_env = task.agent_kind.as_deref().and_then(AgentKind::parse);
     let sid_env = task.agent_session_id.clone();
     let from_mcp = task.from_mcp;
     let register_working = marks_session_working(auto, from_mcp, task.native_request_id.as_deref());
     let caller_pid = task.caller_pid;
     let cwd = Some(task.project.clone()).filter(|s| !s.trim().is_empty());
     let changed = match (kind_env, sid_env.clone(), task.agent_pid) {
-        _ if crate::agents::failure::is_card_id(task.native_request_id.as_deref())
-            || notes::is_note(task.native_request_id.as_deref())
-            || todo_questions::is_card(task.native_request_id.as_deref()) =>
-        {
-            false
-        }
+        _ if request::is_daemon_card(task.native_request_id.as_deref()) => false,
         // 有 session_id（shell 工具子进程能从 env 拿到）：按 session 刷新。
         (Some(kind), Some(sid), pid) => {
             // MCP 工具调用不单独创建 lifecycle session；可信的每调用绑定仅用于
@@ -4728,7 +4773,11 @@ async fn handle_submit_recoverable(
         original.is_some(),
     );
     let (entry, mut final_rx, supervised) = match created {
-        Ok(created) => created,
+        Ok(collab::Registration::Muted(task, reply)) => {
+            finish_auto_reply(state, &task, reply, &mut w).await;
+            return;
+        }
+        Ok(collab::Registration::Created(created)) => created,
         Err(error) => {
             log(&format!("cannot register recoverable request: {error}"));
             return;
@@ -4767,11 +4816,11 @@ async fn handle_submit_recoverable(
     .is_err()
     {
         state.registry.remove(&request_id);
+        broadcast_agents_state(state);
         return;
     }
     crate::perf::mark(&perf_id, "dmn.accepted");
-    // 在途请求数 +1：刷新菜单栏状态（待答数 / 图标圆点）。
-    broadcast_tray_state(state);
+    broadcast_agents_state(state);
     collab::record_ask(
         state,
         &entry,
@@ -4780,14 +4829,14 @@ async fn handle_submit_recoverable(
     // /watch：提问创建 → 被关注 agent 可能进入「正在等待你的回答」，即时进卡。
     state.watch.notify.notify_one();
 
-    // Resolve the calling process off the critical path, including for supervised requests.
+    // Complete the process metadata after registration, including for supervised requests.
     let agent_resolution = spawn_agent_resolve(
         entry.clone(),
         state.clone(),
         caller_pid,
         kind_env,
         sid_env,
-        from_mcp,
+        resolved,
         register_working,
         cwd,
     );
@@ -4836,6 +4885,7 @@ async fn handle_submit_recoverable(
             // Remove first so an immediate Agent retry cannot coalesce onto a terminal request.
             // Keep the local Arc alive while every IM task patches its card to the cancelled state.
             state.registry.remove(&request_id);
+            broadcast_agents_state(state);
             collab::record_ask(state, &entry, crate::agents::collab::ActivityStatus::Error);
             let finalized = entry.coordinator.wait_for_finalizers().await;
             log(&format!(
@@ -4879,11 +4929,13 @@ async fn handle_submit_recoverable(
 
     // Deliver to followers before finishing the original connection.
     entry.broadcast_outcome(&outcome);
+    let human_channel = !matches!(
+        entry.coordinator.winner_channel_id().as_deref(),
+        Some("supervisor" | crate::daemon::away::CHANNEL_MUTE)
+    );
     // Replay only answers. A cancellation asks the agent to try again (duplicate-ask-coalescing D6).
     if let Some(key) = session_key.as_ref() {
-        if entry.coordinator.answered()
-            && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor")
-        {
+        if human_channel && entry.coordinator.answered() {
             state.replay.lock().unwrap().put(
                 key,
                 ask_dedup::ReplayEntry {
@@ -4903,8 +4955,7 @@ async fn handle_submit_recoverable(
         state,
         &entry,
         &request_id,
-        auto && probe_policy.follow_active_channel
-            && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor"),
+        auto && probe_policy.follow_active_channel && human_channel,
     )
     .await;
 }
@@ -5152,8 +5203,7 @@ async fn finish_request_bookkeeping(
             crate::agents::collab::ActivityStatus::Error
         },
     );
-    // 在途请求数 -1：刷新菜单栏状态。
-    broadcast_tray_state(state);
+    broadcast_agents_state(state);
     // /watch：答复完结 → 「正在等待你的回答」状态解除，即时进卡。对参与了本次问答的渠道，
     // 清零该渠道订阅的跟底节流：**已被提问卡淹没**的卡在下一次内容变化时立即跟底重发
     // （用户定案：答完能马上在底部看到自己的回答产生的更新）。**不**标记扰动——作答本身
@@ -5887,13 +5937,7 @@ async fn ensure_sl_router(
     }
 }
 
-/// 按当前配置把可用 IM 渠道挂到请求协调器上（与弹窗并行抢答）。返回是否至少挂上一个。
-/// 失败的渠道经 `Warn` 流给 CLI stderr，并记 daemon.log。
-/// 方案5(b)：accept 后**异步**从 `caller_pid` 向上 walk 进程树解析调用方 agent（家族 + pid），完成后
-/// 补刷注册表活动（补 pid / env 判不出家族的 MCP 兜底）并把结果存入 `entry` + 经 `AgentResolved`
-/// 后推弹窗 badge。`kind_env` 为 CLI 经 env 已判出的家族（None=未判出，典型 MCP `env_clear` → `walk_any`
-/// 兜底）。`ps` 游走是阻塞调用，放 blocking 线程；`caller_pid==0`（旧 CLI 不带）则跳过。
-/// 整段不阻塞请求关键路径（弹窗已先 spawn）。
+/// Reuse an early process match or look up the PID of a caller with a known family.
 #[allow(clippy::too_many_arguments)] // args mirror the submit-time hints; grouping adds churn without clarity
 fn spawn_agent_resolve(
     entry: Arc<RequestEntry>,
@@ -5901,7 +5945,7 @@ fn spawn_agent_resolve(
     caller_pid: u32,
     kind_env: Option<AgentKind>,
     sid_env: Option<String>,
-    from_mcp: bool,
+    resolved: Option<(AgentKind, u32)>,
     register_working: bool,
     cwd: Option<String>,
 ) -> Option<tokio::sync::oneshot::Receiver<Option<AgentKind>>> {
@@ -5910,17 +5954,15 @@ fn spawn_agent_resolve(
     }
     let (resolved_tx, resolved_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let resolved = tokio::task::spawn_blocking(move || match kind_env {
-            Some(kind) => {
+        let resolved = match (resolved, kind_env) {
+            (None, Some(kind)) => tokio::task::spawn_blocking(move || {
                 crate::agents::detect::walk_agent_pid(kind, caller_pid).map(|pid| (kind, pid))
-            }
-            // env 判不出家族（典型 MCP，env_clear）：进程树兜底找任意家族 agent 祖先。
-            None if from_mcp => crate::agents::detect::walk_any_agent(caller_pid),
-            None => None,
-        })
-        .await
-        .ok()
-        .flatten();
+            })
+            .await
+            .ok()
+            .flatten(),
+            (resolved, _) => resolved,
+        };
 
         // Unblock IM title construction before the remaining registry/history/Popup side effects.
         let _ = resolved_tx.send(resolved.as_ref().map(|(kind, _)| *kind));
@@ -5963,8 +6005,6 @@ fn spawn_agent_resolve(
         if let Ok(mut slot) = entry.resolved_agent.lock() {
             *slot = Some(resolved.clone());
         }
-        // The pending list now names this request's Agent (an MCP caller's family is only known
-        // from here); tell the menu-bar subscribers, the setup wizard's Agent check among them.
         if changed {
             broadcast_agents_state(&state);
         } else {
@@ -7413,6 +7453,37 @@ mod tests {
             _ = state.shutdown.notified() => panic!("cancelled drain requested shutdown"),
             _ = std::future::ready(()) => {}
         }
+    }
+
+    #[test]
+    fn a_muted_permission_returns_to_the_native_host_before_registration() {
+        use super::*;
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(dir.path());
+        block_on(async {
+            let state = test_state(dir.path());
+            state.draining.store(false, Ordering::SeqCst);
+            let task = request::tests::confirm_task();
+            state.away.apply(
+                &crate::daemon::away::AwayOp::AgentMute {
+                    agent: task.agent_kind.clone(),
+                    muted: true,
+                },
+                1,
+            );
+            let (client, daemon) = tokio::io::duplex(1024);
+            let mut reader = BufReader::new(client);
+            handle_submit_confirm(task, Box::new(tokio::io::empty()), Box::new(daemon), &state)
+                .await;
+            assert!(matches!(
+                ipc::read_msg(&mut reader).await.unwrap(),
+                Some(ServerMsg::ConfirmFallback {
+                    reason: ConfirmFallbackReason::NoAvailableChannel
+                })
+            ));
+            assert!(state.registry.in_flight_confirm_entries().is_empty());
+        });
     }
 
     #[test]

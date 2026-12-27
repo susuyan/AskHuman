@@ -22,6 +22,20 @@ use tokio::sync::Notify;
 pub type GuiSlot = Arc<Mutex<Option<UnboundedSender<ServerMsg>>>>;
 type RequestCleanup = Box<dyn Fn(&RequestEntry) + Send + Sync>;
 
+/// Cards the daemon keeps for the user, without an Agent waiting for an answer.
+pub(super) fn is_daemon_card(id: Option<&str>) -> bool {
+    crate::agents::failure::is_card_id(id)
+        || super::server_impl::notes::is_note(id)
+        || super::server_impl::todo_questions::is_card(id)
+}
+
+/// Target scope for the zero-pending mute gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuteTarget {
+    Host,
+    Agent(AgentKind),
+}
+
 /// 异步解析出的调用方 agent 信息（方案5/b）：daemon 从 `caller_pid` 向上 walk 进程树后填入，
 /// 经 `ServerMsg::AgentResolved` 后推弹窗 badge；helper 连接时若已就绪也会随握手补发（覆盖竞态）。
 #[derive(Clone, Default)]
@@ -1368,6 +1382,90 @@ impl RequestRegistry {
             .count()
     }
 
+    /// Summary of active human-blocking requests that gate one-click host or per-agent mute.
+    /// Excludes async notes, supervised child requests, setup probes, pairing confirmations, and
+    /// terminal requests.
+    pub fn blocking_pending_summary(&self) -> Option<crate::daemon::away::PendingBlocksView> {
+        use crate::daemon::away::{AgentPendingBlock, PendingBlocksView};
+        use std::collections::BTreeMap;
+
+        let mut items: Vec<(u64, String, Option<AgentKind>)> = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .by_id
+                .values()
+                .filter(|entry| {
+                    !entry.is_note
+                        && !entry.request().r#async
+                        && entry.probe.is_none()
+                        && entry.supervised_by.lock().unwrap().is_none()
+                        && !entry.coordinator.is_finalizing()
+                })
+                .map(|entry| (entry.seq, entry.request_id.clone(), entry.agent_family()))
+                .chain(
+                    inner
+                        .confirm_by_id
+                        .values()
+                        .filter(|entry| entry.pairing.is_none() && !entry.coordinator.is_terminal())
+                        .map(|entry| {
+                            (
+                                entry.seq,
+                                entry.request_id.clone(),
+                                AgentKind::parse(&entry.agent_kind),
+                            )
+                        }),
+                )
+                .collect()
+        };
+        if items.is_empty() {
+            return None;
+        }
+        items.sort_by_key(|(seq, _, _)| *seq);
+        let first_request_id = items.first().map(|(_, id, _)| id.clone());
+        let mut by_agent: BTreeMap<String, AgentPendingBlock> = BTreeMap::new();
+        for (_, request_id, kind) in &items {
+            if let Some(kind) = kind {
+                let entry = by_agent
+                    .entry(kind.as_str().to_string())
+                    .or_insert_with(|| AgentPendingBlock {
+                        count: 0,
+                        first_request_id: request_id.clone(),
+                    });
+                entry.count = entry.count.saturating_add(1);
+            }
+        }
+        Some(PendingBlocksView {
+            total: items.len().min(u32::MAX as usize) as u32,
+            first_request_id,
+            by_agent,
+        })
+    }
+
+    /// Zero-pending gate check for host-wide or per-agent mute.
+    pub fn blocking_pending_for(
+        &self,
+        target: MuteTarget,
+    ) -> Option<crate::daemon::away::MuteBlocked> {
+        let summary = self.blocking_pending_summary()?;
+        match target {
+            MuteTarget::Host => Some(crate::daemon::away::MuteBlocked {
+                reason: None,
+                count: summary.total,
+                agents: summary.by_agent.keys().cloned().collect(),
+                first_request_id: summary.first_request_id,
+            }),
+            MuteTarget::Agent(kind) => {
+                let block = summary.by_agent.get(kind.as_str())?;
+                Some(crate::daemon::away::MuteBlocked {
+                    reason: None,
+                    count: block.count,
+                    agents: vec![kind.as_str().to_string()],
+                    first_request_id: Some(block.first_request_id.clone()),
+                })
+            }
+        }
+    }
+
     /// 当前所有在途请求项的快照（供「补推在途」把已发问题补发到新激活的渠道）。
     pub fn in_flight_entries(&self) -> Vec<Arc<RequestEntry>> {
         self.inner.lock().unwrap().by_id.values().cloned().collect()
@@ -1738,7 +1836,7 @@ pub fn preview_of(req: &AskRequest) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::confirm::ActionRole;
     use crate::models::{
@@ -1748,7 +1846,7 @@ mod tests {
     use crate::permission_diff::adapters::{normalize_permission_edit, AdapterOutcome};
     use serde_json::json;
 
-    fn confirm_task() -> ConfirmTask {
+    pub(in crate::daemon) fn confirm_task() -> ConfirmTask {
         let context = [
             "agent",
             "project",
@@ -2015,6 +2113,100 @@ mod tests {
             "agentSessionId": session,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn mute_counts_asks_held_failures_and_permissions_in_registration_order() {
+        use crate::daemon::away::MuteBlocked;
+        let registry = RequestRegistry::new();
+        let (ask, _ask_rx) = registry.create(ask_task(Some("s1"), "Proceed?"), None);
+        let (permission, _permission_rx) = registry.create_confirm(confirm_task(), None).unwrap();
+        let mut failure = ask_task(Some("s2"), "Retry?");
+        failure.native_request_id = Some(crate::agents::failure::card_id(
+            AgentKind::Cursor,
+            "s2",
+            "r",
+        ));
+        let (card, _card_rx) = registry.create(failure, None);
+        assert!(card.held);
+        let summary = registry.blocking_pending_summary().unwrap();
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.first_request_id.as_ref(), Some(&ask.request_id));
+        assert_eq!(summary.by_agent["cursor"].count, 2);
+        assert_eq!(summary.by_agent["cursor"].first_request_id, ask.request_id);
+        assert_eq!(summary.by_agent["claude"].count, 1);
+        assert_eq!(
+            summary.by_agent["claude"].first_request_id,
+            permission.request_id
+        );
+        assert_eq!(
+            registry.blocking_pending_for(MuteTarget::Host),
+            Some(MuteBlocked {
+                reason: None,
+                count: 3,
+                agents: vec!["claude".into(), "cursor".into()],
+                first_request_id: Some(ask.request_id.clone()),
+            })
+        );
+        assert_eq!(
+            registry.blocking_pending_for(MuteTarget::Agent(AgentKind::Cursor)),
+            Some(MuteBlocked {
+                reason: None,
+                count: 2,
+                agents: vec!["cursor".into()],
+                first_request_id: Some(ask.request_id.clone()),
+            })
+        );
+        assert_eq!(
+            registry.blocking_pending_for(MuteTarget::Agent(AgentKind::Codex)),
+            None
+        );
+        registry.remove(&ask.request_id);
+        permission.coordinator.cancel();
+        let remaining = registry.blocking_pending_for(MuteTarget::Host).unwrap();
+        assert_eq!(remaining.count, 1);
+        assert_eq!(remaining.first_request_id.as_ref(), Some(&card.request_id));
+        registry.remove(&card.request_id);
+        assert!(registry.blocking_pending_summary().is_none());
+    }
+
+    #[test]
+    fn mute_ignores_notes_probes_supervised_asks_and_pairing() {
+        use crate::onboarding::probe::ProbeTarget;
+        let registry = RequestRegistry::new();
+        let mut note = ask_task(Some("s1"), "Update");
+        note.r#async = true;
+        let (_pending, _pending_rx) = registry.create(note.clone(), None);
+        note.native_request_id = Some("note/update".into());
+        let (note, _note_rx) = registry.create(note, None);
+        assert!(note.is_note);
+        let (_probe, _probe_rx) = registry.create(setup_probe_task(ProbeTarget::Popup), None);
+        let (child, _child_rx) = registry
+            .create_routed(
+                ask_task(Some("child"), "Review?"),
+                None,
+                None,
+                None,
+                None,
+                Some((AgentKind::Codex, "parent".into())),
+            )
+            .unwrap();
+        let claim = crate::ios::gateway::MacPairingRequest {
+            ticket_id: "ticket".into(),
+            claim_id: "claim".into(),
+            mac_id: "peer".into(),
+            mac_name: "Laptop".into(),
+            sas: "123456".into(),
+            expires_at_ms: crate::perf::now_ms() as i64 + 60_000,
+        };
+        let (_pairing, _pairing_rx) = registry.pairing_approval(&claim, "en").unwrap().unwrap();
+        assert!(registry.blocking_pending_summary().is_none());
+        assert!(registry.blocking_pending_for(MuteTarget::Host).is_none());
+        assert!(registry
+            .blocking_pending_for(MuteTarget::Agent(AgentKind::Cursor))
+            .is_none());
+        child.supervised_by.lock().unwrap().take();
+        assert_eq!(registry.blocking_pending_summary().unwrap().total, 1);
     }
 
     #[test]
@@ -2346,6 +2538,7 @@ mod tests {
         entry
             .coordinator
             .submit(crate::models::ChannelResult::cancel("popup"));
+        assert!(registry.blocking_pending_summary().is_none());
         // 终态已产生：再挂上去就永远等不到结果了（spec duplicate-ask-coalescing D9）。
         assert!(registry
             .try_attach(&key, &entry.coalesce_fingerprint)

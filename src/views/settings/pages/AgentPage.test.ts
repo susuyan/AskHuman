@@ -8,6 +8,7 @@ import { i18n } from "../../../i18n";
 import type { AgentId, AgentModeStatus, AppConfig } from "../../../lib/types";
 import {
   AGENT_DEFINITIONS as AGENTS,
+  agentMuteContext,
   modeStatus,
   sessionTitleContext,
   sessionTitleSettings,
@@ -72,6 +73,7 @@ function settingsContext(id: AgentId, status: AgentModeStatus, piVersionProbing 
     saveAgentCollaborationStyle: vi.fn(),
     retryCollaborationStyle: vi.fn(),
     ...sessionTitleContext(),
+    ...agentMuteContext(),
     AGENTS: [agent],
     modes: ref({ [id]: status } as Record<AgentId, AgentModeStatus>),
     modeReadError: ref<Partial<Record<AgentId, boolean>>>({}),
@@ -179,6 +181,44 @@ describe("AgentPage", () => {
   beforeEach(() => {
     i18n.global.locale.value = "en";
     useSettingsContext.mockReset();
+  });
+
+  it("mutes an integrated Agent beside its mode without changing the integration", async () => {
+    const { wrapper, context } = mountAgent("codex", modeStatus({ mode: "mcp" }), {
+      change: ctx => ctx.pendingHint.mockReturnValue("1 pending request"),
+    });
+    const input = wrapper.get<HTMLInputElement>('#integration-codex input[aria-label="Mute this Agent"]');
+    expect(input.element.closest("label")?.title).toBe("1 pending request");
+    expect(wrapper.find('[data-testid="mute-blocked"]').exists()).toBe(false);
+    await input.setValue(true);
+    expect(context.toggleAgentMute).toHaveBeenCalledExactlyOnceWith("codex");
+    expect(context.setMode).not.toHaveBeenCalled();
+    const off = mountAgent("codex", modeStatus({ mode: "none" }));
+    expect(off.wrapper.find('#integration-codex input').exists()).toBe(false);
+  });
+
+  it("keeps mute available during restoration without offering a request to open", async () => {
+    const { wrapper, context } = mountAgent("claude", modeStatus());
+    context.muteBlocked.value = { message: "Still restoring pending requests. Try again in a moment." };
+    await nextTick();
+    const callout = wrapper.get('[data-testid="mute-blocked"]');
+    expect(callout.find("button").exists()).toBe(false);
+    await wrapper.get('[data-testid="mute-claude"]').setValue(true);
+    expect(context.toggleAgentMute).toHaveBeenCalledExactlyOnceWith("claude");
+  });
+
+  it("keeps the switch off and links to the Agent's pending request", async () => {
+    const { wrapper, context } = mountAgent("claude", modeStatus());
+    context.toggleAgentMute.mockImplementation(() => {
+      context.muteBlocked.value = { message: "Answer 1 pending request before muting.", firstRequestId: "req-1" };
+    });
+    const input = wrapper.get<HTMLInputElement>('#integration-claude input[aria-label="Mute this Agent"]');
+    await input.setValue(true);
+    expect(input.element.checked).toBe(false);
+    const callout = wrapper.get('[data-testid="mute-blocked"]');
+    expect(callout.text()).toContain("Answer 1 pending request before muting.");
+    await callout.get("button").trigger("click");
+    expect(context.openBlockingRequest).toHaveBeenCalledWith("req-1");
   });
 
   describe("the head", () => {

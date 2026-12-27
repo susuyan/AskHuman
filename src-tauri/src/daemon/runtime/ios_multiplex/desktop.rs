@@ -144,6 +144,8 @@ async fn desktop_op(
             operation: crate::daemon::away::AwayOp::SetGlobal { .. }
                 | crate::daemon::away::AwayOp::Start { .. }
                 | crate::daemon::away::AwayOp::End
+                | crate::daemon::away::AwayOp::EndMute { .. }
+                | crate::daemon::away::AwayOp::AgentMute { .. }
                 | crate::daemon::away::AwayOp::Session { .. },
             ..
         }
@@ -487,7 +489,13 @@ pub(crate) async fn apply_remote_away(
                             .map(|a| ipc::AwayResult::Applied(json!(a)))
                             .ok_or("away state unavailable".into())
                     }
-                    AwayOp::Session { .. } => return Err("global operation required".into()),
+                    // AwaySet cannot express a mute-only clear without also ending away mode.
+                    AwayOp::EndMute { .. } => {
+                        return Err("mute-only clear requires the local host".into())
+                    }
+                    AwayOp::Session { .. } | AwayOp::AgentMute { .. } => {
+                        return Err("global operation required".into())
+                    }
                 };
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let key = (host.clone(), id.to_owned());
@@ -503,7 +511,8 @@ pub(crate) async fn apply_remote_away(
                         &host,
                         &wire::AwaySet {
                             on: mode == GlobalMode::Away,
-                            mute_all: Some(mode == GlobalMode::Mute),
+                            mute_all: matches!(op, AwayOp::SetGlobal { .. })
+                                .then_some(mode == GlobalMode::Mute),
                             note,
                             client_msg_id: id.into(),
                         },

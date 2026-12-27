@@ -330,6 +330,8 @@ pub struct AgentEventInfo {
     pub event: AgentEventKind,
     /// The turn ended because of an error (never for a plain stop).
     pub failed: bool,
+    /// Keep the result visible, but suppress failure alerts for a muted turn.
+    pub muted: bool,
     pub result: Option<crate::agents::result::TurnResult>,
     pub started_control: Option<crate::agents::control::StartedControl>,
 }

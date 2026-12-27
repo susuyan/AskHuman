@@ -1,10 +1,15 @@
 // Away mode in the console (docs/specs/special-replies.md D25). Pure helpers: what the sidebar glyphs
 // show, what the per-session "AskHuman" menu offers, and how long away mode has been on.
+import type { Composer } from "vue-i18n";
 import type { ConsoleHost } from "../../lib/desktopV7";
-import type { AwaySessionMode, AwaySessionSetting, AwaySnapshot } from "../../lib/types";
+import type { AwaySessionMode, AwaySessionSetting, AwaySnapshot, MuteBlocked } from "../../lib/types";
 
 /** Nothing set: no banner, no glyphs. */
 export const emptyAway = (): AwaySnapshot => ({ global: null, sessions: [], escalatedWaiting: 0 });
+
+export function muteBlockedMessage(block: MuteBlocked, t: Composer["t"]): string {
+  return block.reason === "restoring" ? t("agentMute.restoring") : t("agentMute.blocked", block.count);
+}
 
 /** The key the daemon uses for a registered Agent session. */
 export const sidKey = (sessionId: string): string => `sid:${sessionId}`;
@@ -90,7 +95,7 @@ export function awayMacs(hosts: readonly ConsoleHost[]): AwayMac[] {
     const raw = host.away as Record<string, unknown>;
     const global =
       raw.global && typeof raw.global === "object" ? (raw.global as Record<string, unknown>) : null;
-    if (!global && raw.on !== true) continue;
+    if (global?.muteAll === true || raw.muteAll === true || (!global && raw.on !== true)) continue;
     const since = global?.sinceMs ?? raw.sinceMs;
     out.push({
       hostId: host.hostId,

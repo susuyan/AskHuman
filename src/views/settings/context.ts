@@ -15,6 +15,7 @@ import type {
 import { useGeneralSettings } from "./useGeneralSettings";
 import { useAboutUpdates } from "./useAboutUpdates";
 import { useIntegration } from "./useIntegration";
+import { useAgentMute } from "./useAgentMute";
 import { useAgentTasks } from "./useAgentTasks";
 import { useChannels } from "./useChannels";
 import { useSettingsSearch } from "./useSearch";
@@ -214,6 +215,7 @@ export function createSettingsContext(embedded?: { address: string; onNavigate: 
   const updates = useAboutUpdates(embedded);
   const tasks = useAgentTasks(core, nav, () => routeAddress(nav.route.value) === "remote/tasks");
   const integration = useIntegration(core, tasks);
+  const mute = useAgentMute(nav.route);
   // Channel state is shown on the remote pages and on the overview, so it is read only while one is open.
   const channelsWatched = computed(
     () => nav.route.value.page === "remote" || nav.route.value.page === "overview",
@@ -316,6 +318,7 @@ export function createSettingsContext(embedded?: { address: string; onNavigate: 
     ...general,
     ...updates,
     ...integration,
+    ...mute,
     ...tasks,
     ...channels,
     ...setup,

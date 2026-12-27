@@ -1,11 +1,11 @@
 // The Agents hub links to shared behavior and individual Agents alongside updates and manual setup.
-import { mount } from "@vue/test-utils";
+import { enableAutoUnmount, mount } from "@vue/test-utils";
 import { ref } from "vue";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n";
 import type { AgentId, AgentModeStatus, AppConfig } from "../../../lib/types";
 import { settings } from "../../setup/setup.testkit";
-import { modeStatus } from "../integration.testkit";
+import { agentMuteContext, modeStatus } from "../integration.testkit";
 import { AGENT_IDS } from "../nav";
 import { AGENT_TITLES } from "../navLabels";
 import AgentsHubPage from "./AgentsHubPage.vue";
@@ -13,6 +13,7 @@ import AgentsHubPage from "./AgentsHubPage.vue";
 const useSettingsContext = vi.hoisted(() => vi.fn());
 
 vi.mock("../context", () => ({ useSettingsContext }));
+enableAutoUnmount(afterEach);
 
 interface Options {
   /** Statuses by Agent; an Agent not named is not integrated. */
@@ -22,6 +23,7 @@ interface Options {
   updateAllBusy?: boolean;
   loading?: boolean;
   piVersionProbing?: boolean;
+  pendingHint?: (id?: AgentId) => string | undefined;
   /** Agents that have a style of their own, as set on their page. */
   ownStyles?: Partial<Record<AgentId, "aligned" | "autonomous" | "custom">>;
 }
@@ -35,6 +37,7 @@ function mountHub(options: Options = {}) {
     base.general.agentCollaborationStyles = { ...base.general.agentCollaborationStyles, [agent]: { style } };
   }
   const context = {
+    ...agentMuteContext(),
     config: ref<AppConfig | null>(base),
     navigate: vi.fn(),
     AGENTS: AGENT_IDS.map((id) => ({ id, title: AGENT_TITLES[id] })),
@@ -60,8 +63,9 @@ function mountHub(options: Options = {}) {
     mcpTomlCopied: ref(false),
     copyMcpExample: vi.fn(),
   };
+  if (options.pendingHint) context.pendingHint.mockImplementation(options.pendingHint);
   useSettingsContext.mockReturnValue(context);
-  const wrapper = mount(AgentsHubPage, { global: { plugins: [i18n] } });
+  const wrapper = mount(AgentsHubPage, { attachTo: document.body, global: { plugins: [i18n] } });
   return { wrapper, context };
 }
 
@@ -80,6 +84,67 @@ describe("AgentsHubPage", () => {
     const { wrapper } = mountHub();
     expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.agents"));
     expect(wrapper.find(".sx-head-sub").exists()).toBe(false);
+  });
+
+  it("mutes this Mac and shows the effective mute on integrated Agents only", async () => {
+    const { wrapper, context } = mountHub({
+      modes: { codex: modeStatus(), cursor: modeStatus() },
+      readErrors: { cursor: true },
+    });
+    const host = wrapper.get<HTMLInputElement>('[data-testid="mute-host"]');
+    expect(host.attributes("aria-label")).toBe("Mute all Agents on this Mac");
+    await host.setValue(true);
+    expect(context.toggleHostMute).toHaveBeenCalledOnce();
+    context.hostMuted.value = true;
+    await wrapper.vm.$nextTick();
+    expect(host.element.checked).toBe(true);
+    expect(pills(rowOf(wrapper, "codex"))).toContain("Muted");
+    const takeover = rowOf(wrapper, "codex").get<HTMLInputElement>("input").element;
+    expect(takeover.checked).toBe(false);
+    expect(takeover.disabled).toBe(true);
+    expect(rowOf(wrapper, "cursor").find("input").exists()).toBe(false);
+    expect(rowOf(wrapper, "claude").find("input").exists()).toBe(false);
+    expect(context.toggleAgentMute).not.toHaveBeenCalled();
+  });
+
+  it("switches takeover from the list without opening the detail page", async () => {
+    const { wrapper, context } = mountHub({
+      modes: { codex: modeStatus() },
+      pendingHint: id => id === "codex" ? "1 pending request" : "2 pending requests",
+    });
+    expect(wrapper.get('[data-testid="mute-host"]').element.closest("label")?.title).toBe("2 pending requests");
+    const input = rowOf(wrapper, "codex").get<HTMLInputElement>('input[type="checkbox"]');
+    expect(input.element.closest("label")?.title).toContain("1 pending request");
+    expect(input.element.checked).toBe(true);
+    await input.trigger("click");
+    expect(context.toggleAgentMute).toHaveBeenCalledExactlyOnceWith("codex");
+    expect(context.navigate).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="mute-blocked"]').exists()).toBe(false);
+    expect(input.element.checked).toBe(true);
+    context.mutedAgents.value.add("codex");
+    await wrapper.vm.$nextTick();
+    expect(input.element.checked).toBe(false);
+    expect(pills(rowOf(wrapper, "codex"))).toContain("Muted");
+    await input.setValue(true);
+    expect(context.toggleAgentMute).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the host switch off on rejection and opens the blocking request", async () => {
+    const { wrapper, context } = mountHub();
+    context.toggleHostMute.mockImplementation(() => {
+      context.muteBlocked.value = { message: "Answer 2 pending requests before muting.", firstRequestId: "req-2" };
+    });
+    const host = wrapper.get<HTMLInputElement>('[data-testid="mute-host"]');
+    await host.setValue(true);
+    expect(host.element.checked).toBe(false);
+    const callout = wrapper.get('[data-testid="mute-blocked"]');
+    expect(callout.text()).toContain("Answer 2 pending requests before muting.");
+    await callout.get("button").trigger("click");
+    expect(context.openBlockingRequest).toHaveBeenCalledWith("req-2");
+    context.toggleHostMute.mockImplementation(() => { context.muteBlocked.value = null; });
+    await host.setValue(true);
+    expect(context.toggleHostMute).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[data-testid="mute-blocked"]').exists()).toBe(false);
   });
 
   describe("the list", () => {
@@ -249,6 +314,7 @@ describe("AgentsHubPage", () => {
     i18n.global.locale.value = "zh";
     const { wrapper } = mountHub({ modes: { cursor: modeStatus({ mode: "cli" }) } });
     expect(wrapper.get("h1").text()).toBe(t("settings.ui.nav.agents"));
+    expect(wrapper.get('[data-testid="mute-host"]').attributes("aria-label")).toBe("静音本机全部 Agent");
     expect(wrapper.get('[data-testid="agents-behavior-row"] .sx-row-label').text()).toBe("行为");
     expect(wrapper.get('[data-testid="agents-behavior-row"] .sx-row-sub').text()).toBe("默认协作风格、Agent 留言与会话标题");
     expect(pills(rowOf(wrapper, "cursor"))).toContain(t("settings.integration.tag.integrated"));

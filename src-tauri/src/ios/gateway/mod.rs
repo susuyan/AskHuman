@@ -187,9 +187,12 @@ pub trait Host: Send + Sync + 'static {
     fn mute_all(&self) -> bool {
         false
     }
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> bool {
+    fn is_muted(&self, _agent_key: &str) -> bool {
+        self.mute_all()
+    }
+    fn apply_mac_away(&self, set: &wire::AwaySet) -> Result<(), &'static str> {
         if set.mute_all.is_some() {
-            return false;
+            return Err("unsupported");
         }
         self.away_apply(&if set.on {
             AwayOp::Start {
@@ -383,9 +386,9 @@ pub trait Host: Send + Sync + 'static {
     async fn session_edit(&self, edit: &wire::SessionEdit) -> wire::SessionEditResult {
         wire::SessionEditResult::refused(edit, "unsupported")
     }
-    /// Applies one away operation a phone asked for; `false` when this host has no away mode.
-    fn away_apply(&self, _op: &crate::daemon::away::AwayOp) -> bool {
-        false
+    /// Return a refusal through the existing phone or peer error channel.
+    fn away_apply(&self, _op: &crate::daemon::away::AwayOp) -> Result<(), &'static str> {
+        Err("unsupported")
     }
 
     /// The projects the todo screen lists (docs/specs/ios-todos.md §6.1).
@@ -2711,8 +2714,13 @@ impl Actor {
     /// Hands the operation to the daemon and tells every live phone what became of it at once,
     /// instead of at the next tick.
     fn apply_away(&mut self, phone_id: &str, message_id: &str, op: &AwayOp) {
-        if !self.host.away_apply(op) {
-            self.send_error(phone_id, message_id, "unsupported_type", None);
+        if let Err(error) = self.host.away_apply(op) {
+            let code = if error == "unsupported" {
+                "unsupported_type"
+            } else {
+                error
+            };
+            self.send_error(phone_id, message_id, code, None);
             return;
         }
         self.tick_away();

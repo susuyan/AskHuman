@@ -146,12 +146,8 @@ fn run_inner(agent: Option<&str>) -> Option<String> {
         );
         return None;
     }
-    // The user turned AskHuman off for this session: leave the agent's own picker alone, like
-    // every other case where the human cannot be asked (`docs/specs/special-replies.md` D6).
-    if session_id
-        .as_deref()
-        .is_some_and(crate::daemon::away::session_muted)
-    {
+    // Leave the native picker in control while muted, even before a session ID is available.
+    if crate::daemon::away::is_muted(Some(host.kind()), session_id.as_deref()) {
         return None;
     }
     let task = crate::ipc::TaskRequest {
@@ -190,11 +186,18 @@ fn run_inner(agent: Option<&str>) -> Option<String> {
 
     let stdout = crate::client::run_ask_capture(task, ANSWER_TIMEOUT)?;
     let reply: Value = serde_json::from_str(stdout.trim()).ok()?;
+    if mute_auto_reply(&reply) {
+        return None;
+    }
     let outcome = outcome(&reply, &prepared, lang);
     Some(match host {
         Host::Claude => render_claude(outcome, &prepared, tool_input),
         Host::Dsh => render_dsh(outcome, &prepared),
     })
+}
+
+fn mute_auto_reply(reply: &Value) -> bool {
+    reply["action"] == "auto_reply" && (reply["channel"] == "mute" || reply["directive"] == "mute")
 }
 
 /// Map the agent's questions onto an AskHuman multi-question card (spec D4/D5).
@@ -784,6 +787,22 @@ mod tests {
             .unwrap();
         assert!(reason.contains("ask again"));
         assert!(!reason.contains("[user_annotations]"));
+    }
+
+    #[test]
+    fn only_a_mute_auto_reply_hands_the_picker_back_to_the_host() {
+        assert!(mute_auto_reply(
+            &json!({"action":"auto_reply","channel":"mute"})
+        ));
+        assert!(mute_auto_reply(
+            &json!({"action":"auto_reply","directive":"mute"})
+        ));
+        assert!(!mute_auto_reply(
+            &json!({"action":"auto_reply","channel":"away"})
+        ));
+        assert!(!mute_auto_reply(
+            &json!({"action":"answer","directive":"mute"})
+        ));
     }
 
     #[test]

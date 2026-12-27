@@ -1993,6 +1993,7 @@ mod tests {
                 }),
                 sessions: Vec::new(),
                 escalated_waiting: 1,
+                ..Default::default()
             }),
             mac_peers: Vec::new(),
             popup_host_adopted: false,
@@ -2583,6 +2584,11 @@ mod tests {
                 note: Some("lunch".into()),
             },
             AwayOp::End,
+            AwayOp::EndMute { all_agents: true },
+            AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
             AwayOp::Session {
                 session_key: "sid:abc".into(),
                 setting: SessionSetting::Mute,

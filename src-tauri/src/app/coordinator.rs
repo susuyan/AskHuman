@@ -491,10 +491,11 @@ impl Coordinator {
             notes_allowed,
             result.annotations.len(),
         );
-        let source = self
-            .interjection_source
-            .get()
-            .filter(|_| result.action == ChannelAction::Send && request.recovery.is_some());
+        let source = self.interjection_source.get().filter(|_| {
+            result.action == ChannelAction::Send
+                && result.source_channel_id != crate::daemon::away::CHANNEL_MUTE
+                && request.recovery.is_some()
+        });
         let (interjection_ids, entries): (Vec<_>, Vec<_>) = source
             .map(|s| s.snapshot(restored_interjection_ids.as_deref()))
             .unwrap_or_default()
@@ -753,7 +754,30 @@ impl Coordinator {
         }
         // Render once (images and annotated PNG copies are written once) and record history.
         let (mut outcome, image_paths, materialized_attachments) =
-            super::render_result(&request, &result, Some(&self.project), self.lang);
+            if result.source_channel_id == crate::daemon::away::CHANNEL_MUTE {
+                // A muted supervisor handoff already has a waiting caller and a saved decision.
+                let text = result
+                    .answers
+                    .first()
+                    .and_then(|a| a.user_input.as_deref())
+                    .unwrap_or_default();
+                let stdout = if request.output_format == crate::models::OutputFormat::Json {
+                    crate::cli::output::auto_reply_json(&result.source_channel_id, text)
+                } else {
+                    crate::cli::output::auto_reply_output(text)
+                };
+                (
+                    RenderOutcome {
+                        stdout,
+                        stderr: None,
+                        exit_code: 0,
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                )
+            } else {
+                super::render_result(&request, &result, Some(&self.project), self.lang)
+            };
         if let Some(label) = attribution.filter(|_| outcome.exit_code == 0) {
             if request.output_format == crate::models::OutputFormat::Json {
                 // The normal handoff renderer always emits text. Use the same answer JSON as ask.

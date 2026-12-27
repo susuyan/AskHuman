@@ -50,9 +50,11 @@ import type {
   AgentKind,
   AgentRecord,
   SupervisorInboxItem,
+  AwayOp,
   AwaySessionSetting,
   AwaySnapshot,
   ImageAttachment,
+  MuteBlocked,
 } from "../lib/types";
 import { treeParentId, withAncestors } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
@@ -83,7 +85,7 @@ import {
   type DesktopV7Event,
   type RemoteTranscriptPage,
 } from "../lib/desktopV7";
-import { awayMacs, emptyAway, glyphModes, ownMode, sessionChoices, sidKey } from "./console/away";
+import { awayMacs, emptyAway, glyphModes, muteBlockedMessage, ownMode, sessionChoices, sidKey } from "./console/away";
 import {
   basename,
   compareProjectGroups,
@@ -94,7 +96,7 @@ import {
   UNKNOWN_PROJECT_KEY,
 } from "./console/model";
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 // Keep the body at its final size and leave the header controls usable while a pane loads.
 const paneAttempt = ref(0);
@@ -220,12 +222,26 @@ function onSendStateChange(key: string, state: ComposerSendState | null) {
 // The picture arrives with every snapshot frame (`away-updated`); the cached value covers the time
 // before the first frame.
 const away = ref<AwaySnapshot>(emptyAway());
+const hostMuted = computed(() => !!away.value.global?.muteAll);
+const globalAway = computed(() => hostMuted.value ? null : away.value.global ?? null);
+const mutedAgents = computed(() => away.value.mutedAgents ?? []);
+const muteTitle = computed(() => hostMuted.value
+  ? t("console.away.muteBannerTitle")
+  : t("console.away.mutedAgents", {
+      agents: mutedAgents.value.map(({ agent }) => kindLabel(agent)).join(locale.value === "zh" ? "、" : ", "),
+    }));
+const muteBlocked = ref<MuteBlocked | null>(null);
 const awayGlyphs = computed(() => glyphModes(away.value));
 const selOwnMode = computed(() => (sel.value && !isRemoteSel.value ? ownMode(away.value, sel.value.sessionId) : null));
 // The per-session AskHuman setting is made in the header's menu; the list row says when it is not the usual one.
 const canSetAway = computed(() => !!sel.value && !isRemoteSel.value && sel.value.state !== "ended");
-const selAwayChoices = computed(() => sessionChoices(selOwnMode.value, !!away.value.global));
+const selAwayChoices = computed(() => sessionChoices(selOwnMode.value, !!globalAway.value));
 const crossAwayScope = ref<string>("allOnline");
+const menuScope = computed(() => hasRemoteHosts.value ? crossAwayScope.value : "local");
+const pendingMuteHint = computed(() => {
+  const count = away.value.pendingBlocks?.total;
+  return menuScope.value === "local" && count ? t("agentMute.pending", count) : undefined;
+});
 const crossAwayBusy = ref(false);
 const crossAwayNote = ref("");
 const crossAwayMenuOpen = ref(false);
@@ -242,7 +258,9 @@ function formatAwayResults(results: Record<string, AwayResult>, ending = false):
   for (const [id, res] of Object.entries(results)) {
     if (res.status === "applied") applied.push(labelFor(id));
     else if (res.status === "offline") offline.push(labelFor(id));
-    else failed.push(`${labelFor(id)} (${res.state})`);
+    else if (res.status === "blocked") {
+      if (id !== "local") failed.push(`${labelFor(id)} (${muteBlockedMessage(res.state, t)})`);
+    } else failed.push(`${labelFor(id)} (${res.state})`);
   }
   const parts: string[] = [];
   if (applied.length) parts.push(t("console.away.mixedApplied", { applied: applied.join(", ") }));
@@ -255,20 +273,40 @@ function formatAwayResults(results: Record<string, AwayResult>, ending = false):
   return parts.join(" · ");
 }
 
+async function applyLocalAway(operations: AwayOp[]) {
+  if (crossAwayBusy.value) return;
+  crossAwayBusy.value = true;
+  crossAwayNote.value = "";
+  muteBlocked.value = null;
+  // Each reply is a full snapshot. Apply the changes in order so the last reply includes them all.
+  for (const op of operations) {
+    const gen = ++awayMutationGen;
+    try {
+      const snapshot = await awayApply(op);
+      if (gen === awayMutationGen) away.value = snapshot;
+      muteBlocked.value = snapshot.blocked ?? null;
+    } catch (err) {
+      showConsoleNotice(String(err), "warn");
+    }
+  }
+  crossAwayBusy.value = false;
+}
+
+function resumeTakeover() {
+  return applyLocalAway(hostMuted.value
+    ? [{ op: "endMute", allAgents: false }]
+    : mutedAgents.value.map(({ agent }) => ({ op: "agentMute", agent, muted: false })));
+}
+
 async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: string): Promise<void> {
   crossAwayMenuOpen.value = false;
-  const scopeId = scopeOverride ?? crossAwayScope.value;
-  if (!v7Client) {
-    if (mode === "off") await onAwayEnd();
-    else {
-      try {
-        away.value = await awayApply({ op: "setGlobal", mode, note: null });
-      } catch (err) {
-        console.warn("away apply failed", err);
-      }
-    }
-    return;
+  if (crossAwayBusy.value) return;
+  const scopeId = scopeOverride ?? menuScope.value;
+  if (!v7Client || scopeId === "local") {
+    if (mode === "off" && hostMuted.value) return resumeTakeover();
+    return applyLocalAway([{ op: "setGlobal", mode }]);
   }
+  muteBlocked.value = null;
   const gen = ++awayMutationGen;
   const opId = crypto.randomUUID();
   const scope =
@@ -307,13 +345,14 @@ async function applyCrossMacAway(mode: "away" | "mute" | "off", scopeOverride?: 
     crossAwayNote.value =
       scopeId === "allAway" && !failedSome ? "" : formatAwayResults(results, scopeId === "allAway");
     const localRes = results.local;
+    if (localRes?.status === "blocked") muteBlocked.value = localRes.state;
     if (localRes?.status === "applied" && localRes.state && typeof localRes.state === "object") {
       away.value = localRes.state as AwaySnapshot;
     }
   } catch (err) {
     if (gen === awayMutationGen) crossAwayNote.value = String(err);
   } finally {
-    if (gen === awayMutationGen) crossAwayBusy.value = false;
+    crossAwayBusy.value = false;
   }
 }
 
@@ -336,13 +375,7 @@ async function onAwayEnd(): Promise<void> {
     await applyCrossMacAway("off", "allAway");
     return;
   }
-  const gen = ++awayMutationGen;
-  try {
-    const next = await awayApply({ op: "end" });
-    if (gen === awayMutationGen) away.value = next;
-  } catch (err) {
-    console.warn("away end failed", err);
-  }
+  await applyLocalAway([{ op: "end" }]);
 }
 
 function onAwayRecord(): void {
@@ -942,6 +975,10 @@ async function onGoAnswer(a: AgentRecord): Promise<void> {
     a.hostId && a.hostId !== "local"
       ? `remote-origin:${a.hostId}:${a.waitingRequestId}`
       : a.waitingRequestId;
+  await openRequest(target);
+}
+
+async function openRequest(target: string) {
   try {
     await focusRequest(target);
   } catch (err) {
@@ -1733,6 +1770,7 @@ onMounted(() => {
     }),
     subscribe<AwaySnapshot>("away-updated", ({ payload }) => {
       away.value = payload ?? emptyAway();
+      muteBlocked.value = null;
     }),
     subscribe<AgentDetailFrame>("agent-detail", ({ payload }) => onDetail(payload)),
     subscribe<{
@@ -1822,24 +1860,25 @@ onBeforeUnmount(() => {
         :macs="macOptions"
         :new-task-supported="newTaskSupported"
         :new-task-active="paneMode === 'newtask'"
-        :away-scope="hasRemoteHosts"
+        away-scope
         @new-task="onNewTask"
         @toggle="sidebarOpen = false"
         @away-scope="crossAwayMenuOpen = !crossAwayMenuOpen"
       />
-      <!-- Where away mode or muting applies, when more than one Mac is paired. -->
       <div v-if="crossAwayMenuOpen" class="ws-pop" data-testid="cross-away-menu">
-        <label class="ws-pop-label" for="cross-away-scope">{{ t("console.away.scopeLabel") }}</label>
-        <select id="cross-away-scope" v-model="crossAwayScope" class="ws-pop-select" data-testid="cross-away-scope">
-          <option value="allOnline">{{ t("console.away.scopeAllOnline") }}</option>
-          <option value="local">{{ t("console.away.scopeLocal") }}</option>
-          <option v-for="host in remoteHosts" :key="host.hostId" :value="host.hostId">
-            {{ host.hostName || host.hostId }}{{ host.online ? "" : ` (${t("console.macs.offline")})` }}
-          </option>
-        </select>
+        <template v-if="hasRemoteHosts">
+          <label class="ws-pop-label" for="cross-away-scope">{{ t("console.away.scopeLabel") }}</label>
+          <select id="cross-away-scope" v-model="crossAwayScope" class="ws-pop-select" data-testid="cross-away-scope">
+            <option value="allOnline">{{ t("console.away.scopeAllOnline") }}</option>
+            <option value="local">{{ t("console.away.scopeLocal") }}</option>
+            <option v-for="host in remoteHosts" :key="host.hostId" :value="host.hostId">
+              {{ host.hostName || host.hostId }}{{ host.online ? "" : ` (${t("console.macs.offline")})` }}
+            </option>
+          </select>
+        </template>
         <div class="ws-pop-actions">
           <button type="button" :disabled="crossAwayBusy" data-away-action="away" @click="applyCrossMacAway('away')">{{ t("console.away.modeAway") }}</button>
-          <button type="button" :disabled="crossAwayBusy" data-away-action="mute" @click="applyCrossMacAway('mute')">{{ t("console.away.modeMute") }}</button>
+          <button type="button" :disabled="crossAwayBusy" :title="pendingMuteHint" data-away-action="mute" @click="applyCrossMacAway('mute')">{{ t("console.away.modeMute") }}</button>
           <button type="button" :disabled="crossAwayBusy" data-away-action="off" @click="applyCrossMacAway('off')">{{ t("console.away.modeOff") }}</button>
         </div>
       </div>
@@ -1925,10 +1964,25 @@ onBeforeUnmount(() => {
       :aria-hidden="paneMode === 'newtask' ? 'true' : undefined"
       :inert="paneMode === 'newtask'"
     >
+      <div v-if="hostMuted || mutedAgents.length" class="ws-notice" role="status" data-testid="mute-banner">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 3l18 18M9.5 4.5A6 6 0 0 1 18 10q0 3 1 5M6.5 6.5Q6 8 6 10q0 5-3 7h14M10 20a2.5 2.5 0 0 0 4 0" />
+        </svg>
+        <span>{{ muteTitle }}</span>
+        <button type="button" class="ws-btn" :disabled="crossAwayBusy" @click="resumeTakeover">
+          {{ t(hostMuted ? "console.away.resume" : "console.away.resumeAll") }}
+        </button>
+      </div>
+      <div v-if="muteBlocked" class="ws-notice warn" role="status" data-testid="mute-blocked">
+        <span>{{ muteBlockedMessage(muteBlocked, t) }}</span>
+        <button v-if="muteBlocked.firstRequestId" type="button" class="ws-btn" @click="openRequest(muteBlocked.firstRequestId)">
+          {{ t("agentMute.openPending") }}
+        </button>
+      </div>
       <template v-if="!isLoading && !isEmpty">
         <AwayBanner
-          v-if="away.global || awayMacList.length > 0"
-          :global="away.global ?? null"
+          v-if="globalAway || awayMacList.length > 0"
+          :global="globalAway"
           :macs="awayMacList"
           :waiting="away.escalatedWaiting"
           :now-ms="nowMs"

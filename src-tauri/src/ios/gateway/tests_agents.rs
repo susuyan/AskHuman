@@ -25,6 +25,7 @@ fn event(agent_key: &str, event: AgentEventKind, failed: bool) -> AgentEventInfo
         agent_key: agent_key.into(),
         event,
         failed,
+        muted: false,
         result: (event == AgentEventKind::TurnEnd).then(|| crate::agents::result::TurnResult {
             notify: None,
             source: None,
@@ -420,6 +421,34 @@ async fn activity_during_the_quiet_period_cancels_done() {
     fx.gateway
         .agent_event(event("claude:s1", AgentEventKind::Activity, false));
     assert!(!phone.gets(t::FOLLOW_EVENT, 5 * SECOND).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn muted_failure_still_updates_the_agent_without_a_follow_banner() {
+    let (fx, mut phone) = with_agent().await;
+    phone.send(&follow("claude:s1", true)).await;
+    phone.recv(t::FOLLOW_STATE).await;
+    phone.clear_queue();
+    let mut end = turn_end(true);
+    end.muted = true;
+    fx.gateway.agent_event(end);
+    let delta: wire::AgentsDelta = phone.recv_body(t::AGENTS_DELTA).await;
+    assert!(delta.upsert[0].last_turn_failed);
+    assert!(!phone.gets(t::FOLLOW_EVENT, SECOND).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn mute_drops_a_failure_push_that_was_waiting_for_idle() {
+    let (fx, _phone) = away_follower().await;
+    fx.host.set_alert_after(900);
+    fx.host.touch_input();
+    fx.gateway.agent_event(turn_end(true));
+    tokio::time::sleep(MINUTE).await;
+    fx.host
+        .muted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(16 * MINUTE).await;
+    assert_eq!(fx.pusher.count(), 0);
 }
 
 #[tokio::test(start_paused = true)]

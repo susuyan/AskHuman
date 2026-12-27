@@ -387,7 +387,9 @@ describe("the quick-reply menu", () => {
       await trigger(wrapper).trigger("click");
       await choose(wrapper, "mute");
       expect(bar(wrapper).find(".qr-bar-label").text()).toBe("Stop using AskHuman in this session");
-      expect(bar(wrapper).find(".qr-bar-text").text()).toContain("permission approvals and error notices stay");
+      expect(bar(wrapper).find(".qr-bar-text").text()).toBe(
+        "AskHuman stops showing questions, permission approvals, and error confirmations.",
+      );
       expect(bar(wrapper).find(".qr-scope").exists()).toBe(false);
       expect(bar(wrapper).find(".qr-note").exists()).toBe(false);
       expect(primary(wrapper).text()).toContain("Send and turn off");

@@ -13,7 +13,7 @@
 //!   daemon, the popup directive, the tray and the CLI share (`AwayOp`).
 //!
 //! Hooks run in short-lived processes and must not touch the daemon on their hot path, so the
-//! mute check they need reads the state file directly (`session_muted`).
+//! mute check they need reads the state file directly (`is_muted`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agents::AgentKind;
 use crate::i18n::Lang;
 use crate::ipc::TaskRequest;
 use crate::paths;
@@ -104,6 +105,15 @@ pub struct SessionEntry {
     pub last_seen_ms: u64,
 }
 
+/// One per-agent mute entry stored in `away.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMuteEntry {
+    pub since_ms: u64,
+    #[serde(default)]
+    pub replies: u32,
+}
+
 /// Everything that is persisted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +122,9 @@ pub struct AwayState {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global: Option<GlobalAway>,
+    /// Keyed by `AgentKind::as_str()` (`codex`, `antigravity`, ...).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub muted_agents: BTreeMap<String, AgentMuteEntry>,
     /// Keyed by session key (`sid:<agent session id>` or `mcp:<instance id>`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sessions: BTreeMap<String, SessionEntry>,
@@ -140,11 +153,16 @@ pub enum Effective {
 }
 
 impl AwayState {
-    /// Mute beats away, a session entry beats the global switch (spec N1: mute > away > normal).
-    pub fn effective(&self, key: Option<&str>) -> Effective {
+    /// Precedence: host global mute > per-agent mute > session override > global away > normal.
+    pub fn effective_for(&self, kind: Option<AgentKind>, key: Option<&str>) -> Effective {
         if let Some(global) = self.global.as_ref().filter(|g| g.mute_all) {
             return Effective::Mute {
                 since_ms: global.since_ms,
+            };
+        }
+        if let Some(entry) = kind.and_then(|k| self.muted_agents.get(k.as_str())) {
+            return Effective::Mute {
+                since_ms: entry.since_ms,
             };
         }
         if let Some(entry) = key.and_then(|k| self.sessions.get(k)) {
@@ -170,6 +188,20 @@ impl AwayState {
         }
     }
 
+    /// Compatibility entry point for callers that have only a session key.
+    #[allow(dead_code)]
+    pub fn effective(&self, key: Option<&str>) -> Effective {
+        self.effective_for(None, key)
+    }
+
+    pub fn is_global_muted(&self) -> bool {
+        self.global.as_ref().is_some_and(|g| g.mute_all)
+    }
+
+    pub fn is_agent_muted(&self, kind: AgentKind) -> bool {
+        self.muted_agents.contains_key(kind.as_str())
+    }
+
     /// True while the global switch or any session's own "away" setting is on.
     pub fn any_away(&self) -> bool {
         self.global.as_ref().is_some_and(|g| !g.mute_all)
@@ -181,7 +213,7 @@ impl AwayState {
 
     /// True when any part of the state would change how a question is handled.
     pub fn is_idle(&self) -> bool {
-        self.global.is_none() && self.sessions.is_empty()
+        self.global.is_none() && self.muted_agents.is_empty() && self.sessions.is_empty()
     }
 }
 
@@ -224,6 +256,11 @@ pub enum AwayOp {
     },
     /// Turn global away off.
     End,
+    /// Clear host mute without changing away mode or session overrides.
+    EndMute {
+        #[serde(default)]
+        all_agents: bool,
+    },
     /// Set or clear one session's override.
     Session {
         session_key: String,
@@ -231,6 +268,8 @@ pub enum AwayOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// Mute or unmute all sessions of one Agent family on this host.
+    AgentMute { agent: String, muted: bool },
 }
 
 pub use crate::models::EscalationReason;
@@ -341,6 +380,7 @@ pub enum Verdict {
 /// The facts of one question the engine needs.
 #[derive(Debug, Clone, Copy)]
 pub struct AskFacts<'a> {
+    pub agent_kind: Option<AgentKind>,
     pub session_key: Option<&'a str>,
     pub whats_next: bool,
     pub is_async: bool,
@@ -350,6 +390,48 @@ pub struct AskFacts<'a> {
     /// What the project's todo queue offers an Agent at a task boundary; read only for a whats-next
     /// question, the only kind whose away reply says it.
     pub todo_offer: Option<crate::todos::Offer>,
+}
+
+/// One muted Agent family shown by desktop and mobile surfaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MutedAgentView {
+    pub agent: String,
+    pub since_ms: u64,
+    #[serde(default)]
+    pub replies: u32,
+}
+
+/// Blocking pending human requests owned by one Agent family.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPendingBlock {
+    pub count: u32,
+    pub first_request_id: String,
+}
+
+/// Summary of active blocking human requests that gate one-click mute.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingBlocksView {
+    pub total: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_agent: BTreeMap<String, AgentPendingBlock>,
+}
+
+/// Rejection payload returned when zero-pending mute gate blocks a mute operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuteBlocked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_request_id: Option<String>,
 }
 
 /// The effective setting of one session as shown by the surfaces.
@@ -385,6 +467,14 @@ pub struct GlobalView {
 pub struct AwaySnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global: Option<GlobalView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted_agents: Vec<MutedAgentView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configured_agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_blocks: Option<PendingBlocksView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<MuteBlocked>,
     #[serde(default)]
     pub sessions: Vec<SessionView>,
     /// Escalated questions waiting for an answer; filled in by the daemon from its registry.
@@ -402,6 +492,18 @@ impl AwaySnapshot {
                 replies: g.replies,
                 replies_by_session: g.replies_by_session.clone(),
             }),
+            muted_agents: state
+                .muted_agents
+                .iter()
+                .map(|(agent, entry)| MutedAgentView {
+                    agent: agent.clone(),
+                    since_ms: entry.since_ms,
+                    replies: entry.replies,
+                })
+                .collect(),
+            configured_agents: Vec::new(),
+            pending_blocks: None,
+            blocked: None,
             sessions: state
                 .sessions
                 .iter()
@@ -422,6 +524,21 @@ impl AwaySnapshot {
         self.global.as_ref().is_some_and(|g| !g.mute_all)
     }
 
+    /// True while host-wide mute is active.
+    pub fn is_global_muted(&self) -> bool {
+        self.global.as_ref().is_some_and(|g| g.mute_all)
+    }
+
+    /// True while one Agent family is muted on its own.
+    pub fn is_agent_muted(&self, agent: &str) -> bool {
+        self.muted_agents.iter().any(|entry| entry.agent == agent)
+    }
+
+    /// True while either host-wide mute or at least one Agent family mute is active.
+    pub fn has_any_mute(&self) -> bool {
+        self.is_global_muted() || !self.muted_agents.is_empty()
+    }
+
     /// True while the global switch is on or at least one session is away on its own (mute is not
     /// away mode): the desktop capsule and the welcome-back reminder exist for exactly this.
     pub fn any_away(&self) -> bool {
@@ -429,9 +546,13 @@ impl AwaySnapshot {
             || self.sessions.iter().any(|s| s.mode == SessionMode::Away)
     }
 
-    /// True when neither the global switch nor any session override is set: nothing to show.
+    /// Both tray and console frames must keep the controls even when no mode is active.
     pub fn is_empty(&self) -> bool {
-        self.global.is_none() && self.sessions.is_empty()
+        self.global.is_none()
+            && self.muted_agents.is_empty()
+            && self.sessions.is_empty()
+            && self.configured_agents.is_empty()
+            && self.pending_blocks.is_none()
     }
 
     /// The override of one session (`None` = it follows the global switch).
@@ -467,12 +588,11 @@ pub fn session_key_of(task: &TaskRequest) -> Option<String> {
     pick(&task.mcp_instance_id).map(|id| format!("mcp:{id}"))
 }
 
-/// Whether this request is an Agent's own AskHuman question (the only kind the engine acts on).
+/// Whether this request is an Agent's own AskHuman question, eligible for away mode.
 ///
 /// CLI, MCP and the Claude `AskUserQuestion` takeover carry no native request id; every other
 /// source that reaches the daemon as a task is daemon-owned or native (failure and recheck cards,
-/// Codex Desktop questions, development relays) and is never intercepted, and neither are Stop
-/// confirmations (spec D5).
+/// Codex Desktop questions, development relays). Native prompts can still fall back on mute.
 pub fn is_agent_ask(task: &TaskRequest) -> bool {
     task.popup_kind() == crate::ipc::PopupRequestKind::Ask
         && task.message.development.is_none()
@@ -621,12 +741,18 @@ impl Inner {
                     .is_some_and(|armed| now_ms.saturating_sub(armed) <= REQUESTED_ASK_TTL_MS)
             });
 
-        match self.state.effective(key) {
+        match self.state.effective_for(facts.agent_kind, key) {
             Effective::Normal => (Verdict::Deliver, changed),
             Effective::Mute { .. } => {
                 // Mute wins over everything, escalation included (spec N1).
                 if let Some(global) = self.state.global.as_mut().filter(|g| g.mute_all) {
                     global.replies = global.replies.saturating_add(1);
+                    changed = true;
+                } else if let Some(entry) = facts
+                    .agent_kind
+                    .and_then(|k| self.state.muted_agents.get_mut(k.as_str()))
+                {
+                    entry.replies = entry.replies.saturating_add(1);
                     changed = true;
                 } else if let Some(entry) = key.and_then(|k| self.state.sessions.get_mut(k)) {
                     entry.replies = entry.replies.saturating_add(1);
@@ -710,6 +836,18 @@ impl Inner {
     fn apply(&mut self, op: &AwayOp, now_ms: u64) -> (bool, Option<String>) {
         match op {
             AwayOp::State => (false, None),
+            AwayOp::Start { .. } | AwayOp::End if self.state.is_global_muted() => (false, None),
+            AwayOp::EndMute { all_agents } => {
+                let host = self.state.is_global_muted();
+                if host {
+                    self.state.global = None;
+                }
+                let agents = *all_agents && !self.state.muted_agents.is_empty();
+                if agents {
+                    self.state.muted_agents.clear();
+                }
+                (host || agents, None)
+            }
             AwayOp::Start { note }
             | AwayOp::SetGlobal {
                 mode: GlobalMode::Away | GlobalMode::Mute,
@@ -825,6 +963,27 @@ impl Inner {
                     unmuted,
                 )
             }
+            AwayOp::AgentMute { agent, muted } => {
+                let Some(kind) = AgentKind::parse(agent) else {
+                    return (false, None);
+                };
+                let key = kind.as_str();
+                if *muted {
+                    if self.state.muted_agents.contains_key(key) {
+                        return (false, None);
+                    }
+                    self.state.muted_agents.insert(
+                        key.to_string(),
+                        AgentMuteEntry {
+                            since_ms: now_ms,
+                            replies: 0,
+                        },
+                    );
+                    (true, None)
+                } else {
+                    (self.state.muted_agents.remove(key).is_some(), None)
+                }
+            }
         }
     }
 }
@@ -882,11 +1041,25 @@ impl AwayEngine {
     /// Convenience for a task: derives the facts and applies the exemptions of `is_agent_ask`.
     pub fn judge_task(&self, task: &TaskRequest, now_ms: u64) -> Verdict {
         if !is_agent_ask(task) {
+            // A native prompt can cross a mute change between the bridge and the daemon.
+            let native = task.native_request_id.as_deref();
+            if native.is_some()
+                && task.agent_kind.as_deref().and_then(AgentKind::parse) == Some(AgentKind::Codex)
+                && !super::request::is_daemon_card(native)
+                && crate::onboarding::probe::parse_probe_id(native).is_none()
+                && self.is_muted(Some(AgentKind::Codex), task.agent_session_id.as_deref())
+            {
+                return Verdict::Reply(AutoReply {
+                    kind: AutoKind::Mute,
+                    text: guidance(AutoKind::Mute, false, None, Lang::resolve(&task.lang)),
+                });
+            }
             return Verdict::Deliver;
         }
         let key = session_key_of(task);
         self.judge(
             &AskFacts {
+                agent_kind: task.agent_kind.as_deref().and_then(AgentKind::parse),
                 session_key: key.as_deref(),
                 whats_next: task.whats_next,
                 is_async: task.r#async,
@@ -937,6 +1110,22 @@ impl AwayEngine {
     /// Whether the global switch or any session's own setting is "away".
     pub fn any_away(&self) -> bool {
         self.inner.lock().unwrap().state.any_away()
+    }
+
+    /// In-memory mute check for daemon hot paths (host global mute, per-agent mute, or session mute).
+    pub fn is_muted(&self, kind: Option<AgentKind>, session_id: Option<&str>) -> bool {
+        let key = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sid_key);
+        matches!(
+            self.inner
+                .lock()
+                .unwrap()
+                .state
+                .effective_for(kind, key.as_deref()),
+            Effective::Mute { .. }
+        )
     }
 
     /// The user asked this session to ask them: its next question is delivered (spec N2).
@@ -1046,8 +1235,25 @@ fn write_state_file_at(path: &Path, state: &AwayState) {
     }
 }
 
-/// Hook helper: has the user turned AskHuman off for this Agent session? Reads the state file on
-/// demand because hooks must not wait for the daemon.
+/// Hook helper: is AskHuman muted for this host, Agent family, or session?
+/// Reads `state/away.json` directly so hooks never wait on the daemon and fail open if missing.
+pub fn is_muted(kind: Option<AgentKind>, session_id: Option<&str>) -> bool {
+    is_muted_at(&paths::away_file(), kind, session_id)
+}
+
+pub fn is_muted_at(path: &Path, kind: Option<AgentKind>, session_id: Option<&str>) -> bool {
+    let key = session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sid_key);
+    matches!(
+        read_state_file_at(path).effective_for(kind, key.as_deref()),
+        Effective::Mute { .. }
+    )
+}
+
+/// Compatibility entry point for hooks that can only identify a session.
+#[allow(dead_code)]
 pub fn session_muted(session_id: &str) -> bool {
     session_muted_at(&paths::away_file(), session_id)
 }
@@ -1057,10 +1263,7 @@ pub fn session_muted_at(path: &Path, session_id: &str) -> bool {
     if session_id.is_empty() {
         return false;
     }
-    matches!(
-        read_state_file_at(path).effective(Some(&sid_key(session_id))),
-        Effective::Mute { .. }
-    )
+    is_muted_at(path, None, Some(session_id))
 }
 
 #[cfg(test)]
@@ -1073,6 +1276,7 @@ mod tests {
 
     fn facts<'a>(key: Option<&'a str>) -> AskFacts<'a> {
         AskFacts {
+            agent_kind: None,
             session_key: key,
             whats_next: false,
             is_async: false,
@@ -1661,6 +1865,170 @@ mod tests {
     }
 
     #[test]
+    fn configured_agents_keep_the_frame_without_enabling_away() {
+        let snapshot = AwaySnapshot {
+            configured_agents: vec!["codex".into()],
+            ..Default::default()
+        };
+        assert!(!snapshot.is_empty());
+        assert!(!snapshot.any_away());
+        assert!(!snapshot.has_any_mute());
+    }
+
+    #[test]
+    fn agent_mutes_survive_a_restart_and_ending_either_global_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("away.json");
+        std::fs::write(&path, r#"{"version":1,"global":{"sinceMs":1}}"#).unwrap();
+        let old = read_state_file_at(&path);
+        assert!(old.any_away());
+        assert!(old.muted_agents.is_empty());
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("mutedAgents")
+            .is_none());
+
+        let engine = AwayEngine::load_from(&path);
+        let mute = |muted| AwayOp::AgentMute {
+            agent: "codex".into(),
+            muted,
+        };
+        assert!(engine.apply(&mute(true), 2).changed);
+        assert!(!engine.apply(&mute(true), 3).changed);
+        engine.apply(&AwayOp::End, 4);
+        assert!(read_state_file_at(&path).is_agent_muted(AgentKind::Codex));
+        engine.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            5,
+        );
+        assert!(!engine.apply(&AwayOp::End, 6).changed);
+        assert!(!engine.apply(&AwayOp::Start { note: None }, 6).changed);
+        assert!(engine.snapshot().is_global_muted());
+        assert!(
+            engine
+                .apply(&AwayOp::EndMute { all_agents: false }, 6)
+                .changed
+        );
+        let reloaded = AwayEngine::load_from(&path);
+        assert_eq!(reloaded.snapshot(), engine.snapshot());
+        assert!(!reloaded.any_away());
+        assert_eq!(reloaded.snapshot().muted_agents[0].since_ms, 2);
+        assert!(reloaded.apply(&mute(false), 7).changed);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn host_and_agent_mutes_take_precedence_over_session_overrides() {
+        let mut inner = Inner::new(AwayState::default());
+        let codex = Some(AgentKind::Codex);
+        let key = Some("sid:a");
+        assert_eq!(inner.state.effective_for(codex, key), Effective::Normal);
+        inner.apply(&AwayOp::Start { note: None }, 1);
+        assert!(matches!(
+            inner.state.effective_for(codex, key),
+            Effective::Away {
+                scope: Scope::Global,
+                ..
+            }
+        ));
+        inner.apply(
+            &AwayOp::Session {
+                session_key: "sid:a".into(),
+                setting: SessionSetting::Normal,
+                note: None,
+            },
+            2,
+        );
+        assert_eq!(inner.state.effective_for(codex, key), Effective::Normal);
+        inner.apply(
+            &AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+            3,
+        );
+        assert_eq!(
+            inner.state.effective_for(codex, key),
+            Effective::Mute { since_ms: 3 }
+        );
+        assert_eq!(
+            inner.state.effective_for(Some(AgentKind::Claude), key),
+            Effective::Normal
+        );
+        inner.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            4,
+        );
+        assert_eq!(
+            inner.state.effective_for(codex, key),
+            Effective::Mute { since_ms: 4 }
+        );
+    }
+
+    #[test]
+    fn hooks_recognize_host_and_agent_mutes_before_a_session_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("away.json");
+        let engine = AwayEngine::load_from(&path);
+        engine.apply(
+            &AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+            1,
+        );
+        for sid in [None, Some(""), Some("  ")] {
+            assert!(is_muted_at(&path, Some(AgentKind::Codex), sid));
+            assert!(!is_muted_at(&path, Some(AgentKind::Claude), sid));
+            assert!(!is_muted_at(&path, None, sid));
+        }
+        engine.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            2,
+        );
+        assert!(is_muted_at(&path, None, Some("")));
+        assert!(is_muted_at(&path, None, None));
+    }
+
+    #[test]
+    fn judge_task_uses_the_agent_even_without_a_session_and_counts_only_the_winning_mute() {
+        let e = engine();
+        let mut task = sample_task();
+        e.apply(
+            &AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+            1,
+        );
+        task.agent_kind = Some("antigravity".into());
+        assert_eq!(e.judge_task(&task, 2), Verdict::Deliver);
+        task.agent_kind = Some("codex".into());
+        task.escalation_reason = Some("Needs review".into());
+        assert!(matches!(e.judge_task(&task, 3), Verdict::Reply(r) if r.kind == AutoKind::Mute));
+        e.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            4,
+        );
+        assert!(matches!(e.judge_task(&task, 5), Verdict::Reply(r) if r.kind == AutoKind::Mute));
+        let snapshot = e.snapshot();
+        assert_eq!(snapshot.global.unwrap().replies, 1);
+        assert_eq!(snapshot.muted_agents[0].replies, 1);
+    }
+
+    #[test]
     fn an_idle_state_leaves_no_file_behind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("away.json");
@@ -1711,6 +2079,8 @@ mod tests {
         assert_eq!(back, op);
         let start: AwayOp = serde_json::from_str(r#"{"op":"start"}"#).unwrap();
         assert_eq!(start, AwayOp::Start { note: None });
+        let end_mute: AwayOp = serde_json::from_str(r#"{"op":"endMute"}"#).unwrap();
+        assert_eq!(end_mute, AwayOp::EndMute { all_agents: false });
     }
 
     #[test]
@@ -1723,6 +2093,26 @@ mod tests {
         assert_eq!(session_key_of(&task).as_deref(), Some("sid:abc"));
         task.agent_session_id = Some("   ".to_string());
         assert_eq!(session_key_of(&task).as_deref(), Some("mcp:inst"));
+    }
+
+    #[test]
+    fn native_codex_questions_stay_native_if_mute_wins_the_race() {
+        let e = engine();
+        let mut task = sample_task();
+        task.agent_kind = Some("codex".into());
+        task.native_request_id = Some("desktop:1".into());
+        start(&e, 1);
+        assert_eq!(e.judge_task(&task, 2), Verdict::Deliver);
+        e.apply(
+            &AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+            3,
+        );
+        assert!(matches!(e.judge_task(&task, 4), Verdict::Reply(r) if r.kind == AutoKind::Mute));
+        task.native_request_id = Some("note/update".into());
+        assert_eq!(e.judge_task(&task, 5), Verdict::Deliver);
     }
 
     #[test]

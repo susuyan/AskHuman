@@ -62,7 +62,13 @@ pub fn run(args: &[String]) {
         super::session_info::capture_hook(kind, input, &env);
     }
     let output = match event {
-        "session-start" => session_start_output(kind, mode(kind), input.as_ref()),
+        "session-start" => session_start_output(
+            kind,
+            mode(kind),
+            input.as_ref(),
+            &session_id,
+            &SessionStartEnv::real(),
+        ),
         "pre-tool-use" => pre_tool_output(kind, input.as_ref(), &env),
         _ => None,
     };
@@ -83,12 +89,43 @@ fn mode(kind: AgentKind) -> Mode {
     })
 }
 
-fn session_start_output(kind: AgentKind, mode: Mode, input: Option<&Value>) -> Option<String> {
+fn session_start_output(
+    kind: AgentKind,
+    mode: Mode,
+    input: Option<&Value>,
+    session_id: &str,
+    env: &SessionStartEnv<'_>,
+) -> Option<String> {
+    let input = input?;
+    if mode == Mode::None {
+        return None;
+    }
+    if kind == AgentKind::Codex {
+        let source = delegated::session_start_source(input);
+        if !env.probes.allowed() {
+            if let Some(signal) =
+                delegated::classify_session_start(env.probes, &source, session_id, input)
+            {
+                if !session_id.is_empty() {
+                    env.probes.write_marker(session_id, signal);
+                }
+                (env.audit)(kind, "suppressed", signal.reason(), session_id);
+                return None;
+            }
+        }
+        if !session_id.is_empty() {
+            env.probes.clear_marker(session_id);
+        }
+    }
+    if (env.muted)(kind, session_id) {
+        (env.audit)(kind, "suppressed", "muted", session_id);
+        return None;
+    }
     match kind {
         // The DeepSeek Harness plugin reports a `compact` start through the same payload and
         // injects the returned context itself.
-        AgentKind::Claude | AgentKind::Dsh => compact_recovery_output(mode, input?),
-        AgentKind::Codex => codex_session_start(mode, input?, &CodexEnv::real()),
+        AgentKind::Claude | AgentKind::Dsh => compact_recovery_output(mode, input),
+        AgentKind::Codex => codex_session_start(mode, input, session_id, env),
         _ => None,
     }
 }
@@ -117,18 +154,19 @@ fn context_output(additional_context: &str) -> String {
     .to_string()
 }
 
-/// Everything the Codex SessionStart flow reads from the outside world, so the flow itself is
+/// Everything the SessionStart flow reads from the outside world, so the flow itself is
 /// testable without a process table, a Codex home, or the user's configuration.
-struct CodexEnv<'a> {
+struct SessionStartEnv<'a> {
     probes: &'a dyn Probes,
+    muted: &'a dyn Fn(AgentKind, &str) -> bool,
     /// `~/.codex/AGENTS.md` still carries the legacy managed block (not migrated yet).
     legacy_block: &'a dyn Fn() -> bool,
     /// `(mcp, compact)` → the protocol text and its marker.
     protocol: &'a dyn Fn(bool, bool) -> crate::prompts::CodexProtocol,
     /// Whether the rollout at the path already carries the marker since its last compaction.
     injected_before: &'a dyn Fn(&Path, &str) -> bool,
-    /// `(action, reason, session_id)` → `askhuman_guard` audit line.
-    audit: &'a dyn Fn(&'static str, &str, &str),
+    /// `(kind, action, reason, session_id)` → `askhuman_guard` audit line.
+    audit: &'a dyn Fn(AgentKind, &'static str, &str, &str),
 }
 
 fn codex_has_legacy_block() -> bool {
@@ -143,10 +181,11 @@ fn codex_has_legacy_block() -> bool {
     crate::integrations::codex_protocol::has_legacy_block()
 }
 
-impl CodexEnv<'static> {
+impl SessionStartEnv<'static> {
     fn real() -> Self {
         Self {
             probes: &delegated::System,
+            muted: &|kind, sid| crate::daemon::away::is_muted(Some(kind), Some(sid)),
             legacy_block: &codex_has_legacy_block,
             protocol: &crate::prompts::codex_protocol,
             injected_before: &injected_since_last_compaction,
@@ -155,13 +194,17 @@ impl CodexEnv<'static> {
     }
 }
 
-fn audit_protocol_hook(action: &'static str, reason: &str, session_id: &str) {
+fn audit_protocol_hook(kind: AgentKind, action: &'static str, reason: &str, session_id: &str) {
     crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
-        component: "protocol_hook",
+        component: if reason == "muted" {
+            "context_recovery"
+        } else {
+            "protocol_hook"
+        },
         action,
         reason,
         tool: None,
-        agent: Some("codex"),
+        agent: Some(kind.as_str()),
         thread_source: None,
         session_id: (!session_id.is_empty()).then_some(session_id),
         thread_id: None,
@@ -169,42 +212,29 @@ fn audit_protocol_hook(action: &'static str, reason: &str, session_id: &str) {
     });
 }
 
-/// Codex SessionStart: classify the run, then deliver the protocol.
+/// Inject the Codex protocol after delegated markers and mute have been checked.
 ///
-/// * A delegated run (`codex exec` / `review`, ephemeral threads, recognized app-server clients)
-///   gets a marker file and **no output**, so it behaves as if AskHuman were not integrated;
-///   anything else clears a stale marker.
 /// * While the legacy AGENTS.md block still delivers the protocol, only the post-compaction
 ///   sentence is emitted (the old behavior); migration removes the block.
 /// * `resume` / `fork` replay history that may already contain this exact injection, so they skip
 ///   it when the rollout carries the marker; `startup`, `clear`, and `compact` always inject
 ///   (compaction drops the earlier injection).
-fn codex_session_start(mode: Mode, input: &Value, env: &CodexEnv<'_>) -> Option<String> {
-    if mode == Mode::None {
-        return None;
-    }
+fn codex_session_start(
+    mode: Mode,
+    input: &Value,
+    session_id: &str,
+    env: &SessionStartEnv<'_>,
+) -> Option<String> {
     let source = delegated::session_start_source(input);
-    let session_id = delegated::session_id_of(input).unwrap_or_default();
-
-    if !env.probes.allowed() {
-        if let Some(signal) =
-            delegated::classify_session_start(env.probes, &source, &session_id, input)
-        {
-            if !session_id.is_empty() {
-                env.probes.write_marker(&session_id, signal);
-            }
-            (env.audit)("suppressed", signal.reason(), &session_id);
-            return None;
-        }
-    }
-    if !session_id.is_empty() {
-        env.probes.clear_marker(&session_id);
-    }
-
     let compact = source == "compact";
     let mcp = mode == Mode::Mcp;
     if (env.legacy_block)() {
-        (env.audit)("passed", "codex_protocol_legacy_block", &session_id);
+        (env.audit)(
+            AgentKind::Codex,
+            "passed",
+            "codex_protocol_legacy_block",
+            session_id,
+        );
         if !compact {
             return None;
         }
@@ -220,12 +250,22 @@ fn codex_session_start(mode: Mode, input: &Value, env: &CodexEnv<'_>) -> Option<
     if matches!(source.as_str(), "resume" | "fork") {
         if let Some(path) = transcript_path(input) {
             if (env.injected_before)(Path::new(path), &protocol.needle) {
-                (env.audit)("passed", "codex_protocol_already_injected", &session_id);
+                (env.audit)(
+                    AgentKind::Codex,
+                    "passed",
+                    "codex_protocol_already_injected",
+                    session_id,
+                );
                 return None;
             }
         }
     }
-    (env.audit)("passed", "codex_protocol_injected", &session_id);
+    (env.audit)(
+        AgentKind::Codex,
+        "passed",
+        "codex_protocol_injected",
+        session_id,
+    );
     Some(context_output(&protocol.text))
 }
 
@@ -568,6 +608,7 @@ fn session_id_from_hook(
 
 #[cfg(test)]
 mod tests {
+    use super::codex_flow_tests::Harness;
     use super::*;
     use serde_json::json;
 
@@ -652,13 +693,19 @@ mod tests {
     #[test]
     fn claude_compact_prompt_strictly_follows_selected_mode() {
         let input = json!({"source": "compact"});
-        let cli = session_start_output(AgentKind::Claude, Mode::Cli, Some(&input)).unwrap();
+        let cli = Harness::default()
+            .run_for(AgentKind::Claude, Mode::Cli, Some(&input))
+            .unwrap();
         assert!(cli.contains("AskHuman --show-last"));
         assert!(!cli.contains("MCP `show_last`"));
-        let mcp = session_start_output(AgentKind::Claude, Mode::Mcp, Some(&input)).unwrap();
+        let mcp = Harness::default()
+            .run_for(AgentKind::Claude, Mode::Mcp, Some(&input))
+            .unwrap();
         assert!(mcp.contains("MCP `show_last`"));
         assert!(!mcp.contains("AskHuman --show-last"));
-        assert!(session_start_output(AgentKind::Claude, Mode::None, Some(&input)).is_none());
+        assert!(Harness::default()
+            .run_for(AgentKind::Claude, Mode::None, Some(&input))
+            .is_none());
     }
 
     #[test]
@@ -668,25 +715,35 @@ mod tests {
             json!({"session_start_source": "compact"}),
             json!({"sessionStartSource": "Compact"}),
         ] {
-            assert!(session_start_output(AgentKind::Claude, Mode::Cli, Some(&input)).is_some());
+            assert!(Harness::default()
+                .run_for(AgentKind::Claude, Mode::Cli, Some(&input))
+                .is_some());
         }
         for input in [
             json!({}),
             json!({"source": "startup"}),
             json!({"source": 1}),
         ] {
-            assert!(session_start_output(AgentKind::Claude, Mode::Cli, Some(&input)).is_none());
+            assert!(Harness::default()
+                .run_for(AgentKind::Claude, Mode::Cli, Some(&input))
+                .is_none());
         }
         for kind in [AgentKind::Cursor, AgentKind::Grok, AgentKind::Pi] {
             assert!(
-                session_start_output(kind, Mode::Mcp, Some(&json!({"source":"compact"}))).is_none(),
+                Harness::default()
+                    .run_for(kind, Mode::Mcp, Some(&json!({"source":"compact"})))
+                    .is_none(),
                 "{kind:?}"
             );
         }
-        assert!(session_start_output(AgentKind::Claude, Mode::Cli, None).is_none());
+        assert!(Harness::default()
+            .run_for(AgentKind::Claude, Mode::Cli, None)
+            .is_none());
         // Codex needs its stdin input to know the source; without it nothing is emitted. (Codex
-        // with input is covered through `CodexEnv` below, never against the real environment.)
-        assert!(session_start_output(AgentKind::Codex, Mode::Cli, None).is_none());
+        // with input is covered through `SessionStartEnv` below, never against the real environment.)
+        assert!(Harness::default()
+            .run_for(AgentKind::Codex, Mode::Cli, None)
+            .is_none());
     }
 
     #[test]
@@ -947,8 +1004,9 @@ mod codex_flow_tests {
     }
 
     #[derive(Default)]
-    struct Harness {
+    pub(super) struct Harness {
         probes: FakeProbes,
+        muted: bool,
         legacy_block: bool,
         already_injected: bool,
         dedupe_checks: RefCell<Vec<(PathBuf, String)>>,
@@ -957,6 +1015,15 @@ mod codex_flow_tests {
 
     impl Harness {
         fn run(&self, mode: Mode, input: Value) -> Option<String> {
+            self.run_for(AgentKind::Codex, mode, Some(&input))
+        }
+
+        pub(super) fn run_for(
+            &self,
+            kind: AgentKind,
+            mode: Mode,
+            input: Option<&Value>,
+        ) -> Option<String> {
             let legacy = || self.legacy_block;
             let protocol = |mcp: bool, compact: bool| crate::prompts::CodexProtocol {
                 needle: format!(
@@ -975,19 +1042,21 @@ mod codex_flow_tests {
                     .push((path.to_path_buf(), needle.to_string()));
                 self.already_injected
             };
-            let audit = |action: &'static str, reason: &str, session: &str| {
+            let audit = |_: AgentKind, action: &'static str, reason: &str, session: &str| {
                 self.audits
                     .borrow_mut()
                     .push((action.into(), reason.into(), session.into()));
             };
-            let env = CodexEnv {
+            let env = SessionStartEnv {
                 probes: &self.probes,
+                muted: &|_, _| self.muted,
                 legacy_block: &legacy,
                 protocol: &protocol,
                 injected_before: &injected,
                 audit: &audit,
             };
-            codex_session_start(mode, &input, &env)
+            let sid = super::super::report::resolve_session_id(kind, &HashMap::new(), input);
+            session_start_output(kind, mode, input, &sid, &env)
         }
 
         fn context(&self, mode: Mode, input: Value) -> Option<String> {
@@ -1027,6 +1096,56 @@ mod codex_flow_tests {
         assert!(harness.probes.written.borrow().is_empty());
         assert!(harness.probes.cleared.borrow().is_empty());
         assert!(harness.audits.borrow().is_empty());
+    }
+
+    #[test]
+    fn muted_codex_skips_protocol_injection_even_without_a_session_id() {
+        let harness = Harness {
+            muted: true,
+            ..Harness::default()
+        };
+        assert!(harness.run(Mode::Mcp, input("startup")).is_none());
+        assert!(harness
+            .run(Mode::Cli, json!({"source":"compact"}))
+            .is_none());
+        assert_eq!(
+            harness.audits.borrow().as_slice(),
+            &[
+                ("suppressed".into(), "muted".into(), "sess-1".into()),
+                ("suppressed".into(), "muted".into(), String::new()),
+            ]
+        );
+        assert_eq!(harness.probes.cleared.borrow().as_slice(), ["sess-1"]);
+    }
+
+    #[test]
+    fn muted_delegated_codex_still_writes_its_marker() {
+        let harness = Harness {
+            muted: true,
+            probes: FakeProbes {
+                exec: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(harness.run(Mode::Cli, input("startup")).is_none());
+        assert_eq!(
+            harness.probes.written.borrow().as_slice(),
+            [("sess-1".to_string(), Signal::ExecProcess)]
+        );
+    }
+
+    #[test]
+    fn muted_compaction_skips_recovery_for_claude_and_dsh() {
+        let harness = Harness {
+            muted: true,
+            ..Harness::default()
+        };
+        for kind in [AgentKind::Claude, AgentKind::Dsh] {
+            assert!(harness
+                .run_for(kind, Mode::Cli, Some(&input("compact")))
+                .is_none());
+        }
     }
 
     #[test]

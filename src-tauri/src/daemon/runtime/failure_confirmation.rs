@@ -586,6 +586,11 @@ fn current(state: &ServerState, kind: AgentKind, sid: &str, result: &str) -> boo
         })
 }
 
+// Lifecycle observers still track failed turns while muted. Only card delivery is disabled.
+fn card_enabled(state: &ServerState, kind: AgentKind, sid: &str) -> bool {
+    !state.away.is_muted(Some(kind), Some(sid)) && enabled(kind, sid)
+}
+
 pub(super) fn enabled(kind: AgentKind, sid: &str) -> bool {
     if !crate::development::session::requires_test_profile() {
         return crate::integrations::agent_stop::active_in_current_mode(kind);
@@ -686,7 +691,7 @@ pub(super) fn observe(state: &Arc<ServerState>, kind: AgentKind, sid: &str, even
     if !owes_card(&state.failure_confirmations, kind, sid, &result) {
         return;
     }
-    if !enabled(kind, sid)
+    if !card_enabled(state, kind, sid)
         || !crate::development::session::native_binding_allowed(kind, sid)
         || kind == AgentKind::Codex && crate::agents::delegated::marker_silenced(sid).is_some()
         || crate::agents::external_host::marker_silenced(kind, sid).is_some()
@@ -745,7 +750,7 @@ pub(super) fn restore(state: &Arc<ServerState>) {
             .agents
             .last_turn_result(kind, &sid)
             .filter(|r| r.id == result && r.outcome.needs_attention())
-            .filter(|r| enabled(kind, &sid) && current(state, kind, &sid, &r.id));
+            .filter(|r| card_enabled(state, kind, &sid) && current(state, kind, &sid, &r.id));
         match card {
             Some(card) => start_card(state, kind, &sid, card),
             None => {
@@ -790,7 +795,7 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
             }
             if now_ms() >= deadline_ms
                 || !current(&state, kind, &sid, &result.id)
-                || !enabled(kind, &sid)
+                || !card_enabled(&state, kind, &sid)
             {
                 break;
             }
@@ -918,7 +923,11 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                         tokio::time::sleep(Duration::from_millis(250)).await;
                     }
                 }
-                if let Some(delivery) = delivery {
+                // A session can be muted while the card waits behind another question.
+                if state.away.is_muted(Some(kind), Some(&sid)) {
+                    return None;
+                }
+                Some(if let Some(delivery) = delivery {
                     let (outcome, handle) = crate::client::recovery::run_owned_observed(
                         delivery,
                         super::super::recovery::Task::Ask(Box::new(task)),
@@ -937,14 +946,14 @@ fn start_card(state: &Arc<ServerState>, kind: AgentKind, sid: &str, result: Turn
                 } else {
                     let (stdout, code) = crate::client::internal_ask(task, &accepted).await;
                     (stdout, code, None)
-                }
+                })
             };
             let answer = tokio::select! {
                 _ = cancel.notified() => None,
-                answer = tokio::time::timeout(Duration::from_millis(deadline_ms.saturating_sub(now_ms()).max(1)), ask) => answer.ok(),
+                answer = tokio::time::timeout(Duration::from_millis(deadline_ms.saturating_sub(now_ms()).max(1)), ask) => answer.ok().flatten(),
                 _ = async { loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
-                    if state.closing.load(Ordering::SeqCst) || !current(&state, kind, &sid, &result.id) || !enabled(kind, &sid) { break; }
+                    if state.closing.load(Ordering::SeqCst) || !current(&state, kind, &sid, &result.id) || !card_enabled(&state, kind, &sid) { break; }
                 }} => None,
             };
             if let Some(info) = info.filter(|i| !i.relay) {
@@ -1427,6 +1436,39 @@ mod tests {
             );
         }
         registry.last_turn_result(AgentKind::Codex, sid).unwrap()
+    }
+
+    #[test]
+    fn muted_failures_are_handled_without_scheduling_a_card() {
+        use crate::daemon::away::{AwayOp, GlobalMode, SessionSetting};
+        for op in [
+            AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+            AwayOp::Session {
+                session_key: "sid:s".into(),
+                setting: SessionSetting::Mute,
+                note: None,
+            },
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = test_state(dir.path());
+            state.away.apply(&op, 1);
+            let result = poll_failed_turn(&state.agents, "s", "turn");
+            observe(&state, AgentKind::Codex, "s", LifecycleEvent::TurnEnd);
+            assert_eq!(state.failure_confirmations.saved_count(), 0);
+            assert!(!owes_card(
+                &state.failure_confirmations,
+                AgentKind::Codex,
+                "s",
+                &result
+            ));
+        }
     }
 
     #[test]

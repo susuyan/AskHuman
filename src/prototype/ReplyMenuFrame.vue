@@ -162,7 +162,7 @@ onBeforeUnmount(() => observer?.disconnect());
             <path d="m2 2 20 20" />
           </svg>
           <span class="rp-bar-label">本会话不再使用 AskHuman</span>
-          <span class="rp-bar-text">Agent 不再向你提问，权限审批与出错通知除外</span>
+          <span class="rp-bar-text">{{ $t("popup.quickReply.armed.muteText") }}</span>
         </template>
         <button class="rp-bar-close" type="button" title="取消" aria-label="取消" @click="armed = null">
           <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">

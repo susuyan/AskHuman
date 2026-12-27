@@ -17,6 +17,7 @@ pub mod image_writer;
 pub mod install_check;
 pub mod ios_cmd;
 pub mod ios_guide;
+mod mute_cmd;
 pub mod output;
 pub mod popup_cmd;
 pub mod setup_cmd;
@@ -132,6 +133,10 @@ fn is_bare_status(args: &[String], from_mcp: impl FnOnce() -> bool) -> bool {
     matches!(args, [word] if word.eq_ignore_ascii_case("status")) && !from_mcp()
 }
 
+fn is_mute_command(args: &[String], from_mcp: impl FnOnce() -> bool) -> bool {
+    matches!(args, [word, ..] if word == "mute") && !from_mcp()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum ShowLastArgs {
     Help,
@@ -237,6 +242,15 @@ fn is_settings_place(arg: &str) -> bool {
         Some(("general", "preference-sync")) => true,
         Some(_) => false,
     }
+}
+
+fn print_general_help(lang: Lang) {
+    print_line(&help::help_text(lang, notes_on(), collab_on()));
+    print_line(&cfgio::t(
+        lang,
+        "  mute help               Show how to mute this host or one Agent",
+        "  mute help               查看如何静音本机或单个 Agent",
+    ));
 }
 
 /// Prints what `AskHuman help …` asks for and exits with success. Nothing here reaches the daemon or
@@ -374,7 +388,7 @@ pub fn dispatch() {
             "{}\n",
             i18n::tr(lang, "cli.seeAgentHelp").replace("{prog}", &help::program_name())
         );
-        print_line(&help::help_text(lang, notes_on(), collab_on()));
+        print_general_help(lang);
         // A person at a terminal who has not connected any Agent yet gets one line pointing to
         // `setup`; an Agent's call (no terminal) never sees it. The exit code stays 1.
         setup_cmd::print_welcome_if_due(lang);
@@ -386,11 +400,21 @@ pub fn dispatch() {
     // "help" to them (docs/specs/ask-call-shapes.md D19). Like `AskHuman -q todo`, `AskHuman -q help`
     // asks a question that really is that word.
     if let Some(request) = help::help_request(&argv[1..], || caller_context().from_mcp) {
+        if argv
+            .get(2)
+            .is_some_and(|word| word.eq_ignore_ascii_case("mute"))
+        {
+            print_line(&mute_cmd::usage(lang));
+            exit(0);
+        }
         run_help_request(request, lang);
     }
     if is_bare_status(&argv[1..], || caller_context().from_mcp) {
         eprintln!("{}", i18n::tr(lang, "cli.bareStatus"));
         exit(1);
+    }
+    if is_mute_command(&argv[1..], || caller_context().from_mcp) {
+        mute_cmd::dispatch(&argv[2..], lang);
     }
 
     match argv[1].as_str() {
@@ -481,7 +505,7 @@ pub fn dispatch() {
             }
         }
         "--help" | "-h" => {
-            print_line(&help::help_text(lang, notes_on(), collab_on()));
+            print_general_help(lang);
             exit(0);
         }
         "--version" | "-v" => {
@@ -1537,6 +1561,17 @@ mod tests {
         for flag in ["-m", "--message", "--no-reply", "--async"] {
             assert!(is_ask_leading_flag(flag), "{flag}");
         }
+    }
+
+    #[test]
+    fn mute_is_a_positional_message_in_mcp_asks() {
+        for args in [
+            vec!["mute".into()],
+            vec!["mute".into(), "-q".into(), "Continue?".into()],
+        ] {
+            assert!(!is_mute_command(&args, || true));
+        }
+        assert!(is_mute_command(&["mute".into(), "on".into()], || false));
     }
 
     #[test]

@@ -642,9 +642,9 @@ impl Actor {
             }
             return;
         }
-        let ok = self.host.apply_mac_away(&set);
+        let error = self.host.apply_mac_away(&set).err();
         self.tick_away();
-        let body = self.mac_away_reply(&set.client_msg_id, (!ok).then_some("unsupported"));
+        let body = self.mac_away_reply(&set.client_msg_id, error);
         self.store.journal_finish(
             &set.client_msg_id,
             crate::ios::store::JournalResult {

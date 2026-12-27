@@ -113,10 +113,13 @@ pub fn run(agent: Option<&str>) -> Option<String> {
         );
         return None;
     }
+    if suppress_muted_permission(agent, &perm_sid, &input) {
+        return None;
+    }
     // A delegated Codex run has no human behind it: answer nothing so Codex applies its own
     // approval handling, exactly as if AskHuman were not integrated.
     if let Some(reason) = delegated_silence(agent, &input, &crate::agents::delegated::silenced) {
-        audit_silenced_permission(&input, &reason);
+        audit_silenced_permission(agent, &input, &reason);
         return None;
     }
     let parsed = match parse_permission(agent, &input)? {
@@ -150,14 +153,22 @@ fn delegated_silence(
     silenced(&session_id, Some(input))
 }
 
-fn audit_silenced_permission(input: &Value, reason: &str) {
+fn suppress_muted_permission(agent: Agent, sid: &str, input: &Value) -> bool {
+    if !crate::daemon::away::is_muted(Some(agent.kind()), (!sid.is_empty()).then_some(sid)) {
+        return false;
+    }
+    audit_silenced_permission(agent, input, "muted");
+    true
+}
+
+fn audit_silenced_permission(agent: Agent, input: &Value, reason: &str) {
     let session_id = crate::agents::delegated::session_id_of(input);
     crate::daemon::lifecycle::log_guard_audit(crate::daemon::lifecycle::GuardAudit {
         component: "permission_hook",
         action: "suppressed",
         reason,
         tool: None,
-        agent: Some("codex"),
+        agent: Some(agent.id()),
         thread_source: None,
         session_id: session_id.as_deref(),
         thread_id: None,
@@ -1025,6 +1036,49 @@ mod tests {
             decoded["hookSpecificOutput"]["decision"]["message"],
             "The user denied this permission request via AskHuman. Reason: line 1\n\"line 2\""
         );
+    }
+
+    #[test]
+    fn permission_mute_respects_session_overrides_and_works_without_a_session() {
+        use crate::daemon::away::{AwayEngine, AwayOp, GlobalMode, SessionSetting};
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_isolated_target(dir.path());
+        let engine = AwayEngine::load();
+        engine.apply(
+            &AwayOp::AgentMute {
+                agent: "codex".into(),
+                muted: true,
+            },
+            1,
+        );
+        assert!(suppress_muted_permission(Agent::Codex, "", &json!({})));
+        assert!(!suppress_muted_permission(
+            Agent::Claude,
+            "s1",
+            &input(Agent::Claude)
+        ));
+        engine.apply(
+            &AwayOp::Session {
+                session_key: "sid:s1".into(),
+                setting: SessionSetting::Mute,
+                note: None,
+            },
+            2,
+        );
+        assert!(suppress_muted_permission(
+            Agent::Claude,
+            "s1",
+            &input(Agent::Claude)
+        ));
+        engine.apply(
+            &AwayOp::SetGlobal {
+                mode: GlobalMode::Mute,
+                note: None,
+            },
+            3,
+        );
+        assert!(suppress_muted_permission(Agent::Dsh, "", &json!({})));
     }
 
     #[test]

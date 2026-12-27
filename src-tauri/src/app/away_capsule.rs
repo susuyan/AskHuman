@@ -112,7 +112,7 @@ pub fn view_model(
         .iter()
         .filter(|s| s.mode == SessionMode::Away)
         .collect();
-    let mut view = if let Some(global) = &away.global {
+    let mut view = if let Some(global) = away.global.as_ref().filter(|g| !g.mute_all) {
         CapsuleView {
             scope: "all".to_string(),
             since_ms: global.since_ms,
@@ -714,6 +714,7 @@ mod tests {
             }),
             sessions: Vec::new(),
             escalated_waiting: 0,
+            ..Default::default()
         }
     }
 
@@ -736,6 +737,18 @@ mod tests {
             ..AwaySnapshot::default()
         };
         assert_eq!(view_model(&muted, &[], &[]), None);
+        // Host-wide mute is not away mode either.
+        let global_muted = AwaySnapshot {
+            global: Some(GlobalView {
+                mute_all: true,
+                since_ms: 10,
+                note: None,
+                replies: 0,
+                replies_by_session: BTreeMap::new(),
+            }),
+            ..AwaySnapshot::default()
+        };
+        assert_eq!(view_model(&global_muted, &[], &[]), None);
     }
 
     #[test]

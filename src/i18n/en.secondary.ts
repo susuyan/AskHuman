@@ -17,6 +17,12 @@ export default {
     android: "Android",
     "android-tablet": "Android Tablet",
   },
+  agentMute: {
+    pending: "{count} pending request | {count} pending requests",
+    restoring: "Still restoring pending requests. Try again in a moment.",
+    blocked: "Answer {count} pending request before muting. | Answer {count} pending requests before muting.",
+    openPending: "Go to pending request",
+  },
   settings: {
     preferenceSync: "Preference sync",
     search: {
@@ -113,10 +119,16 @@ export default {
       },
       agents: {
         behaviorDesc: "Collaboration style, agent notes, and session titles",
+        muteHost: "Mute all Agents on this Mac",
+        muteDesc: "Pause AskHuman takeover and keep all integration settings.",
+        takeover: "AskHuman takeover for {agent}",
+        muted: "Muted",
       },
       agent: {
         integration: "Integration",
         mode: "Mode",
+        mute: "Mute this Agent",
+        hostMuted: "This Mac is muted. This setting applies when you resume takeover.",
         installed: "Installed by AskHuman",
         tasks: "New tasks",
         maxMode: "Max mode",
@@ -1672,6 +1684,10 @@ export default {
       mixedOffline: "Offline: {offline}",
       mixedFailed: "Failed: {failed}",
       muteBannerTitle: "AskHuman is muted on this Mac",
+      mutedAgents: "Muted on this Mac · {agents}",
+      resume: "Resume takeover",
+      resumeAll: "Resume all",
+      localMenu: "Away mode / Mute",
     },
     macs: {
       all: "All Macs",
