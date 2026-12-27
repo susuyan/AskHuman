@@ -2,6 +2,8 @@ package com.naituw.humaninloop.design
 
 import androidx.compose.ui.unit.IntOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComposerComponentsTest {
@@ -68,5 +70,24 @@ class ComposerComponentsTest {
             topSafePx = 96,
         )
         assertEquals(24, leftEdge.x)
+    }
+
+    @Test
+    fun grabberDragUpExpandsAndDragDownCollapses() {
+        assertTrue(composerExpandedAfterDrag(expanded = false, dragYPx = -48f, thresholdPx = 36f))
+        assertFalse(composerExpandedAfterDrag(expanded = false, dragYPx = -12f, thresholdPx = 36f))
+        assertFalse(composerExpandedAfterDrag(expanded = true, dragYPx = 48f, thresholdPx = 36f))
+        assertTrue(composerExpandedAfterDrag(expanded = true, dragYPx = 12f, thresholdPx = 36f))
+        assertFalse(composerExpandedAfterDrag(expanded = false, dragYPx = 48f, thresholdPx = 36f))
+        assertTrue(composerExpandedAfterDrag(expanded = true, dragYPx = -48f, thresholdPx = 36f))
+    }
+
+    @Test
+    fun expandedComposerRaisesTextFieldLineLimits() {
+        assertEquals(3, composerEffectiveMinLines(minLines = 3, expanded = false))
+        assertEquals(COMPOSER_EXPANDED_MIN_LINES, composerEffectiveMinLines(minLines = 3, expanded = true))
+        assertEquals(6, composerEffectiveMaxLines(maxLines = 6, expanded = false))
+        assertEquals(COMPOSER_EXPANDED_MAX_LINES, composerEffectiveMaxLines(maxLines = 6, expanded = true))
+        assertEquals(20, composerEffectiveMaxLines(maxLines = 20, expanded = true))
     }
 }
