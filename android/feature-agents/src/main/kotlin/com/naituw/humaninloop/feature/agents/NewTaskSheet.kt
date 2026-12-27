@@ -1233,6 +1233,12 @@ private fun NewTaskFormContent(
                     minLines = if (promptFocused) 4 else 3,
                     maxLines = 8,
                     textStyle = MaterialTheme.typography.bodyLarge,
+                    contentPadding = PaddingValues(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = 8.dp,
+                        bottom = 8.dp,
+                    ),
                     focusRequester = promptFocusRequester,
                     onFocusChanged = { promptFocused = it },
                     revealCaretOnEdit = false,

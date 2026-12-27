@@ -1348,6 +1348,12 @@ fun InterjectBar(
                     minLines = if (inputFocused) 3 else 1,
                     maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyLarge,
+                    contentPadding = PaddingValues(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = if (attachments.isNotEmpty()) 8.dp else 10.dp,
+                        bottom = 8.dp,
+                    ),
                     onFocusChanged = { inputFocused = it },
                     revealCaretOnEdit = false,
                     modifier = Modifier.semantics { testTag = "interject-input" },
