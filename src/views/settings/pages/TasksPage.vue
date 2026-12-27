@@ -48,7 +48,10 @@ const {
 // The window renders its pages once the config has loaded.
 const config = computed(() => ctx.config.value!);
 const enabled = computed(() => config.value.agentTasks.enabled);
-const selectedTerminal = computed(() => config.value.agentTasks.terminal ?? "system");
+const selectedTerminal = computed(() => {
+  if (config.value.agentTasks.terminal) return config.value.agentTasks.terminal;
+  return !unref(isWindows) && rexAvailable?.value === true ? "rex" : "system";
+});
 const remoteBrowseEnabled = computed({
   get: () => config.value.agentTasks.remoteBrowseEnabled === true,
   set: (value: boolean) => {

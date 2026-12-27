@@ -122,6 +122,7 @@ pub fn parse_bool(s: &str) -> Result<bool, String> {
 pub fn redacted_value() -> Value {
     let mut cfg = AppConfig::load_without_secrets();
     cfg.session_title = cfg.session_title.for_display();
+    cfg.agent_tasks = cfg.agent_tasks.for_display();
     redact(&cfg, secret_is_set)
 }
 

@@ -1213,7 +1213,7 @@ fn sync_integration_updates(app: &AppHandle, state: &HostState) -> bool {
         lifecycle_any_installed: crate::integrations::agent_lifecycle::any_installed(),
         setup_pending: !crate::onboarding::state::agents_decided(),
         terminal_available: crate::integrations::agent_launch::terminal_available_for(
-            state.config().agent_tasks.terminal,
+            state.config().agent_tasks.effective_terminal(),
         ),
         update_apply_mode: crate::update::apply_mode(),
         ..Default::default()

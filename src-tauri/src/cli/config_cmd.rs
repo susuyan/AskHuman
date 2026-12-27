@@ -77,6 +77,7 @@ fn get(args: &[String], lang: Lang) -> Result<(), String> {
 }
 
 const TITLE_SWITCH: &str = "sessionTitle.enabled";
+const TERMINAL_KEY: &str = "agentTasks.terminal";
 
 fn config_lock() -> Result<crate::file_lock::FileLock, String> {
     crate::file_lock::FileLock::exclusive(&crate::paths::config_file().with_extension("lock"))
@@ -129,6 +130,8 @@ fn set(args: &[String], lang: Lang) -> Result<(), String> {
     // Only materialize the optional scalar on a direct edit, never on unrelated writes.
     if key == TITLE_SWITCH {
         cfg.session_title = cfg.session_title.for_display();
+    } else if key == TERMINAL_KEY {
+        cfg.agent_tasks = cfg.agent_tasks.for_display();
     }
     let mut v = serde_json::to_value(&cfg).unwrap_or(Value::Null);
     let existing = cfgio::get_path(&v, &key)
@@ -226,6 +229,8 @@ fn unset(args: &[String], lang: Lang) -> Result<(), String> {
     let prev_new_window_design = cfg.general.new_window_design;
     if key == TITLE_SWITCH {
         cfg.session_title.enabled = None;
+    } else if key == TERMINAL_KEY {
+        cfg.agent_tasks.terminal = None;
     } else {
         let defaults = serde_json::to_value(AppConfig::default()).unwrap_or(Value::Null);
         let def = cfgio::get_path(&defaults, key)

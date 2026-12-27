@@ -20,7 +20,7 @@ const ipc = vi.hoisted(() => ({
 }));
 
 vi.mock("../../lib/ipc", () => ipc);
-vi.mock("../../lib/platform", () => ({ supportsAgentTasks: true }));
+vi.mock("../../lib/platform", () => ({ supportsAgentTasks: true, isMac: true, isWindows: false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 function mountComposable() {
@@ -41,7 +41,7 @@ function mountComposable() {
     }),
     { global: { plugins: [i18n] } },
   );
-  return { wrapper, api, nav };
+  return { wrapper, api, nav, core };
 }
 
 describe("useAgentTasks: readiness links", () => {
@@ -142,5 +142,25 @@ it("ignores an invalidated batch failure while a new Tasks visit is loading", as
   finish();
   await Promise.all([current, shared]);
   expect(api.taskSettingsBusy.value).toBe(false);
+  wrapper.unmount();
+});
+
+it("persists an explicit system choice even when Rex is available and terminal is unconfigured", async () => {
+  const { api, core, wrapper } = mountComposable();
+  core.config.value = {
+    general: { daemonLifecycle: "keepalive" },
+    channels: { autoActivation: false, autoEndWatch: false },
+    agentTasks: { enabled: true, permissionPrompt: "ask", cursorMax: { policy: "enforce-off", plan: "auto" } },
+    permissions: { codexRelaxedShell: false },
+  } as unknown as AppConfig;
+  ipc.agentTaskWorkspaces.mockResolvedValue([]);
+  ipc.agentTaskReadiness.mockResolvedValue([]);
+  ipc.agentTaskTerminalStatus.mockResolvedValue({ rexAvailable: true });
+  await api.ensureAgentTaskSettings();
+
+  await api.changeAgentTaskTerminal("system");
+
+  expect(core.config.value.agentTasks.terminal).toBe("system");
+  expect(core.persist).toHaveBeenCalledTimes(1);
   wrapper.unmount();
 });

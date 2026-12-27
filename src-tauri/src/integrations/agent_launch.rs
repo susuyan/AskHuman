@@ -1077,7 +1077,7 @@ pub fn terminal_available_for(terminal: crate::config::AgentTaskTerminal) -> boo
 pub fn terminal_available() -> bool {
     let terminal = crate::config::AppConfig::load_without_secrets()
         .agent_tasks
-        .terminal;
+        .effective_terminal();
     terminal_available_for(terminal)
 }
 
@@ -1106,7 +1106,7 @@ pub fn terminal_available() -> bool {
 pub fn test_terminal() -> Result<()> {
     let terminal = crate::config::AppConfig::load_without_secrets()
         .agent_tasks
-        .terminal;
+        .effective_terminal();
     if terminal == crate::config::AgentTaskTerminal::Rex {
         return crate::integrations::rex::test_terminal();
     }
@@ -1828,7 +1828,7 @@ fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunc
 #[cfg(target_os = "macos")]
 pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
     let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
-    if agent_tasks.terminal == crate::config::AgentTaskTerminal::Rex {
+    if agent_tasks.effective_terminal() == crate::config::AgentTaskTerminal::Rex {
         crate::integrations::rex::open_task_terminal(
             record,
             agent_tasks.rex_session_mode,

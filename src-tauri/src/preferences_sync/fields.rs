@@ -60,6 +60,7 @@ pub const OPTIONAL: &[&str] = &[
 pub const STYLES: &str = "general.agentCollaborationStyles";
 pub const STYLE: &str = "general.collaborationStyle";
 pub const TITLE: &str = "sessionTitle.enabled";
+pub const TERMINAL: &str = "agentTasks.terminal";
 pub const REPLIES: &str = "general.quickReplies";
 
 #[test]
@@ -119,7 +120,7 @@ pub fn put(config: &mut Value, key: &str, value: &Value) {
         return;
     }
     let (prefix, name) = key.rsplit_once('.').unwrap();
-    if value.is_null() && (key == TITLE || prefix == STYLES) {
+    if value.is_null() && (key == TITLE || key == TERMINAL || prefix == STYLES) {
         if let Some(map) = config
             .pointer_mut(&format!("/{}", prefix.replace('.', "/")))
             .and_then(Value::as_object_mut)
@@ -242,9 +243,11 @@ pub fn impact(key: &str, old: &Value, new: &Value, cfg: &AppConfig) -> Result<Im
             risk.blocked = Some("rex")
         }
         "agentTasks.terminal" => {
-            let terminal = serde_json::from_value(new.clone())?;
-            if !crate::integrations::agent_launch::terminal_available_for(terminal) {
-                risk.blocked = Some(if new == "rex" { "rex" } else { "application" });
+            if !new.is_null() {
+                let terminal = serde_json::from_value(new.clone())?;
+                if !crate::integrations::agent_launch::terminal_available_for(terminal) {
+                    risk.blocked = Some(if new == "rex" { "rex" } else { "application" });
+                }
             }
         }
         "general.popupSound"

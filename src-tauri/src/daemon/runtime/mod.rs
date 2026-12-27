@@ -7004,7 +7004,8 @@ fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
     let (general, inbox_changed) = {
         let mut config = state.config.lock().unwrap();
         let inbox_changed = inbox_chrome_changed(&config, &disk);
-        let terminal_changed = config.agent_tasks.terminal != disk.agent_tasks.terminal;
+        let terminal_changed =
+            config.agent_tasks.effective_terminal() != disk.agent_tasks.effective_terminal();
         if !inbox_changed
             && config.experimental.inbox_system_notifications
                 == disk.experimental.inbox_system_notifications
@@ -7060,7 +7061,8 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     let inbox_changed = inbox_chrome_changed(&old, &new);
     let notifications_changed =
         old.experimental.inbox_system_notifications != new.experimental.inbox_system_notifications;
-    let terminal_changed = old.agent_tasks.terminal != new.agent_tasks.terminal;
+    let terminal_changed =
+        old.agent_tasks.effective_terminal() != new.agent_tasks.effective_terminal();
     if general_changed || inbox_changed || notifications_changed || terminal_changed {
         broadcast_popup_config(state, new_general, &new.experimental);
     }

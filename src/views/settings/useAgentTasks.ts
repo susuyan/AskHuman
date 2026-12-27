@@ -20,7 +20,7 @@ import type {
   AgentTaskWorkspace,
   RexSessionMode,
 } from "../../lib/types";
-import { supportsAgentTasks } from "../../lib/platform";
+import { isWindows, supportsAgentTasks } from "../../lib/platform";
 import type { SettingsCore } from "./context";
 import { AGENT_IDS } from "./nav";
 import type { ReadinessIssue } from "./readiness";
@@ -260,7 +260,10 @@ export function useAgentTasks(
 
   async function changeAgentTaskTerminal(terminal: AgentTaskTerminal) {
     if (!config.value) return;
-    if ((config.value.agentTasks.terminal ?? "system") === terminal) return;
+    const current =
+      config.value.agentTasks.terminal ??
+      (!isWindows && rexAvailable.value === true ? "rex" : "system");
+    if (current === terminal) return;
     config.value.agentTasks.terminal = terminal;
     taskSettingsMessage.value = "";
     await persist();

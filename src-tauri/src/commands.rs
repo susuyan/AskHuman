@@ -4048,7 +4048,7 @@ pub async fn agents_init() -> Result<AgentsInit, String> {
                 .to_string(),
             popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
             new_task_supported: crate::integrations::agent_launch::terminal_available_for(
-                config.agent_tasks.terminal,
+                config.agent_tasks.effective_terminal(),
             ),
             agent_collaboration_enabled: config.agent_collaboration.enabled,
         }

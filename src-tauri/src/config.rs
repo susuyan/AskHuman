@@ -737,7 +737,9 @@ pub struct AgentTasksConfig {
     )]
     pub launch_commands: BTreeMap<AgentKind, String>,
     /// Preferred terminal for CLI Agent launches and popup "open in terminal".
-    pub terminal: AgentTaskTerminal,
+    /// `None` follows the machine default: prefer Rex on macOS when available, otherwise System.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<AgentTaskTerminal>,
     /// How Rex sessions and tabs are managed when `terminal == Rex`.
     pub rex_session_mode: RexSessionMode,
     /// How Cursor's Max mode is treated when a Cursor task is started (docs/specs/cursor-max-control.md §6).
@@ -771,6 +773,32 @@ impl AgentTasksConfig {
             .map(|command| command.trim())
             .filter(|command| !command.is_empty())
     }
+
+    /// Resolve the effective terminal from an explicit choice or the machine default (preferring
+    /// Rex on macOS when available).
+    pub fn effective_terminal(&self) -> AgentTaskTerminal {
+        Self::resolve_terminal_with(
+            self.terminal,
+            cfg!(target_os = "macos") && crate::integrations::rex::is_available(),
+        )
+    }
+
+    pub(crate) fn resolve_terminal_with(
+        configured: Option<AgentTaskTerminal>,
+        rex_available: bool,
+    ) -> AgentTaskTerminal {
+        match configured {
+            Some(terminal) => terminal,
+            None if cfg!(target_os = "macos") && rex_available => AgentTaskTerminal::Rex,
+            None => AgentTaskTerminal::System,
+        }
+    }
+
+    /// Materialize the effective terminal for CLI inspection/editing without pinning defaults on disk.
+    pub fn for_display(mut self) -> Self {
+        self.terminal = Some(self.effective_terminal());
+        self
+    }
 }
 
 impl Default for AgentTasksConfig {
@@ -779,7 +807,7 @@ impl Default for AgentTasksConfig {
             enabled: false,
             permission_prompt: AgentTaskPermission::Ask,
             launch_commands: BTreeMap::new(),
-            terminal: AgentTaskTerminal::System,
+            terminal: None,
             rex_session_mode: RexSessionMode::ByWorkspace,
             cursor_max: CursorMaxConfig::default(),
             remote_browse_enabled: false,
@@ -1538,6 +1566,36 @@ mod tests {
         assert!(c.channels.auto_end_watch);
         assert!(!c.agent_tasks.enabled);
         assert_eq!(c.agent_tasks.permission_prompt, AgentTaskPermission::Ask);
+        assert_eq!(c.agent_tasks.terminal, None);
+    }
+
+    #[test]
+    fn agent_task_terminal_prefers_rex_when_unconfigured_on_macos() {
+        assert_eq!(
+            AgentTasksConfig::resolve_terminal_with(None, true),
+            if cfg!(target_os = "macos") {
+                AgentTaskTerminal::Rex
+            } else {
+                AgentTaskTerminal::System
+            }
+        );
+        assert_eq!(
+            AgentTasksConfig::resolve_terminal_with(None, false),
+            AgentTaskTerminal::System
+        );
+        assert_eq!(
+            AgentTasksConfig::resolve_terminal_with(Some(AgentTaskTerminal::System), true),
+            AgentTaskTerminal::System
+        );
+        assert_eq!(
+            AgentTasksConfig::resolve_terminal_with(Some(AgentTaskTerminal::Rex), false),
+            AgentTaskTerminal::Rex
+        );
+
+        let raw = serde_json::to_value(AgentTasksConfig::default()).unwrap();
+        assert!(raw.get("terminal").is_none());
+        let displayed = serde_json::to_value(AgentTasksConfig::default().for_display()).unwrap();
+        assert!(displayed.get("terminal").is_some());
     }
 
     #[test]

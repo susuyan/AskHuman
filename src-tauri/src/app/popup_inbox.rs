@@ -1618,7 +1618,9 @@ pub(super) fn setup(
         let config = &app.state::<super::AppState>().config;
         (
             config.experimental.inbox_system_notifications,
-            crate::integrations::agent_launch::terminal_available_for(config.agent_tasks.terminal),
+            crate::integrations::agent_launch::terminal_available_for(
+                config.agent_tasks.effective_terminal(),
+            ),
         )
     };
     {

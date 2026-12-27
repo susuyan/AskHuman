@@ -134,7 +134,7 @@ pub fn open_terminal(path: &Path) -> Result<(), String> {
     {
         if crate::config::AppConfig::load_without_secrets()
             .agent_tasks
-            .terminal
+            .effective_terminal()
             == crate::config::AgentTaskTerminal::Rex
         {
             return crate::integrations::rex::open_directory(path);

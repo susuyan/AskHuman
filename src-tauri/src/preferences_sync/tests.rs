@@ -1,6 +1,6 @@
 use super::*;
 use engine::{Clock, Plan, Record};
-use fields::{REPLIES, TITLE};
+use fields::{REPLIES, TERMINAL, TITLE};
 const THEME: &str = "general.theme";
 const GUARD: &str = "cursorDesktop.suppressBackgroundCompletionFollowUp";
 
@@ -103,7 +103,11 @@ fn allowlist_only_roundtrips_known_units() {
         let v = fields::get(&cfg, &key);
         assert!(fields::supported(&key, &v), "{key}: {v}");
         assert!(
-            !v.is_null() || key == TITLE || key == REPLIES || key.starts_with(fields::STYLES),
+            !v.is_null()
+                || key == TITLE
+                || key == TERMINAL
+                || key == REPLIES
+                || key.starts_with(fields::STYLES),
             "{key}"
         );
     }
@@ -300,11 +304,12 @@ fn a_new_revision_on_one_key_does_not_discard_other_reviewed_choices() {
 
 #[test]
 fn restoring_defaults_must_not_overwrite_a_local_extension_or_pin_the_title() {
-    let mut raw = json!({"sessionTitle":{"enabled":true,"future":1},"general":{"futureKey":true}});
+    let mut raw = json!({"sessionTitle":{"enabled":true,"future":1},"agentTasks":{"terminal":"system"},"general":{"futureKey":true}});
     fields::put(&mut raw, TITLE, &Value::Null);
+    fields::put(&mut raw, TERMINAL, &Value::Null);
     fields::put(&mut raw, THEME, &json!("light"));
     assert_eq!(
         raw,
-        json!({"sessionTitle":{"future":1},"general":{"futureKey":true,"theme":"light"}})
+        json!({"sessionTitle":{"future":1},"agentTasks":{},"general":{"futureKey":true,"theme":"light"}})
     );
 }

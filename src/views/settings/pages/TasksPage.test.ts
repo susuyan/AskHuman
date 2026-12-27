@@ -572,7 +572,7 @@ describe("TasksPage: the switch and the rest of the page", () => {
 
   describe("the terminal", () => {
     it("lets macOS users switch between Terminal.app and Rex and pick Rex session mode", async () => {
-      const { wrapper, api } = mountPage();
+      const { wrapper, api } = mountPage(AGENTS, { rexAvailable: false });
       await flushPromises();
 
       const segmented = wrapper.get('[data-testid="agent-task-terminal"]');
@@ -591,12 +591,25 @@ describe("TasksPage: the switch and the rest of the page", () => {
       expect(api.persist).toHaveBeenCalledTimes(2);
     });
 
+    it("defaults to Rex when unconfigured and Rex is installed, and pins System on click", async () => {
+      const { wrapper, api } = mountPage(AGENTS, { rexAvailable: true });
+      await flushPromises();
+
+      const buttons = wrapper.get('[data-testid="agent-task-terminal"]').findAll("button");
+      expect(wrapper.find('[data-testid="rex-session-mode-row"]').exists()).toBe(true);
+
+      await buttons[0].trigger("click");
+      expect(api.config.value.agentTasks.terminal).toBe("system");
+      expect(api.persist).toHaveBeenCalledTimes(1);
+      expect(wrapper.find('[data-testid="rex-session-mode-row"]').exists()).toBe(false);
+    });
+
     it("leaves the change to the window's own handlers when it has them", async () => {
       const { wrapper, api } = mountPage(AGENTS, { handlers: true });
       await flushPromises();
 
-      await wrapper.get('[data-testid="agent-task-terminal"]').findAll("button")[1].trigger("click");
-      expect(api.changeAgentTaskTerminal).toHaveBeenCalledWith("rex");
+      await wrapper.get('[data-testid="agent-task-terminal"]').findAll("button")[0].trigger("click");
+      expect(api.changeAgentTaskTerminal).toHaveBeenCalledWith("system");
       expect(api.persist).not.toHaveBeenCalled();
     });
 
