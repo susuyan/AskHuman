@@ -83,7 +83,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -479,7 +478,6 @@ fun AHAnchoredComposerMenu(
     anchor: @Composable () -> Unit,
 ) {
     val colors = AskHumanTheme.colors
-    val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     var anchorRect by remember { mutableStateOf<Rect?>(null) }
 
@@ -491,153 +489,158 @@ fun AHAnchoredComposerMenu(
         },
     ) {
         anchor()
+        if (expanded && items.isNotEmpty()) {
+            ComposerMenuPopup(
+                anchorRect = anchorRect,
+                items = items,
+                colors = colors,
+                density = density,
+                onDismiss = onDismiss,
+            )
+        }
     }
+}
 
-    if (expanded && items.isNotEmpty()) {
-        val menuBg = if (colors.isDark) Color(0xFF232428) else Color(0xFFFFFFFF)
-        val menuBorder = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-        val menuShape = RoundedCornerShape(18.dp)
-        val gapPx = with(density) { 8.dp.roundToPx() }
-        val edgePx = with(density) { 12.dp.roundToPx() }
-        val topSafePx = with(density) { 48.dp.roundToPx() }
+/**
+ * Attachment and context menu for [AHAnchoredComposerMenu].
+ *
+ * The popup stays inside the anchor box so a parent Row does not treat it as another slot.
+ * The menu is painted as soon as it is composed. Outside taps are ignored until the next
+ * frame, so the pointer that opened the menu cannot hit the new full-screen catcher and
+ * close it immediately.
+ */
+@Composable
+private fun ComposerMenuPopup(
+    anchorRect: Rect?,
+    items: List<AHComposerMenuItem>,
+    colors: AskHumanColors,
+    density: androidx.compose.ui.unit.Density,
+    onDismiss: () -> Unit,
+) {
+    val menuBg = if (colors.isDark) Color(0xFF232428) else Color(0xFFFFFFFF)
+    val menuBorder = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+    val menuShape = RoundedCornerShape(18.dp)
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val edgePx = with(density) { 12.dp.roundToPx() }
+    val topSafePx = with(density) { 48.dp.roundToPx() }
 
-        Popup(
-            alignment = Alignment.TopStart,
-            properties = PopupProperties(
-                focusable = false,
-                dismissOnBackPress = false,
-                dismissOnClickOutside = false,
-                clippingEnabled = false,
-            ),
+    Popup(
+        alignment = Alignment.TopStart,
+        properties = PopupProperties(
+            focusable = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            clippingEnabled = false,
+        ),
+    ) {
+        var containerOrigin by remember { mutableStateOf(Offset.Zero) }
+        var containerSize by remember { mutableStateOf(IntSize.Zero) }
+        var menuSize by remember { mutableStateOf(IntSize.Zero) }
+        var acceptOutsideTaps by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { acceptOutsideTaps = true }
+
+        val anchorBounds = anchorRect
+        val offset = if (anchorBounds != null && containerSize.width > 0 && menuSize.height > 0) {
+            computeAnchoredMenuOffset(
+                anchorLeft = (anchorBounds.left - containerOrigin.x).roundToInt(),
+                anchorTop = (anchorBounds.top - containerOrigin.y).roundToInt(),
+                anchorBottom = (anchorBounds.bottom - containerOrigin.y).roundToInt(),
+                containerWidth = containerSize.width,
+                containerHeight = containerSize.height,
+                menuWidth = menuSize.width,
+                menuHeight = menuSize.height,
+                gapPx = gapPx,
+                edgePx = edgePx,
+                topSafePx = topSafePx,
+            )
+        } else {
+            IntOffset(edgePx, topSafePx)
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    containerOrigin = coords.positionInWindow()
+                    containerSize = coords.size
+                }
+                .pointerInput(acceptOutsideTaps) {
+                    if (!acceptOutsideTaps) return@pointerInput
+                    detectTapGestures(onTap = { onDismiss() })
+                },
         ) {
-            var containerOrigin by remember { mutableStateOf(Offset.Zero) }
-            var containerSize by remember { mutableStateOf(IntSize.Zero) }
-            var menuSize by remember { mutableStateOf(IntSize.Zero) }
-            var appeared by remember { mutableStateOf(false) }
-
-            val measured = anchorRect != null && containerSize.width > 0 && menuSize.height > 0
-            LaunchedEffect(measured) {
-                if (measured) appeared = true
-            }
-
-            val animAlpha by animateFloatAsState(
-                targetValue = if (appeared) 1f else 0f,
-                animationSpec = if (reduceMotion) snap() else tween(140),
-                label = "composer-menu-alpha",
-            )
-            val animScale by animateFloatAsState(
-                targetValue = if (appeared) 1f else 0.92f,
-                animationSpec = if (reduceMotion) snap() else tween(160),
-                label = "composer-menu-scale",
-            )
-
-            val anchorBounds = anchorRect
-            val offset = if (anchorBounds != null && containerSize.width > 0 && menuSize.height > 0) {
-                computeAnchoredMenuOffset(
-                    anchorLeft = (anchorBounds.left - containerOrigin.x).roundToInt(),
-                    anchorTop = (anchorBounds.top - containerOrigin.y).roundToInt(),
-                    anchorBottom = (anchorBounds.bottom - containerOrigin.y).roundToInt(),
-                    containerWidth = containerSize.width,
-                    containerHeight = containerSize.height,
-                    menuWidth = menuSize.width,
-                    menuHeight = menuSize.height,
-                    gapPx = gapPx,
-                    edgePx = edgePx,
-                    topSafePx = topSafePx,
-                )
-            } else {
-                IntOffset(edgePx, topSafePx)
-            }
-
-            Box(
+            Surface(
+                shape = menuShape,
+                color = menuBg,
+                shadowElevation = if (colors.isDark) 18.dp else 14.dp,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .onGloballyPositioned { coords ->
-                        containerOrigin = coords.positionInWindow()
-                        containerSize = coords.size
-                    }
+                    .offset { offset }
+                    .onSizeChanged { menuSize = it }
+                    .widthIn(min = 204.dp, max = 276.dp)
+                    .border(0.75.dp, menuBorder, menuShape)
                     .pointerInput(Unit) {
-                        detectTapGestures(onTap = { onDismiss() })
-                    },
+                        detectTapGestures {}
+                    }
+                    .semantics { testTag = "composer-plus-menu" },
             ) {
-                Surface(
-                    shape = menuShape,
-                    color = menuBg,
-                    shadowElevation = if (colors.isDark) 18.dp else 14.dp,
-                    modifier = Modifier
-                        .offset { offset }
-                        .onSizeChanged { menuSize = it }
-                        .graphicsLayer {
-                            alpha = animAlpha
-                            scaleX = animScale
-                            scaleY = animScale
-                            transformOrigin = TransformOrigin(0.15f, 1f)
+                Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                    items.forEachIndexed { idx, item ->
+                        if (item.dividerBefore && idx > 0) {
+                            HorizontalDivider(
+                                color = colors.hairline,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
                         }
-                        .widthIn(min = 204.dp, max = 276.dp)
-                        .border(0.75.dp, menuBorder, menuShape)
-                        .pointerInput(Unit) {
-                            detectTapGestures {}
-                        },
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                        items.forEachIndexed { idx, item ->
-                            if (item.dividerBefore && idx > 0) {
-                                HorizontalDivider(
-                                    color = colors.hairline,
-                                    modifier = Modifier.padding(vertical = 4.dp),
+                        val itemAlpha = if (item.enabled) 1f else 0.42f
+                        val itemMod = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 46.dp)
+                            .clickable(
+                                enabled = item.enabled,
+                                role = Role.Button,
+                                onClick = {
+                                    onDismiss()
+                                    item.onClick()
+                                },
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .then(
+                                if (item.testTag != null) {
+                                    Modifier.semantics { testTag = item.testTag }
+                                } else Modifier,
+                            )
+                        Row(
+                            modifier = itemMod,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            if (item.icon != null) {
+                                Icon(
+                                    imageVector = item.icon,
+                                    contentDescription = null,
+                                    tint = (item.iconTint ?: colors.foreground).copy(alpha = itemAlpha),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
-                            val itemAlpha = if (item.enabled) 1f else 0.42f
-                            val itemMod = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 46.dp)
-                                .clickable(
-                                    enabled = item.enabled,
-                                    role = Role.Button,
-                                    onClick = {
-                                        onDismiss()
-                                        item.onClick()
-                                    },
-                                )
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                                .then(
-                                    if (item.testTag != null) {
-                                        Modifier.semantics { testTag = item.testTag }
-                                    } else Modifier,
-                                )
-                            Row(
-                                modifier = itemMod,
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                if (item.icon != null) {
-                                    Icon(
-                                        imageVector = item.icon,
-                                        contentDescription = null,
-                                        tint = (item.iconTint ?: colors.foreground).copy(alpha = itemAlpha),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
+                                Text(
+                                    text = item.label,
+                                    color = (item.labelColor ?: colors.heading).copy(alpha = itemAlpha),
+                                    style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.Medium),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!item.subtitle.isNullOrBlank()) {
                                     Text(
-                                        text = item.label,
-                                        color = (item.labelColor ?: colors.heading).copy(alpha = itemAlpha),
-                                        style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.Medium),
-                                        maxLines = 2,
+                                        text = item.subtitle,
+                                        color = colors.secondaryForeground.copy(alpha = itemAlpha),
+                                        style = AskHumanTextStyles.caption2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (!item.subtitle.isNullOrBlank()) {
-                                        Text(
-                                            text = item.subtitle,
-                                            color = colors.secondaryForeground.copy(alpha = itemAlpha),
-                                            style = AskHumanTextStyles.caption2,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                             }
                         }
