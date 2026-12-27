@@ -915,14 +915,11 @@ private fun NewTaskFormContent(
             }
         }
 
-        // Context pills directly above the composer card (Mac · Workspace · optional Mark)
-        Row(
+        // Pinned composer card directly above the keyboard, with context labels inside the card.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
         ) {
             val macLabel = pinnedMac?.name ?: pinnedName.ifBlank { stringResource(DesignR.string.select_a_mac) }
             val macMenuItems = remember(capableMacs, ownerId) {
@@ -943,54 +940,6 @@ private fun NewTaskFormContent(
                     )
                 }
             }
-            AHAnchoredComposerMenu(
-                expanded = macMenuExpanded && capableMacs.size > 1 && !submitting && !picker.preparing,
-                onDismiss = { macMenuExpanded = false },
-                items = macMenuItems,
-            ) {
-                AHComposerSelectorPill(
-                    label = macLabel,
-                    leadingIcon = Icons.Rounded.Computer,
-                    trailingIcon = if (capableMacs.size > 1) Icons.Rounded.ExpandMore else null,
-                    enabled = !submitting && !picker.preparing && capableMacs.size > 1,
-                    onClick = { macMenuExpanded = !macMenuExpanded },
-                )
-            }
-
-            if (opts != null && opts.enabled) {
-                AHComposerSelectorPill(
-                    label = selectedWorkspace?.label ?: stringResource(DesignR.string.select_a_project),
-                    leadingIcon = if (selectedWorkspace?.pinned == true) Icons.Rounded.PushPin else Icons.Rounded.Folder,
-                    leadingIconTint = if (selectedWorkspace?.pinned == true) colors.accent else null,
-                    trailingIcon = Icons.Rounded.ExpandMore,
-                    accent = selectedWorkspace != null,
-                    enabled = !submitting && opts.workspaces.isNotEmpty(),
-                    onClick = { showWorkspacePicker = true },
-                    modifier = Modifier.semantics { testTag = "new-task-workspace-row" },
-                )
-
-                // Architecture invariant: show Mark Preset row ONLY when agentOption.markPreset == true.
-                if (AgentCapabilityGating.showMarkPresetRow(selectedAgent)) {
-                    val display = presetMark?.toMarkDisplay()
-                    AHComposerSelectorPill(
-                        label = display?.spokenLabel
-                            ?: stringResource(if (display != null) R.string.agents_custom_mark else R.string.agents_session_mark),
-                        leadingIcon = Icons.Rounded.Tag,
-                        accent = display != null,
-                        enabled = !submitting,
-                        onClick = { showMarkPresetPicker = true },
-                        modifier = Modifier.semantics { testTag = "new-task-mark-preset-row" },
-                    )
-                }
-            }
-        }
-
-        // Pinned modern rounded Composer card directly above keyboard
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
-        ) {
             val composerEnabled = !submitting && selectedMac != null && opts?.enabled == true
             val photosLabel = stringResource(DesignR.string.photo_library)
             val cameraLabel = stringResource(DesignR.string.take_photo)
@@ -1104,6 +1053,56 @@ private fun NewTaskFormContent(
 
             AHComposerCard(
                 focused = promptFocused,
+                header = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AHAnchoredComposerMenu(
+                            expanded = macMenuExpanded && capableMacs.size > 1 && !submitting && !picker.preparing,
+                            onDismiss = { macMenuExpanded = false },
+                            items = macMenuItems,
+                        ) {
+                            AHComposerSelectorPill(
+                                label = macLabel,
+                                leadingIcon = Icons.Rounded.Computer,
+                                trailingIcon = if (capableMacs.size > 1) Icons.Rounded.ExpandMore else null,
+                                enabled = !submitting && !picker.preparing && capableMacs.size > 1,
+                                onClick = { macMenuExpanded = !macMenuExpanded },
+                            )
+                        }
+
+                        if (opts != null && opts.enabled) {
+                            AHComposerSelectorPill(
+                                label = selectedWorkspace?.label ?: stringResource(DesignR.string.select_a_project),
+                                leadingIcon = if (selectedWorkspace?.pinned == true) Icons.Rounded.PushPin else Icons.Rounded.Folder,
+                                leadingIconTint = if (selectedWorkspace?.pinned == true) colors.accent else null,
+                                trailingIcon = Icons.Rounded.ExpandMore,
+                                accent = selectedWorkspace != null,
+                                enabled = !submitting && opts.workspaces.isNotEmpty(),
+                                onClick = { showWorkspacePicker = true },
+                                modifier = Modifier.semantics { testTag = "new-task-workspace-row" },
+                            )
+
+                            // Architecture invariant: show Mark Preset row ONLY when agentOption.markPreset == true.
+                            if (AgentCapabilityGating.showMarkPresetRow(selectedAgent)) {
+                                val display = presetMark?.toMarkDisplay()
+                                AHComposerSelectorPill(
+                                    label = display?.spokenLabel
+                                        ?: stringResource(if (display != null) R.string.agents_custom_mark else R.string.agents_session_mark),
+                                    leadingIcon = Icons.Rounded.Tag,
+                                    accent = display != null,
+                                    enabled = !submitting,
+                                    onClick = { showMarkPresetPicker = true },
+                                    modifier = Modifier.semantics { testTag = "new-task-mark-preset-row" },
+                                )
+                            }
+                        }
+                    }
+                },
                 topContent = if (selectedSkills.isNotEmpty() || attachments.isNotEmpty() || picker.preparing) {
                     {
                         if (picker.preparing) {
@@ -1231,8 +1230,9 @@ private fun NewTaskFormContent(
                     state = promptState,
                     placeholder = stringResource(R.string.agents_prompt_placeholder),
                     enabled = composerEnabled,
-                    minLines = 2,
-                    maxLines = 6,
+                    minLines = if (promptFocused) 4 else 3,
+                    maxLines = 8,
+                    textStyle = MaterialTheme.typography.bodyLarge,
                     focusRequester = promptFocusRequester,
                     onFocusChanged = { promptFocused = it },
                     revealCaretOnEdit = false,
