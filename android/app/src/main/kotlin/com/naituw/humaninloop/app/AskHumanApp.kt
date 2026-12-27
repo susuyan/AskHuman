@@ -590,9 +590,11 @@ fun AskHumanApp(
         val fontScale = LocalDensity.current.fontScale
 
         BoxWithConstraints(
-            modifier = navigationPreview
+            modifier = Modifier
                 .fillMaxSize()
-                .background(colors.groupedBackground),
+                // Keep the backdrop full size as predictive back scales the content.
+                .background(colors.groupedBackground)
+                .then(navigationPreview),
         ) {
             val layout = shellLayout(maxWidth.value, fontScale)
             val layoutMode = layout.mode

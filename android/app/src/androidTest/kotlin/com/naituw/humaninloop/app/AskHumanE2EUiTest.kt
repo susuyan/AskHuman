@@ -1,15 +1,19 @@
 package com.naituw.humaninloop.app
 
 import android.Manifest
+import android.animation.ValueAnimator
 import com.naituw.humaninloop.app.notifications.NotificationHint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.activity.BackEventCompat
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isDisplayed
@@ -18,6 +22,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -31,8 +36,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.naituw.humaninloop.app.locale.AppLocaleController
 import com.naituw.humaninloop.app.locale.AppLocaleOption
+import com.naituw.humaninloop.design.AskHumanDarkColors
 import com.naituw.humaninloop.mock.MockData
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -400,6 +408,28 @@ class AskHumanE2EUiTest {
             composeRule.onNodeWithTag("language-english").performClick()
             waitForText("Appearance")
             waitForTag("macs-screen")
+        }
+    }
+
+    @Test
+    fun predictiveBackKeepsDarkBackgroundAtBothEdges() {
+        assumeTrue("The back preview requires motion", ValueAnimator.areAnimatorsEnabled())
+        launchScenario("demo", tab = "macs", theme = "dark").use { scenario ->
+            waitForTag("macs-screen")
+            scenario.onActivity { activity ->
+                with(activity.onBackPressedDispatcher) {
+                    dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+                    dispatchOnBackProgressed(BackEventCompat(300f, 0f, 0.8f, BackEventCompat.EDGE_LEFT))
+                }
+            }
+            composeRule.waitForIdle()
+            val pixels = composeRule.onRoot().captureToImage().toPixelMap()
+            scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackCancelled() }
+            composeRule.waitForIdle()
+            waitForTag("macs-screen")
+            val background = AskHumanDarkColors.groupedBackground
+            assertEquals(background, pixels[1, pixels.height / 2])
+            assertEquals(background, pixels[pixels.width - 2, pixels.height / 2])
         }
     }
 
