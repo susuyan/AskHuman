@@ -309,10 +309,18 @@
         {"sessionId": "s-normal", "mode": "normal", "sinceMs": 1792900300000, "replies": 0}
       ],
       "escalatedWaiting": 1}},
+    {"type": "away.state", "name": "muted", "body": {"rev": 4, "muteAll": true, "mutedAgents": ["codex"], "configuredAgents": ["codex", "antigravity"], "sessions": [], "escalatedWaiting": 0}},
     {"type": "away.set", "name": "on", "body": {"clientMsgId": "a1", "on": true, "note": "keep going"}},
     {"type": "away.set", "name": "off", "body": {"clientMsgId": "a2", "on": false}},
+    {"type": "away.set", "name": "mute-on", "body": {"clientMsgId": "a8", "on": false, "muteAll": true}},
+    {"type": "away.set", "name": "mute-off", "body": {"clientMsgId": "a9", "on": false, "muteAll": false, "allAgents": true}},
     {"type": "away.session.set", "name": "mute", "body": {"clientMsgId": "a3", "sessionId": "s-mute", "setting": "mute"}},
     {"type": "away.session.set", "name": "away", "body": {"clientMsgId": "a4", "sessionId": "s-away", "setting": "away", "note": "be bold"}},
+    {"type": "away.agent.set", "name": "mute", "body": {"clientMsgId": "a5", "agent": "codex", "muted": true}},
+    {"type": "away.agent.set", "name": "unmute", "body": {"clientMsgId": "a6", "agent": "codex", "muted": false}},
+    {"type": "away.mute.ack", "name": "ok", "body": {"clientMsgId": "a5", "ok": true}},
+    {"type": "away.mute.ack", "name": "blocked", "body": {"clientMsgId": "a6", "ok": false, "reason": "blockedByPending", "count": 2, "agents": ["codex"], "firstRequestId": "req-1"}},
+    {"type": "away.mute.ack", "name": "restoring", "body": {"clientMsgId": "a7", "ok": false, "reason": "restoring"}},
 
     {"type": "todo.projects.get", "body": {}},
     {"type": "todo.projects", "name": "local", "body": {"rev": 4096, "mode": "local", "projects": [{"id": "0123456789abcdef", "name": "app", "pending": 2, "history": 5, "scope": "local", "section": "withTodos", "agent": "working"}, {"id": "fedcba9876543210", "name": "api", "hint": "work", "pending": 0, "history": 0, "scope": "local", "section": "recent"}]}},
@@ -330,6 +338,7 @@
 
     {"type": "hello.ack", "name": "html-blocks", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "htmlBlocks": true}, "slot": {"active": true, "autoActivation": true}}},
     {"type": "hello.ack", "name": "attachment-links", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "attachmentLinks": true, "attachmentImages": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "hello.ack", "name": "agent-mute", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": true, "agentMute": true}, "slot": {"active": true, "autoActivation": true}}},
     {"type": "asset.link.get", "name": "document-image", "body": {"reqId": "r4", "assetId": "a1", "refKey": "6jvr6f24qqagsvfclmkq", "image": true}},
     {"type": "asset.link.get", "body": {"reqId": "r1", "assetId": "a1", "refKey": "6jvr6f24qqagsvfclmkq"}},
     {"type": "asset.link", "name": "found", "body": {"reqId": "r1", "asset": {"assetId": "a2", "name": "guide.md", "size": 123, "mime": "text/markdown", "isImage": false}}},

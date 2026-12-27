@@ -38,6 +38,7 @@ data class Caps(
     val inlineAssets: Boolean = false,
     val messageRefs: Boolean = false,
     val sessionMarks: Boolean = false,
+    val agentMute: Boolean = false,
 )
 
 @Serializable

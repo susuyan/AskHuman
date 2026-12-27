@@ -791,6 +791,7 @@ async fn paused_mac_keeps_its_console_and_discards_a_previous_watch_generation()
             on: true,
             note: None,
             mute_all: Some(true),
+            all_agents: None,
             client_msg_id: "away".into(),
         },
     )
@@ -812,6 +813,106 @@ async fn paused_mac_keeps_its_console_and_discards_a_previous_watch_generation()
         .iter()
         .any(|a| a["muteAll"] == true));
     assert!(p.host.remote_values("body").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn phones_and_peers_share_mute_revisions_and_only_the_writer_receives_a_refusal() {
+    let mut net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    net.phone("phone", "origin").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    let mut phone = net.phones.remove("phone").unwrap();
+    phone.recv(t::AWAY_STATE).await;
+    *origin.host.configured_agents.lock().unwrap() = vec!["codex".into()];
+    let configured: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(configured.configured_agents, ["codex"]);
+    net.settle_until(|| {
+        peer.host
+            .remote_values(t::AWAY_STATE)
+            .contains(&configured.to_value())
+    })
+    .await;
+
+    let set = wire::AwayAgentSet {
+        client_msg_id: "one".into(),
+        agent: "codex".into(),
+        muted: true,
+    };
+    net.command("peer", "origin", &set).await;
+    let agent: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(agent.muted_agents, ["codex"]);
+    assert_eq!(agent.rev, configured.rev + 1);
+    net.settle_until(|| !peer.gateway.has_pending_outbound())
+        .await;
+    assert!(peer
+        .host
+        .remote_values(t::AWAY_STATE)
+        .contains(&agent.to_value()));
+
+    phone
+        .send(&wire::AwaySet {
+            client_msg_id: "host".into(),
+            on: false,
+            note: None,
+            mute_all: Some(true),
+            all_agents: None,
+        })
+        .await;
+    let host: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(host.mute_all, Some(true));
+    assert_eq!(host.rev, agent.rev + 1);
+    net.settle_until(|| {
+        peer.host
+            .remote_values(t::AWAY_STATE)
+            .contains(&host.to_value())
+    })
+    .await;
+    net.command(
+        "peer",
+        "origin",
+        &wire::AwaySet {
+            client_msg_id: "clear".into(),
+            on: false,
+            note: None,
+            mute_all: Some(false),
+            all_agents: Some(true),
+        },
+    )
+    .await;
+    let clear: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(clear.rev, host.rev + 1);
+    assert!(clear.muted_agents.is_empty());
+    assert_eq!(clear.mute_all, None);
+    net.settle_until(|| !peer.gateway.has_pending_outbound())
+        .await;
+
+    *origin.host.mute_blocked.lock().unwrap() = Some(crate::daemon::away::MuteBlocked {
+        reason: Some("restoring".into()),
+        count: 0,
+        agents: Vec::new(),
+        first_request_id: None,
+    });
+    let refused = wire::AwayAgentSet {
+        client_msg_id: "retry".into(),
+        ..set
+    };
+    net.fault_down("origin", "peer", t::AWAY_STATE, DeliveryAction::Drop);
+    net.command("peer", "origin", &refused).await;
+    net.settle_until(|| origin.host.away_ops.lock().unwrap().len() == 4)
+        .await;
+    *origin.host.mute_blocked.lock().unwrap() = None;
+    net.settle_until(|| !peer.gateway.has_pending_outbound())
+        .await;
+    assert_eq!(origin.host.away_ops.lock().unwrap().len(), 4);
+    assert!(peer
+        .host
+        .remote_values(t::AWAY_STATE)
+        .iter()
+        .any(|b| b["clientMsgId"] == "retry"
+            && b["blocked"]["reason"] == "restoring"
+            && b["rev"] == clear.rev));
+    assert!(!phone.gets(t::AWAY_STATE, Duration::from_secs(1)).await);
 }
 
 #[tokio::test(start_paused = true)]

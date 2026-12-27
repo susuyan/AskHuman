@@ -3,6 +3,7 @@ package com.naituw.humaninloop.store
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.protocol.AgentRef
 import com.naituw.humaninloop.protocol.AskView
+import com.naituw.humaninloop.protocol.AwayState
 import com.naituw.humaninloop.protocol.MarkEntry
 import com.naituw.humaninloop.protocol.MarkView
 import com.naituw.humaninloop.protocol.MessageView
@@ -77,6 +78,7 @@ class LocalStoreAndDraftStoreTest {
             lastEpoch = "epoch1",
             lastRev = 7L,
             lastMarksRev = 2L,
+            away = AwayState(rev = 4, muteAll = true, mutedAgents = listOf("codex"), configuredAgents = listOf("claude")),
             follow = listOf("claude:s1"),
             marks = listOf(MarkEntry(key = "claude:s1", glyph = "i:star", color = "blue", label = "API", updatedAtMs = 100L)),
             quickReplies = listOf("Yes", "No"),

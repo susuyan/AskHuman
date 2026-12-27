@@ -52,6 +52,8 @@ enum class ListReadiness {
     UNREACHABLE,
 }
 
+internal val AwayState.activeGlobal: AwayGlobal? get() = global?.takeUnless { muteAll == true }
+
 data class MacState(
     val id: String,
     val name: String,
@@ -72,6 +74,11 @@ data class MacState(
 ) {
     val isUpdating: Boolean get() = update == "updating" || update == "recovering"
     val effectiveIcon: DeviceIcon get() = DeviceIcon.effective(iconOverride, macIcon, DeviceIcon.IMAC)
+    val isGlobalAway: Boolean get() = away?.activeGlobal != null
+    val isHostMuted: Boolean get() = away?.muteAll == true
+    val mutedAgents: List<String> get() = away?.mutedAgents.orEmpty()
+    val configuredAgents: List<String> get() = away?.configuredAgents.orEmpty()
+    val hasAnyMute: Boolean get() = isHostMuted || mutedAgents.isNotEmpty()
 }
 
 data class SubmissionKey(val macId: String, val requestId: String, val clientMsgId: String) {
@@ -87,6 +94,13 @@ sealed interface SubmissionVerdict {
 }
 
 enum class EndAwayResult { PUBLISHED, OFFLINE, UNSUPPORTED, FAILED }
+
+sealed interface AwayMuteResult {
+    data object Ok : AwayMuteResult
+    data class BlockedByPending(val count: Int?, val agents: List<String>, val firstRequestId: String?) : AwayMuteResult
+    data object Restoring : AwayMuteResult
+    data object InvalidAgent : AwayMuteResult
+}
 
 sealed class RequestState {
     data object Pending : RequestState()
@@ -325,6 +339,7 @@ data class AwayOverview(
         val awaySessions: Int,
         val muteSessions: Int,
         val escalatedWaiting: Int,
+        val isHostMuted: Boolean = false,
     )
 
     val globalMacs: List<Entry> get() = macs.filter { it.global != null }
@@ -333,7 +348,8 @@ data class AwayOverview(
     val sinceMs: Long? get() = globalMacs.mapNotNull { it.global?.sinceMs }.minOrNull()
     val replies: Int get() = globalMacs.sumOf { it.global?.replies ?: 0 }
     val escalatedWaiting: Int get() = macs.sumOf { it.escalatedWaiting }
-    val startable: List<Entry> get() = macs.filter { it.online && it.supported }
+    val startable: List<Entry> get() = macs.filter { it.online && it.supported && !it.isHostMuted }
+    // Keep the sheet reachable so it can explain why a supported Mac is unavailable.
     val canStart: Boolean get() = macs.any { it.supported }
     val note: String? get() = globalMacs.firstNotNullOfOrNull { it.global?.note }
 
@@ -346,10 +362,11 @@ data class AwayOverview(
                     name = mac.name,
                     online = mac.link == MacLink.ONLINE,
                     supported = mac.caps.away,
-                    global = mac.away?.global,
+                    global = mac.away?.activeGlobal,
                     awaySessions = sessions.count { it.mode == "away" },
                     muteSessions = sessions.count { it.mode == "mute" },
                     escalatedWaiting = mac.away?.escalatedWaiting ?: 0,
+                    isHostMuted = mac.isHostMuted,
                 )
             },
         )
@@ -359,10 +376,13 @@ data class AwayOverview(
             return AwaySessionMode.fromWire(found.mode)
         }
 
-        fun isAway(sessionId: String, mac: MacState?): Boolean = when (modeOf(sessionId, mac)) {
-            AwaySessionMode.AWAY -> true
-            AwaySessionMode.MUTE, AwaySessionMode.NORMAL -> false
-            AwaySessionMode.FOLLOW -> mac?.away?.global != null
+        fun isAway(sessionId: String, mac: MacState?, agentKind: String? = null): Boolean {
+            if (mac == null || mac.isHostMuted || (agentKind != null && agentKind in mac.mutedAgents)) return false
+            return when (modeOf(sessionId, mac)) {
+                AwaySessionMode.AWAY -> true
+                AwaySessionMode.MUTE, AwaySessionMode.NORMAL -> false
+                AwaySessionMode.FOLLOW -> mac.isGlobalAway
+            }
         }
     }
 }
@@ -495,6 +515,13 @@ data class EngineState(
         }
 
     val awayOverview: AwayOverview get() = AwayOverview.fromMacs(macs)
+    val onlineMutedMacs: List<MacState> get() = macs.filter { it.link == MacLink.ONLINE && it.hasAnyMute }
+
+    /** Local hints only. The Mac checks the live request registry when it handles the command. */
+    fun muteBlockers(macId: String, agent: String? = null): List<InboxItem> = inbox.filter {
+        it.macId == macId && it.view?.ask?.isNote != true && !it.summary.noteAlert &&
+            (agent == null || it.summary.agent.kind == agent)
+    }
 
     fun todos(macId: String, workspaceId: String): List<TodoOption>? =
         taskTodos[todosKey(macId, workspaceId)]

@@ -449,6 +449,61 @@ async fn desktop_op(
     }
 }
 
+async fn send_away_change(
+    gateway: &crate::ios::gateway::IosGateway,
+    host: &str,
+    id: &str,
+    op: &crate::daemon::away::AwayOp,
+) -> Result<(), String> {
+    use crate::daemon::away::{AwayOp, GlobalMode};
+
+    let mut set = wire::AwaySet {
+        client_msg_id: id.into(),
+        on: false,
+        note: None,
+        mute_all: None,
+        all_agents: None,
+    };
+    match op {
+        AwayOp::AgentMute { agent, muted } => {
+            return gateway
+                .remote_send(
+                    host,
+                    &wire::AwayAgentSet {
+                        client_msg_id: set.client_msg_id,
+                        agent: agent.clone(),
+                        muted: *muted,
+                    },
+                )
+                .await;
+        }
+        AwayOp::EndMute { all_agents } => {
+            set.mute_all = Some(false);
+            set.all_agents = Some(*all_agents);
+        }
+        AwayOp::SetGlobal {
+            mode: GlobalMode::Mute,
+            ..
+        } => set.mute_all = Some(true),
+        AwayOp::Start { note }
+        | AwayOp::SetGlobal {
+            mode: GlobalMode::Away,
+            note,
+        } => {
+            set.on = true;
+            set.mute_all = matches!(op, AwayOp::SetGlobal { .. }).then_some(false);
+            set.note = note.clone();
+        }
+        AwayOp::End
+        | AwayOp::SetGlobal {
+            mode: GlobalMode::Off,
+            ..
+        } => {}
+        AwayOp::State | AwayOp::Session { .. } => return Err("global operation required".into()),
+    }
+    gateway.remote_send(host, &set).await
+}
+
 pub(crate) async fn apply_remote_away(
     state: &Arc<ServerState>,
     hosts: Vec<String>,
@@ -461,41 +516,46 @@ pub(crate) async fn apply_remote_away(
         let g = g.clone();
         async move {
             let result = async {
-                let Some(g) = g.filter(|_| {
-                    state
-                        .remote
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .hosts
-                        .get(&host)
-                        .is_some_and(|h| h.online)
-                }) else {
+                let Some(g) = g else {
                     return Ok(ipc::AwayResult::Offline);
                 };
-                let (mode, note) = match op {
-                    AwayOp::SetGlobal { mode, note } => (*mode, note.clone()),
-                    AwayOp::Start { note } => (GlobalMode::Away, note.clone()),
-                    AwayOp::End => (GlobalMode::Off, None),
-                    AwayOp::State => {
-                        return state
-                            .remote
-                            .inner
-                            .lock()
-                            .unwrap()
-                            .hosts
-                            .get(&host)
-                            .and_then(|h| h.away.as_ref())
+                let clear_mute = AwayOp::EndMute { all_agents: false };
+                let op = {
+                    let inner = state.remote.inner.lock().unwrap();
+                    let Some(peer) = inner.hosts.get(&host).filter(|h| h.online) else {
+                        return Ok(ipc::AwayResult::Offline);
+                    };
+                    if matches!(op, AwayOp::State) {
+                        return peer
+                            .away
+                            .as_ref()
                             .map(|a| ipc::AwayResult::Applied(json!(a)))
-                            .ok_or("away state unavailable".into())
+                            .ok_or("away state unavailable".into());
                     }
-                    // AwaySet cannot express a mute-only clear without also ending away mode.
-                    AwayOp::EndMute { .. } => {
-                        return Err("mute-only clear requires the local host".into())
+                    // The legacy Off command clears the active global switch.
+                    let op = match op {
+                        AwayOp::SetGlobal {
+                            mode: GlobalMode::Off,
+                            ..
+                        } if peer.away.as_ref().is_some_and(|a| a.mute_all == Some(true)) => {
+                            &clear_mute
+                        }
+                        _ => op,
+                    };
+                    // Older Macs treat muteAll=false as a request to end away mode.
+                    if matches!(
+                        op,
+                        AwayOp::EndMute { .. }
+                            | AwayOp::AgentMute { .. }
+                            | AwayOp::SetGlobal {
+                                mode: GlobalMode::Mute,
+                                ..
+                            }
+                    ) && !peer.caps.as_ref().is_some_and(|caps| caps.agent_mute)
+                    {
+                        return Err("That Mac does not support this mute operation".into());
                     }
-                    AwayOp::Session { .. } | AwayOp::AgentMute { .. } => {
-                        return Err("global operation required".into())
-                    }
+                    op
                 };
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let key = (host.clone(), id.to_owned());
@@ -506,18 +566,7 @@ pub(crate) async fn apply_remote_away(
                     .unwrap()
                     .away_replies
                     .insert(key.clone(), tx);
-                let sent = g
-                    .remote_send(
-                        &host,
-                        &wire::AwaySet {
-                            on: mode == GlobalMode::Away,
-                            mute_all: matches!(op, AwayOp::SetGlobal { .. })
-                                .then_some(mode == GlobalMode::Mute),
-                            note,
-                            client_msg_id: id.into(),
-                        },
-                    )
-                    .await;
+                let sent = send_away_change(&g, &host, id, op).await;
                 let result = match sent {
                     Ok(()) => tokio::time::timeout(Duration::from_secs(10), rx)
                         .await

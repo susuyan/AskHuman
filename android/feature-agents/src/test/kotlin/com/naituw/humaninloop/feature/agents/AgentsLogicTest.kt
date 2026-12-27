@@ -18,6 +18,7 @@ import com.naituw.humaninloop.engine.WatchLatestText
 import com.naituw.humaninloop.engine.WatchTextPresentation
 import com.naituw.humaninloop.protocol.AgentOption
 import com.naituw.humaninloop.protocol.AgentView
+import com.naituw.humaninloop.protocol.AwayState
 import com.naituw.humaninloop.protocol.Caps
 import com.naituw.humaninloop.protocol.DefaultModel
 import com.naituw.humaninloop.protocol.MarkView
@@ -40,6 +41,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentsLogicTest {
+
+    @Test
+    fun resumeTargetsPreserveIndependentMutesUnlessAllAgentsAreSelected() {
+        val base = makeMac()
+        val muted = base.copy(
+            caps = base.caps.copy(agentMute = true),
+            away = AwayState(rev = 1, muteAll = true, mutedAgents = listOf("codex")),
+        )
+        val agents = muted.copy(id = "mac-2", away = AwayState(rev = 2, mutedAgents = listOf("claude", "codex", "claude")))
+        val offline = muted.copy(id = "mac-3", link = MacLink.MAC_OFFLINE)
+        val unsupported = muted.copy(id = "mac-4", caps = base.caps)
+        assertEquals(
+            listOf(
+                ResumeTarget(muted), ResumeTarget(muted, allAgents = true),
+                ResumeTarget(agents, "claude"), ResumeTarget(agents, "codex"), ResumeTarget(agents, allAgents = true),
+            ),
+            resumeTargets(listOf(muted, agents, offline, unsupported)),
+        )
+        val single = agents.copy(away = AwayState(rev = 3, mutedAgents = listOf("codex")))
+        assertEquals(listOf(ResumeTarget(single, "codex")), resumeTargets(listOf(single)))
+    }
 
     // MARK: Collaboration Tree Nesting & Flattening
 

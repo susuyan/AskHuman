@@ -33,6 +33,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +66,7 @@ import com.naituw.humaninloop.design.AHChip
 import com.naituw.humaninloop.design.AHGlassIconButton
 import com.naituw.humaninloop.design.AHRootTopHeader
 import com.naituw.humaninloop.design.AgentBadge
+import com.naituw.humaninloop.design.AgentBrandStyles
 import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
@@ -92,6 +95,7 @@ import com.naituw.humaninloop.design.mixedWith
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.design.resolveCardBorderColor
 import com.naituw.humaninloop.engine.AgentItem
+import com.naituw.humaninloop.engine.AwayMuteResult
 import com.naituw.humaninloop.engine.AwayOverview
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.ListReadiness
@@ -101,13 +105,14 @@ import com.naituw.humaninloop.engine.RemoteBackend
 import com.naituw.humaninloop.engine.SyncStatus
 import com.naituw.humaninloop.engine.TaskProgress
 import com.naituw.humaninloop.protocol.MarkView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
  * Agents root tab showing Starting launches plus Waiting / Working / Idle / Ended sessions with
  * monochrome collaboration hierarchy rails (Architecture Invariant D13).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AgentsScreen(
     engineState: EngineState,
@@ -146,6 +151,7 @@ fun AgentsScreen(
     }
 
     val awayOverview = engineState.awayOverview
+    val mutedMacs = engineState.onlineMutedMacs
     val syncState = when (engineState.syncStatus) {
         SyncStatus.UP_TO_DATE -> SyncState.Idle
         SyncStatus.UPDATING -> SyncState.Updating
@@ -283,6 +289,11 @@ fun AgentsScreen(
                     contentPadding = PaddingValues(top = 6.dp, bottom = bottomPad),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (mutedMacs.isNotEmpty()) {
+                        stickyHeader(key = "mute-strip") {
+                            AgentMuteStrip(mutedMacs, backend)
+                        }
+                    }
                     if (selectedMacFilter != null) {
                         item(key = "mac-filter") {
                             val name = macsById[selectedMacFilter]?.name ?: selectedMacFilter
@@ -381,7 +392,7 @@ fun AgentsScreen(
                                 ) { row ->
                                     val mac = macsById[row.agent.macId]
                                     val mark = engineState.marks.mark(row.agent.macId, row.agent.agentKey)
-                                    val isAway = AwayOverview.isAway(row.agent.view.sessionId, mac)
+                                    val isAway = AwayOverview.isAway(row.agent.view.sessionId, mac, row.agent.view.kind)
                                     AgentTreeRowItem(
                                         row = row,
                                         mac = mac,
@@ -434,6 +445,119 @@ fun AgentsScreen(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AgentMuteStrip(macs: List<MacState>, backend: RemoteBackend) {
+    val colors = AskHumanTheme.colors
+    val scope = rememberCoroutineScope()
+    var expanded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val mac = macs.singleOrNull()
+    val summary = when {
+        mac == null -> stringResource(R.string.agents_mute_macs, macs.size)
+        mac.isHostMuted -> stringResource(R.string.agents_mute_host, mac.name)
+        else -> stringResource(
+            R.string.agents_mute_individual,
+            mac.mutedAgents.distinct().joinToString { AgentBrandStyles.label(it) },
+            mac.name,
+        )
+    }
+    val targets = remember(macs) { resumeTargets(macs) }
+    fun resume(target: ResumeTarget) {
+        expanded = false
+        busy = true
+        scope.launch {
+            try {
+                val result = if (target.agent == null) {
+                    backend.setHostMute(target.mac.id, muted = false, allAgents = target.allAgents)
+                } else {
+                    backend.setAgentMute(target.mac.id, target.agent, muted = false)
+                }
+                failed = result != AwayMuteResult.Ok
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failed = true
+            } finally {
+                busy = false
+            }
+        }
+    }
+    AHCard(
+        modifier = Modifier.background(colors.groupedBackground)
+            .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 4.dp)
+            .semantics { testTag = "agent-mute-strip" },
+        padding = 6.dp,
+        tint = colors.warning,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = colors.warningInk, modifier = Modifier.size(20.dp))
+            Text(
+                summary, modifier = Modifier.weight(1f), style = AskHumanTextStyles.footnote,
+                color = colors.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            Box {
+                TextButton(
+                    enabled = !busy && targets.isNotEmpty(),
+                    onClick = {
+                        if (targets.size == 1 && mac != null) resume(targets.single()) else expanded = true
+                    },
+                ) {
+                    if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text(stringResource(R.string.agents_resume))
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    for (target in targets) {
+                        DropdownMenuItem(
+                            text = {
+                                val name = target.mac.name
+                                val label = when {
+                                    target.agent != null -> stringResource(
+                                        R.string.agents_resume_agent, AgentBrandStyles.label(target.agent), name,
+                                    )
+                                    target.allAgents -> stringResource(R.string.agents_resume_all, name)
+                                    target.mac.mutedAgents.isNotEmpty() -> stringResource(R.string.agents_resume_host_only, name)
+                                    else -> stringResource(R.string.agents_resume_host, name)
+                                }
+                                Text(label)
+                            },
+                            onClick = { resume(target) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (failed) {
+        AlertDialog(
+            onDismissRequest = { failed = false },
+            text = { Text(stringResource(R.string.agents_resume_failed)) },
+            confirmButton = { TextButton(onClick = { failed = false }) { Text(stringResource(DesignR.string.ok)) } },
+        )
+    }
+}
+
+internal data class ResumeTarget(val mac: MacState, val agent: String? = null, val allAgents: Boolean = false)
+
+internal fun resumeTargets(macs: List<MacState>): List<ResumeTarget> = buildList {
+    for (mac in macs) {
+        if (!mac.caps.agentMute || mac.link != MacLink.ONLINE) continue
+        val agents = mac.mutedAgents.distinct()
+        if (mac.isHostMuted) {
+            add(ResumeTarget(mac))
+        } else {
+            agents.forEach { add(ResumeTarget(mac, agent = it)) }
+        }
+        if (agents.size > 1 || (mac.isHostMuted && agents.isNotEmpty())) {
+            add(ResumeTarget(mac, allAgents = true))
         }
     }
 }

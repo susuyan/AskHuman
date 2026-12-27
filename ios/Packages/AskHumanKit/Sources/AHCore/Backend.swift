@@ -123,6 +123,9 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Turns the Mac's global away switch on (with a note the Agents see) or off. The new state comes back as
     /// `MacState.away`. Throws `.macOffline` when the Mac cannot be reached.
     func setAway(macId: String, on: Bool, note: String?) async throws
+    /// Unmuting a Mac preserves individual mutes unless the caller asks to resume all Agents.
+    func setHostMute(macId: String, muted: Bool, allAgents: Bool) async throws -> AwayMuteResult
+    func setAgentMute(macId: String, agent: String, muted: Bool) async throws -> AwayMuteResult
     /// Sets or clears what one Agent session does on its own (`sessionId` is the Agent's own id).
     func setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) async throws
 
@@ -181,6 +184,10 @@ public protocol RemoteBackend: AnyObject, Sendable {
 }
 
 public extension RemoteBackend {
+    func setHostMute(macId: String, muted: Bool) async throws -> AwayMuteResult {
+        try await setHostMute(macId: macId, muted: muted, allAgents: false)
+    }
+
     func queryInterject(macId: String, agentKey: String, editable: Bool = false, take: Bool = false, clientMsgId: String? = nil) async throws -> InterjectInfo {
         try await queryInterject(macId: macId, agentKey: agentKey, editable: editable, take: take, clientMsgId: clientMsgId)
     }

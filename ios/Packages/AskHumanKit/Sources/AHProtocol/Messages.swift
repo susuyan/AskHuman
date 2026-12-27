@@ -25,6 +25,8 @@ public struct Caps: Codable, Equatable, Sendable {
     /// The Mac has away mode (`away.*`, a `directive` with an answer, `escalated` on requests). A Mac
     /// without it would drop the directive, so the phone shows no away control for it.
     public var away: Bool
+    /// The Mac accepts host and Agent mute commands and returns a verdict for each one.
+    @OmitFalse public var agentMute: Bool
     /// The Mac takes notes written on passages of the message (`answer.submit` `annotations`, `annotatable` on
     /// requests; docs/specs/message-annotations.md). A Mac without it would drop the notes, so the phone offers
     /// none for it. Left out of the wire when false, like on the Mac side, so a Mac and a phone that both
@@ -77,7 +79,7 @@ public struct Caps: Codable, Equatable, Sendable {
 
     public init(
         newTask: Bool, interject: Bool, watch: Bool, todos: Bool = false, answerTodos: Bool = false,
-        away: Bool = false, annotations: Bool = false, attachmentAnnotations: Bool = false,
+        away: Bool = false, agentMute: Bool = false, annotations: Bool = false, attachmentAnnotations: Bool = false,
         htmlAnnotations: Bool = false, liveUpdate: Bool = false, sessionHistory: Bool = false,
         historyPictures: Bool = false, trafficSync: Bool = false, trafficUsage: Bool = false,
         leanAgents: Bool = false, binary: Bool = false, assetPreview: Bool = false, htmlBlocks: Bool = false, attachmentLinks: Bool = false, attachmentImages: Bool = false, notes: Bool = false,
@@ -104,6 +106,7 @@ public struct Caps: Codable, Equatable, Sendable {
         self.todos = todos
         self.answerTodos = answerTodos
         self.away = away
+        self.agentMute = agentMute
         self.annotations = annotations
         self.attachmentAnnotations = attachmentAnnotations
         self.htmlAnnotations = htmlAnnotations
@@ -123,6 +126,7 @@ public struct Caps: Codable, Equatable, Sendable {
         todos = try c.decodeIfPresent(Bool.self, forKey: .todos) ?? false
         answerTodos = try c.decodeIfPresent(Bool.self, forKey: .answerTodos) ?? false
         away = try c.decodeIfPresent(Bool.self, forKey: .away) ?? false
+        agentMute = try c.decodeIfPresent(Bool.self, forKey: .agentMute) ?? false
         annotations = try c.decodeIfPresent(Bool.self, forKey: .annotations) ?? false
         attachmentAnnotations = try c.decodeIfPresent(Bool.self, forKey: .attachmentAnnotations) ?? false
         htmlAnnotations = try c.decodeIfPresent(Bool.self, forKey: .htmlAnnotations) ?? false
@@ -2211,29 +2215,77 @@ public struct AwayState: WireMessage {
     public static let type = "away.state"
     public var rev: UInt64
     public var global: AwayGlobal?
+    public var muteAll: Bool?
+    public var mutedAgents: [String]?
+    public var configuredAgents: [String]?
     public var sessions: [AwaySession]
     /// Questions that reached the user as escalations and still wait for an answer.
     public var escalatedWaiting: Int
 
-    public init(rev: UInt64, global: AwayGlobal? = nil, sessions: [AwaySession] = [], escalatedWaiting: Int = 0) {
+    public init(
+        rev: UInt64, global: AwayGlobal? = nil, sessions: [AwaySession] = [], escalatedWaiting: Int = 0,
+        muteAll: Bool? = nil, mutedAgents: [String]? = nil, configuredAgents: [String]? = nil
+    ) {
         self.rev = rev
         self.global = global
+        self.muteAll = muteAll
+        self.mutedAgents = mutedAgents
+        self.configuredAgents = configuredAgents
         self.sessions = sessions
         self.escalatedWaiting = escalatedWaiting
     }
 }
 
-/// Turn the global away switch on (with an optional note for the Agents) or off.
+/// When `muteAll` is present the command controls host mute. Only its absence selects away mode.
 public struct AwaySet: WireMessage {
     public static let type = "away.set"
     public var clientMsgId: String
     public var on: Bool
     public var note: String?
+    public var muteAll: Bool?
+    public var allAgents: Bool?
 
-    public init(clientMsgId: String, on: Bool, note: String? = nil) {
+    public init(clientMsgId: String, on: Bool, note: String? = nil, muteAll: Bool? = nil, allAgents: Bool? = nil) {
         self.clientMsgId = clientMsgId
         self.on = on
         self.note = note
+        self.muteAll = muteAll
+        self.allAgents = allAgents
+    }
+}
+
+public struct AwayAgentSet: WireMessage {
+    public static let type = Wire.T.awayAgentSet
+    public var clientMsgId: String
+    public var agent: String
+    public var muted: Bool
+
+    public init(clientMsgId: String, agent: String, muted: Bool) {
+        self.clientMsgId = clientMsgId
+        self.agent = agent
+        self.muted = muted
+    }
+}
+
+public struct AwayMuteAck: WireMessage {
+    public static let type = Wire.T.awayMuteAck
+    public var clientMsgId: String
+    public var ok: Bool
+    public var reason: String?
+    public var count: Int?
+    public var agents: [String]?
+    public var firstRequestId: String?
+
+    public init(
+        clientMsgId: String, ok: Bool, reason: String? = nil, count: Int? = nil,
+        agents: [String]? = nil, firstRequestId: String? = nil
+    ) {
+        self.clientMsgId = clientMsgId
+        self.ok = ok
+        self.reason = reason
+        self.count = count
+        self.agents = agents
+        self.firstRequestId = firstRequestId
     }
 }
 
@@ -3291,7 +3343,8 @@ public enum MessageRegistry {
         InterjectAck.self, InterjectClear.self, InterjectQuery.self, InterjectState.self,
         InterjectConsumed.self, TaskOptionsGet.self, TaskOptions.self, TaskWorkspaceEdit.self, TaskWorkspaceEditResult.self, TaskWorkspaceBrowse.self, TaskWorkspaceBrowseResult.self, TaskWorkspaceAdd.self, TaskWorkspaceAddResult.self, TaskTodosGet.self,
         TaskTodos.self, TaskSkillsGet.self, TaskSkills.self, TaskCreate.self, TaskStatus.self, SlotTake.self, SlotState.self,
-        AwayState.self, AwaySet.self, AwaySessionSet.self, MarksState.self, SessionEdit.self, SessionEditResult.self,
+        AwayState.self, AwaySet.self, AwaySessionSet.self, AwayAgentSet.self, AwayMuteAck.self,
+        MarksState.self, SessionEdit.self, SessionEditResult.self,
         TodoProjectsGet.self, TodoProjects.self, TodoListGet.self, ProjectTodos.self, TodoOperation.self,
         TodoAck.self, TodoGet.self, TodoDetail.self, TodoWatch.self, TodoChanged.self, SessionHistoryGet.self, SessionHistory.self,
         HistoryExchangeGet.self, HistoryExchange.self, AssetLinkGet.self, AssetLink.self,

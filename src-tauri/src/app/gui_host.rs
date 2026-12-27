@@ -1198,6 +1198,7 @@ fn start_tray_worker(app: AppHandle, requests: mpsc::Receiver<TrayProbe>) {
 }
 
 pub(crate) fn refresh_integration_updates(app: &AppHandle) {
+    tauri::async_runtime::spawn(crate::client::notify_integrations_changed_if_running());
     if let Some(state) = app.try_state::<HostState>() {
         state.probe(TrayProbe::IntegrationChanged);
     } else {

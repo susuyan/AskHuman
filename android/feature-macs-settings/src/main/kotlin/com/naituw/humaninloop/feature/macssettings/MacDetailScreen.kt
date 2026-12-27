@@ -69,6 +69,7 @@ import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.StatusDot
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
+import com.naituw.humaninloop.engine.AwayMuteResult
 import com.naituw.humaninloop.engine.AwayNote
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.EngineState
@@ -88,6 +89,7 @@ import com.naituw.humaninloop.design.R as DesignR
  * - Rename / local alias editor (`backend.renameMac`)
  * - 12-icon [DeviceIconPicker] grid (`backend.setMacIcon`)
  * - Per-Mac Away Mode toggle + optional note (`backend.setAway`)
+ * - Host and per-Agent mute controls with links to pending requests
  * - Active channel Slot Takeover button (`backend.takeSlot`)
  * - Connection & protocol details (transport TLS/WSS, caps, last seen, paired date, epoch/rev, delivery mode)
  * - Unpair Mac with [DestructiveConfirmDialog] (`backend.unpair`)
@@ -98,6 +100,7 @@ fun MacDetailScreen(
     engine: EngineState,
     backend: RemoteBackend,
     onBack: () -> Unit,
+    onOpenInbox: (String?) -> Unit,
     modifier: Modifier = Modifier,
     showBackButton: Boolean = true,
     protocolDetails: MacProtocolDetails? = null,
@@ -118,6 +121,8 @@ fun MacDetailScreen(
     var showAwayNoteDialog by remember { mutableStateOf(false) }
     var awayNoteDraft by remember { mutableStateOf("") }
     var awayBusy by remember { mutableStateOf(false) }
+    var pendingMute by remember(macId) { mutableStateOf<MuteControl?>(null) }
+    var muteResult by remember(macId) { mutableStateOf<AwayMuteResult>(AwayMuteResult.Ok) }
     var confirmUnpair by remember { mutableStateOf(false) }
     var takingSlot by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<MacActionFailure?>(null) }
@@ -129,6 +134,24 @@ fun MacDetailScreen(
             throw cancelled
         } catch (error: Exception) {
             failure = MacActionFailure(title, macFailureLabel(error))
+        }
+    }
+
+    fun toggleMute(control: MuteControl, muted: Boolean) {
+        if (pendingMute != null) return
+        pendingMute = control
+        scope.launch {
+            try {
+                performAction(R.string.ms_mute_failed) {
+                    muteResult = if (control.agent == null) {
+                        backend.setHostMute(macId, muted)
+                    } else {
+                        backend.setAgentMute(macId, control.agent, muted)
+                    }
+                }
+            } finally {
+                pendingMute = null
+            }
         }
     }
 
@@ -158,7 +181,14 @@ fun MacDetailScreen(
         }
 
         val statusKind = resolveMacStatusPill(mac, engine.phase)
-        val isAway = mac.away?.global != null
+        val isAway = mac.isGlobalAway
+        val awayUnavailable = when {
+            !mac.caps.away -> R.string.ms_away_mode_unsupported
+            mac.link != MacLink.ONLINE -> R.string.ms_away_mode_offline
+            mac.isHostMuted -> R.string.ms_away_mode_host_muted
+            else -> null
+        }
+        val canToggleAway = awayUnavailable == null && !awayBusy
         val awayReplies = mac.away?.global?.replies ?: 0
         val transportLabel = resolveTransportLabel(engine.phase, protocolDetails?.transport)
 
@@ -296,7 +326,6 @@ fun MacDetailScreen(
                             tint = if (isAway) colors.awayInk else colors.secondaryForeground,
                         )
                         AHCard(tint = if (isAway) colors.awayTint else null) {
-                            val canToggleAway = mac.caps.away && mac.link == MacLink.ONLINE && !awayBusy
                             Row(
                                 modifier = Modifier.fillMaxWidth()
                                     .toggleable(value = isAway, enabled = canToggleAway, role = Role.Switch) { wantOn ->
@@ -326,13 +355,8 @@ fun MacDetailScreen(
                                         color = colors.heading,
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                     )
-                                    val desc = when {
-                                        !mac.caps.away -> stringResource(R.string.ms_away_mode_unsupported)
-                                        mac.link != MacLink.ONLINE -> stringResource(R.string.ms_away_mode_offline)
-                                        else -> stringResource(R.string.ms_away_mode_mac_desc)
-                                    }
                                     Text(
-                                        text = desc,
+                                        text = stringResource(awayUnavailable ?: R.string.ms_away_mode_mac_desc),
                                         color = colors.secondaryForeground,
                                         style = AskHumanTextStyles.footnote,
                                     )
@@ -376,6 +400,18 @@ fun MacDetailScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (mac.caps.agentMute || mac.link == MacLink.ONLINE) {
+                    item(key = "agent-takeover") {
+                        AgentTakeoverCard(
+                            mac = mac,
+                            controls = remember(mac, engine.inbox) { muteControls(mac, engine) },
+                            pending = pendingMute,
+                            onOpenInbox = onOpenInbox,
+                            onToggle = ::toggleMute,
+                        )
                     }
                 }
 
@@ -655,7 +691,7 @@ fun MacDetailScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = stringResource(DesignR.string.every_automatic_reply_carries_this_sentence_while_d9e564),
+                            text = stringResource(awayUnavailable ?: DesignR.string.every_automatic_reply_carries_this_sentence_while_d9e564),
                             color = colors.secondaryForeground,
                             style = AskHumanTextStyles.footnote,
                         )
@@ -673,7 +709,7 @@ fun MacDetailScreen(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = valid && !awayBusy,
+                        enabled = valid && canToggleAway,
                         onClick = {
                             val cleaned = awayNoteDraft.trim().ifEmpty { null }
                             showAwayNoteDialog = false
@@ -702,6 +738,12 @@ fun MacDetailScreen(
                 containerColor = colors.surface,
             )
         }
+
+        MuteResultDialog(
+            result = muteResult,
+            onOpenInbox = onOpenInbox,
+            onDismiss = { muteResult = AwayMuteResult.Ok },
+        )
 
         failure?.let { error ->
             AlertDialog(
@@ -815,6 +857,7 @@ private fun CapabilityBadges(caps: Caps) {
     val colors = AskHumanTheme.colors
     val items = listOf(
         stringResource(R.string.ms_cap_away) to caps.away,
+        stringResource(R.string.ms_agent_takeover) to caps.agentMute,
         stringResource(R.string.ms_cap_todos) to caps.todos,
         stringResource(R.string.ms_cap_watch) to caps.watch,
         stringResource(R.string.ms_cap_interject) to caps.interject,

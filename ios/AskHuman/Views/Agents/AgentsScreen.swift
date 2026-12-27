@@ -192,6 +192,7 @@ private struct AgentsList: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { MuteStrip() }
         .refreshable { await store.refresh() }
         .raised($brokerTrouble, after: 10, while: store.syncStatus == .reconnecting)
         .raised($loadingTooLong, after: 15, while: readiness == .loading)

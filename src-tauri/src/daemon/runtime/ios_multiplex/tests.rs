@@ -26,6 +26,25 @@ fn waiting(state: &ServerState, host: &str, key: &str) -> Option<(String, u64)> 
 }
 
 #[tokio::test]
+async fn an_unsupported_mute_write_fails_its_waiter_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = new_state(dir.path());
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    state
+        .remote
+        .inner
+        .lock()
+        .unwrap()
+        .away_replies
+        .insert(("mac".into(), "mute".into()), tx);
+    error(&state, "mac", "mute", "unsupported_type");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ipc::AwayResult::Failed(reason)) if reason == "unsupported_type"
+    ));
+}
+
+#[tokio::test]
 async fn options_replies_match_their_request_or_the_latest_legacy_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let state = new_state(dir.path());

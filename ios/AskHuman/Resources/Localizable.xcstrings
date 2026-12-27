@@ -1310,6 +1310,16 @@
         }
       }
     },
+    "Agent takeover" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 接管"
+          }
+        }
+      }
+    },
     "Agent tasks are turned off in AskHuman Settings on this Mac." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1366,6 +1376,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有 Agent"
+          }
+        }
+      }
+    },
+    "All Agents muted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部 Agent 已静音"
           }
         }
       }
@@ -1609,6 +1629,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此会话的 AskHuman"
+          }
+        }
+      }
+    },
+    "AskHuman is restoring requests on this Mac. Try again when it finishes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 上的 AskHuman 正在恢复请求，请在恢复完成后重试。"
           }
         }
       }
@@ -2475,6 +2505,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法添加附件"
+          }
+        }
+      }
+    },
+    "Could not change mute settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法更改静音设置"
           }
         }
       }
@@ -3595,6 +3635,16 @@
         }
       }
     },
+    "Go to Inbox" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前往收件箱"
+          }
+        }
+      }
+    },
     "Go with your best judgement; ask again if you are stuck" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3804,6 +3854,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "靛色"
+          }
+        }
+      }
+    },
+    "Individual mute settings apply when you turn off mute for this Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭整机静音后，各 Agent 的独立静音设置仍然生效。"
           }
         }
       }
@@ -4364,12 +4424,42 @@
         }
       }
     },
+    "Mute all Agents on this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "静音这台 Mac 的全部 Agent"
+          }
+        }
+      }
+    },
     "Mute mode" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "静音模式"
+          }
+        }
+      }
+    },
+    "Muted · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已静音 · %@"
+          }
+        }
+      }
+    },
+    "Muted — resume takeover first" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已静音，请先恢复接管"
           }
         }
       }
@@ -6535,6 +6625,44 @@
         }
       }
     },
+    "Resolve %lld pending requests in the Inbox before muting." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Resolve %lld pending request in the Inbox before muting."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Resolve %lld pending requests in the Inbox before muting."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收件箱还有 %lld 条待处理请求，处理后即可静音。"
+          }
+        }
+      }
+    },
+    "Resolve pending requests in the Inbox before muting." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先处理收件箱中的待处理请求，再开启静音。"
+          }
+        }
+      }
+    },
     "Restore" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6551,6 +6679,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "结果未知"
+          }
+        }
+      }
+    },
+    "Resume" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复接管"
           }
         }
       }
@@ -8547,6 +8685,16 @@
         }
       }
     },
+    "This Mac does not recognize that Agent." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 无法识别该 Agent。"
+          }
+        }
+      }
+    },
     "This Mac has no supported terminal or Codex App to start an Agent in." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9191,6 +9339,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请先更新这台 Mac 上的 AskHuman"
+          }
+        }
+      }
+    },
+    "Update AskHuman on this Mac to control Agent mute settings from your phone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新这台 Mac 上的 AskHuman 后，即可在手机上控制 Agent 静音。"
           }
         }
       }

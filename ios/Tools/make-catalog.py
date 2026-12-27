@@ -48,6 +48,10 @@ PLURAL_EN = {
     "%lld attachments": ("%lld attachment", "%lld attachments"),
     "%lld annotations": ("%lld annotation", "%lld annotations"),
     "%lld pending requests": ("%lld pending request", "%lld pending requests"),
+    "Resolve %lld pending requests in the Inbox before muting.": (
+        "Resolve %lld pending request in the Inbox before muting.",
+        "Resolve %lld pending requests in the Inbox before muting.",
+    ),
     "%lld pending requests hidden by the current filter.": (
         "%lld pending request is hidden by the current filter.",
         "%lld pending requests are hidden by the current filter.",
@@ -835,6 +839,21 @@ ZH = {
     "Discussion entries: %lld": "讨论：%lld 条",
     "A todo you picked is no longer on the list. The list is up to date now: choose again and send.": "你选的待办已经不在列表里了。列表已更新，请重新选择后再发送。",
     "Choose again": "重新选择",
+    # Host and Agent mute controls (docs/specs/agent-mute.md)
+    "Agent takeover": "Agent 接管",
+    "Mute all Agents on this Mac": "静音这台 Mac 的全部 Agent",
+    "Individual mute settings apply when you turn off mute for this Mac.": "关闭整机静音后，各 Agent 的独立静音设置仍然生效。",
+    "Update AskHuman on this Mac to control Agent mute settings from your phone.": "更新这台 Mac 上的 AskHuman 后，即可在手机上控制 Agent 静音。",
+    "Resolve %lld pending requests in the Inbox before muting.": "收件箱还有 %lld 条待处理请求，处理后即可静音。",
+    "Resolve pending requests in the Inbox before muting.": "请先处理收件箱中的待处理请求，再开启静音。",
+    "Could not change mute settings": "无法更改静音设置",
+    "AskHuman is restoring requests on this Mac. Try again when it finishes.": "这台 Mac 上的 AskHuman 正在恢复请求，请在恢复完成后重试。",
+    "This Mac does not recognize that Agent.": "这台 Mac 无法识别该 Agent。",
+    "Go to Inbox": "前往收件箱",
+    "All Agents muted": "全部 Agent 已静音",
+    "Muted · %@": "已静音 · %@",
+    "Muted — resume takeover first": "已静音，请先恢复接管",
+    "Resume": "恢复接管",
     # Away mode (docs/specs/special-replies.md D30–D36); the words follow the desktop app
     "less than a minute": "不到 1 分钟",
     "For %@": "已 %@",

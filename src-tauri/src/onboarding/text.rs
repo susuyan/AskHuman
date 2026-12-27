@@ -1435,7 +1435,12 @@ impl TextDeps for RealDeps {
     }
 
     fn apply_agents(&mut self, selections: &[Selection]) -> Vec<ApplyResult> {
-        apply::apply(selections)
+        let results = apply::apply(selections);
+        // An integration can change even if a later write or verification fails.
+        if !results.is_empty() {
+            cfgio::block_on(crate::client::notify_integrations_changed_if_running());
+        }
+        results
     }
 
     fn channel_rows(&mut self) -> Vec<ChannelStatus> {

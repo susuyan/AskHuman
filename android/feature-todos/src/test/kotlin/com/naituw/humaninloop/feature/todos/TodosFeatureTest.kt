@@ -1,6 +1,7 @@
 package com.naituw.humaninloop.feature.todos
 
 import com.naituw.humaninloop.engine.AgentItem
+import com.naituw.humaninloop.engine.AwayMuteResult
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.engine.EngineState
@@ -576,6 +577,8 @@ class TodosFeatureTest {
         override suspend fun dismissTask(id: String) = Unit
         override suspend fun takeSlot(macId: String) = Unit
         override suspend fun setAway(macId: String, on: Boolean, note: String?) = Unit
+        override suspend fun setHostMute(macId: String, muted: Boolean, allAgents: Boolean): AwayMuteResult = error("unused")
+        override suspend fun setAgentMute(macId: String, agent: String, muted: Boolean): AwayMuteResult = error("unused")
         override suspend fun setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) = Unit
         override suspend fun endAllAway() = Unit
         override suspend fun todoProjects(macId: String): TodoProjects = TodoProjects(rev = 1L, mode = "local", projects = emptyList())

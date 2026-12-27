@@ -247,13 +247,22 @@ pub(crate) async fn open_inbox_settings_if_running(tab: Option<&str>) -> std::io
 
 /// Nudge an already-running daemon to check `config.json` immediately without spawning one.
 pub(crate) async fn notify_config_changed_if_running() {
+    notify_if_running(ClientMsg::Status).await;
+}
+
+/// Request a fresh integration list without starting a daemon for a settings or CLI edit.
+pub(crate) async fn notify_integrations_changed_if_running() {
+    notify_if_running(ClientMsg::Away {
+        op: crate::daemon::away::AwayOp::State,
+    })
+    .await;
+}
+
+async fn notify_if_running(message: ClientMsg) {
     let Ok((mut reader, mut writer)) = connect_split().await else {
         return;
     };
-    if ipc::write_msg(&mut writer, &ClientMsg::Status)
-        .await
-        .is_err()
-    {
+    if ipc::write_msg(&mut writer, &message).await.is_err() {
         return;
     }
     let _ = tokio::time::timeout(

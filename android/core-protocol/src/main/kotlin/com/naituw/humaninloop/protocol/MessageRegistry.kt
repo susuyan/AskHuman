@@ -4,7 +4,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
 
 /**
- * Registry of all 83 catalog wire message types (plus helper access to `traffic.usage`),
+ * Registry of all catalog wire message types (plus helper access to `traffic.usage`),
  * enabling strict cross-language fixture verification and dynamic dispatch.
  * Mirrors `MessageRegistry` in `AHProtocol/Messages.swift`.
  */
@@ -72,6 +72,8 @@ object MessageRegistry {
         AwayState.TYPE to AwayState.serializer(),
         AwaySet.TYPE to AwaySet.serializer(),
         AwaySessionSet.TYPE to AwaySessionSet.serializer(),
+        AwayAgentSet.TYPE to AwayAgentSet.serializer(),
+        AwayMuteAck.TYPE to AwayMuteAck.serializer(),
         MarksState.TYPE to MarksState.serializer(),
         SessionEdit.TYPE to SessionEdit.serializer(),
         SessionEditResult.TYPE to SessionEditResult.serializer(),
@@ -103,12 +105,12 @@ object MessageRegistry {
     ) as Map<String, KSerializer<WireMessage>>
 
     /**
-     * All 83 registered catalog message types (excluding out-of-registry `traffic.usage`).
+     * All registered catalog message types (excluding out-of-registry `traffic.usage`).
      */
     val allTypes: Set<String> get() = serializers.keys
 
     /**
-     * All 84 wire message types including `traffic.usage`.
+     * All wire message types including `traffic.usage`.
      */
     val allTypesIncludingTraffic: Set<String> get() = serializers.keys + TrafficSync.TYPE
 

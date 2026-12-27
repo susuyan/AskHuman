@@ -402,7 +402,7 @@ data class AwaySheetState(
 
     fun toggleMac(macId: String, away: AwayOverview): AwaySheetState {
         val entry = away.macs.firstOrNull { it.id == macId } ?: return this
-        if (!entry.online || !entry.supported) return this
+        if (awayMacUnavailableReason(entry) != null) return this
         val next = selectedMacIds.toMutableSet()
         if (!next.add(macId)) next.remove(macId)
         return copy(selectedMacIds = next)
@@ -481,11 +481,13 @@ fun formatAwayDuration(
 enum class AwayMacUnavailableReason {
     UPDATE_REQUIRED,
     OFFLINE,
+    HOST_MUTED,
 }
 
 fun awayMacUnavailableReason(entry: AwayOverview.Entry): AwayMacUnavailableReason? = when {
     !entry.supported -> AwayMacUnavailableReason.UPDATE_REQUIRED
     !entry.online -> AwayMacUnavailableReason.OFFLINE
+    entry.isHostMuted -> AwayMacUnavailableReason.HOST_MUTED
     else -> null
 }
 

@@ -129,6 +129,8 @@ public enum Wire {
         public static let unpaired = "unpaired"
         public static let pushRegister = "push.register"
         public static let pushState = "push.state"
+        public static let awayAgentSet = "away.agent.set"
+        public static let awayMuteAck = "away.mute.ack"
     }
 }
 

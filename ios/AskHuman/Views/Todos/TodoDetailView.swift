@@ -96,7 +96,7 @@ struct TodoDetailView: View {
                     if let project = detail.project { Label(project.name, systemImage: "folder") }
                     Label(macName, systemImage: (mac?.effectiveIcon ?? .imac).sfSymbol)
                     if let agent = detail.agent {
-                        Label("Created by \(TodoAgentName.label(agent))", systemImage: "person")
+                        Label("Created by \(AgentStyle.label(agent))", systemImage: "person")
                     }
                 }
                 .labelStyle(TodoDetailNameStyle())
@@ -198,7 +198,7 @@ private struct TodoStandingLine: View {
         let words = self.words
         let accessible = dynamicTypeSize.isAccessibilitySize
         HStack(spacing: 6) {
-            if let agent = detail.claimedBy.flatMap(TodoAgentName.badge) {
+            if let agent = detail.claimedBy.flatMap(AgentStyle.badge) {
                 AgentBadge(agent: agent, size: accessible ? 32 : 20)
             } else {
                 Image(systemName: words.symbol).foregroundStyle(words.tint)
@@ -234,7 +234,7 @@ private struct TodoStandingLine: View {
         case .claimed:
             return Words(title: working ?? Text("In progress"), subtitle: nil, symbol: "sparkles", tint: .accentColor)
         case .done:
-            let title = detail.doneBy.map { Text("Completed by \(TodoAgentName.label($0))") } ?? Text("Done")
+            let title = detail.doneBy.map { Text("Completed by \(AgentStyle.label($0))") } ?? Text("Done")
             return Words(title: title, subtitle: nil, symbol: "checkmark.circle.fill", tint: .green)
         case .gone:
             return Words(title: Text("Not on this Mac"), subtitle: nil, symbol: "questionmark.circle", tint: .secondary)
@@ -245,7 +245,7 @@ private struct TodoStandingLine: View {
 
     /// "In progress · Cursor", when an Agent has the todo.
     private var working: Text? {
-        detail.claimedBy.map { Text("In progress · \(TodoAgentName.label($0))") }
+        detail.claimedBy.map { Text("In progress · \(AgentStyle.label($0))") }
     }
 
     /// When a finished todo was finished.
@@ -286,7 +286,7 @@ private struct TodoThreadRow: View {
 
     private var author: Text {
         if entry.human { return Text("You") }
-        if let by = entry.by { return Text(verbatim: TodoAgentName.label(by)) }
+        if let by = entry.by { return Text(verbatim: AgentStyle.label(by)) }
         return Text("Agent")
     }
 
@@ -308,7 +308,7 @@ private struct TodoThreadRow: View {
                 if answer.human {
                     Text("You answered")
                 } else if let by = answer.by {
-                    Text("\(TodoAgentName.label(by)) answered")
+                    Text("\(AgentStyle.label(by)) answered")
                 } else {
                     Text("Answered")
                 }

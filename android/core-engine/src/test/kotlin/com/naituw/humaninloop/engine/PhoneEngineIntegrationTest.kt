@@ -20,7 +20,9 @@ import com.naituw.humaninloop.protocol.AssetError
 import com.naituw.humaninloop.protocol.AssetGet
 import com.naituw.humaninloop.protocol.AssetLinkGet
 import com.naituw.humaninloop.protocol.AssetRef
+import com.naituw.humaninloop.protocol.AwayAgentSet
 import com.naituw.humaninloop.protocol.AwayGlobal
+import com.naituw.humaninloop.protocol.AwayMuteAck
 import com.naituw.humaninloop.protocol.AwaySessionSet
 import com.naituw.humaninloop.protocol.AwaySessionSetting
 import com.naituw.humaninloop.protocol.AwaySet
@@ -181,6 +183,7 @@ class PhoneEngineIntegrationTest {
             todos = true,
             answerTodos = true,
             away = true,
+            agentMute = true,
             annotations = true,
             attachmentAnnotations = true,
             htmlAnnotations = true,
@@ -512,7 +515,12 @@ class PhoneEngineIntegrationTest {
                 AwaySet.TYPE -> {
                     val a = plain.body(AwaySet.serializer(), AwaySet.TYPE)
                     if (a.clientMsgId.isBlank()) record("blank clientMsgId")
+                    if (a.muteAll != null && (a.on || a.note != null)) record("mute changes Away mode")
                     if ((a.note?.length ?: 0) > AwayNote.MAX_CHARS) record("away note exceeds 500 chars")
+                }
+                AwayAgentSet.TYPE -> {
+                    val a = plain.body(AwayAgentSet.serializer(), AwayAgentSet.TYPE)
+                    if (a.clientMsgId.isBlank() || a.agent.isBlank()) record("blank clientMsgId/agent")
                 }
                 AwaySessionSet.TYPE -> {
                     val a = plain.body(AwaySessionSet.serializer(), AwaySessionSet.TYPE)
@@ -704,6 +712,152 @@ class PhoneEngineIntegrationTest {
             first.close()
             second.close()
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun muteCommandsMatchRepliesAndOnlySnapshotsChangeMuteState() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.start(backgroundScope)
+        val engine = PhoneEngine(InMemoryEngineStorage(), broker.makeClient(), backgroundScope, clock, EngineConfig("Phone", appVersion = "1"))
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            runCurrent()
+            val host = async { engine.setHostMute(mac.macId, true) }
+            val agent = async { engine.setAgentMute(mac.macId, "codex", true) }
+            runCurrent()
+            val h = mac.receivedPlains.single { it.t == AwaySet.TYPE }.body(AwaySet.serializer(), AwaySet.TYPE)
+            val a = mac.receivedPlains.single { it.t == AwayAgentSet.TYPE }.body(AwayAgentSet.serializer(), AwayAgentSet.TYPE)
+            assertEquals(AwaySet(h.clientMsgId, on = false, muteAll = true), h)
+            assertEquals(AwayAgentSet(a.clientMsgId, "codex", true), a)
+            val wrongMacAck = Plain.of(AwayMuteAck.serializer(), AwayMuteAck(h.clientMsgId, false, "restoring"), clock.nowMs())
+            engine.dispatchMacMessage("other-mac", wrongMacAck, null)
+            mac.sendToPhone(AwayMuteAck.serializer(), AwayMuteAck(a.clientMsgId, true))
+            runCurrent()
+            assertEquals(AwayMuteResult.Ok, agent.await())
+            assertFalse(host.isCompleted)
+            assertFalse(engine.state.value.macs.single().hasAnyMute)
+            mac.sendToPhone(AwayMuteAck.serializer(), AwayMuteAck(h.clientMsgId, true))
+            assertEquals(AwayMuteResult.Ok, host.await())
+            val stale = Plain.of(AwaySet.serializer(), h, clock.nowMs())
+            assertFalse(engine.sendPlain(stale, mac.macId, muteKey = "${mac.macId}|${h.clientMsgId}"))
+
+            val muted = AwayState(
+                rev = 5, global = AwayGlobal(123), muteAll = true,
+                mutedAgents = listOf("codex"), configuredAgents = listOf("codex", "claude"),
+            )
+            mac.sendToPhone(AwayState.serializer(), muted)
+            mac.sendToPhone(AwayState.serializer(), muted.copy(rev = 4, muteAll = false))
+            runCurrent()
+            val snapshot = engine.state.value
+            assertTrue(snapshot.macs.single().isHostMuted)
+            assertEquals(listOf("codex"), snapshot.macs.single().mutedAgents)
+            assertEquals(listOf("codex", "claude"), snapshot.macs.single().configuredAgents)
+            assertFalse(snapshot.awayOverview.isGlobal)
+            assertTrue(snapshot.awayOverview.macs.single().isHostMuted)
+            assertTrue(snapshot.awayOverview.startable.isEmpty())
+            assertFalse(AwayOverview.isAway("s1", snapshot.macs.single()))
+            assertTrue(engine.endAllAwayResults().isEmpty())
+
+            mac.onMessage = { plain, _ ->
+                if (plain.t == AwaySet.TYPE) {
+                    val resume = plain.body(AwaySet.serializer(), AwaySet.TYPE)
+                    assertEquals(AwaySet(resume.clientMsgId, on = false, muteAll = false, allAgents = true), resume)
+                    mac.sendToPhone(AwayMuteAck.serializer(), AwayMuteAck(resume.clientMsgId, true))
+                }
+            }
+            assertEquals(AwayMuteResult.Ok, engine.setHostMute(mac.macId, false, allAgents = true))
+            assertTrue(engine.state.value.macs.single().isHostMuted)
+            mac.sendToPhone(AwayState.serializer(), muted.copy(rev = 6, global = null, muteAll = false, mutedAgents = null))
+            runCurrent()
+            assertFalse(engine.state.value.awayOverview.isGlobal)
+            assertFalse(engine.state.value.macs.single().hasAnyMute)
+            assertEquals(mac.macId, engine.state.value.awayOverview.startable.single().id)
+        } finally {
+            engine.close()
+            mac.close()
+        }
+    }
+
+    @Test
+    fun muteRejectionsPreserveBlockersAndPendingCallsEndOnTimeoutOrDisconnect() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock)
+        mac.start(backgroundScope)
+        val engine = PhoneEngine(
+            InMemoryEngineStorage(), broker.makeClient(), backgroundScope, clock,
+            EngineConfig("Phone", appVersion = "1", replyTimeoutMs = 1_000L),
+        )
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            runCurrent()
+            mac.onMessage = { plain, _ ->
+                when (plain.t) {
+                    AwaySet.TYPE -> {
+                        val set = plain.body(AwaySet.serializer(), AwaySet.TYPE)
+                        mac.sendToPhone(
+                            AwayMuteAck.serializer(),
+                            AwayMuteAck(set.clientMsgId, false, "blockedByPending", 2, listOf("claude"), "req-1"),
+                        )
+                    }
+                    AwayAgentSet.TYPE -> {
+                        val set = plain.body(AwayAgentSet.serializer(), AwayAgentSet.TYPE)
+                        val reason = if (set.agent == "codex") "restoring" else "invalidAgent"
+                        mac.sendToPhone(AwayMuteAck.serializer(), AwayMuteAck(set.clientMsgId, false, reason))
+                    }
+                }
+            }
+            assertEquals(AwayMuteResult.BlockedByPending(2, listOf("claude"), "req-1"), engine.setHostMute(mac.macId, true))
+            assertEquals(AwayMuteResult.Restoring, engine.setAgentMute(mac.macId, "codex", true))
+            assertEquals(AwayMuteResult.InvalidAgent, engine.setAgentMute(mac.macId, "unknown", true))
+            mac.onMessage = null
+            val timeout = runCatching { engine.setHostMute(mac.macId, false) }.exceptionOrNull()
+            assertTrue(timeout is BackendException.TimedOut)
+            assertTrue(engine.muteBoxes.isEmpty())
+            val resume = mac.receivedPlains.last { it.t == AwaySet.TYPE }.body(AwaySet.serializer(), AwaySet.TYPE)
+            assertEquals(AwaySet(resume.clientMsgId, on = false, muteAll = false, allAgents = false), resume)
+            val pending = async { runCatching { engine.setAgentMute(mac.macId, "codex", false) }.exceptionOrNull() }
+            runCurrent()
+            mac.sendToPhone(AwayMuteAck.serializer(), AwayMuteAck(resume.clientMsgId, true))
+            runCurrent()
+            assertFalse(pending.isCompleted)
+            mac.publishOnline(false)
+            runCurrent()
+            assertTrue(pending.isCompleted)
+            assertTrue(pending.await() is BackendException.MacOffline)
+            assertTrue(engine.muteBoxes.isEmpty())
+        } finally {
+            engine.close()
+            mac.close()
+        }
+    }
+
+    @Test
+    fun legacyAwaySupportDoesNotAllowMuteCommands() = runTest {
+        val clock = TestEngineClock()
+        val broker = LoopbackBroker(mapOf("acct1" to "pw1"))
+        val caps = Caps(newTask = false, interject = false, watch = false, away = true)
+        val mac = FakeMacHarness(broker, "acct1", "pw1", clock, caps = caps)
+        mac.start(backgroundScope)
+        val engine = PhoneEngine(InMemoryEngineStorage(), broker.makeClient(), backgroundScope, clock, EngineConfig("Phone", appVersion = "1"))
+        try {
+            engine.start()
+            engine.setUiForeground(true)
+            engine.startPairing(mac.pairCode().encode())
+            runCurrent()
+            assertTrue(runCatching { engine.setHostMute(mac.macId, true) }.exceptionOrNull() is BackendException.Rejected)
+            assertTrue(runCatching { engine.setAgentMute(mac.macId, "codex", true) }.exceptionOrNull() is BackendException.Rejected)
+            assertFalse(mac.receivedTypes.any { it == AwaySet.TYPE || it == AwayAgentSet.TYPE })
+        } finally {
+            engine.close()
+            mac.close()
         }
     }
 

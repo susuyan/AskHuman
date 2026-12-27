@@ -9,27 +9,32 @@ use crate::daemon::away::{self, AutoReply, AwayOp, AwaySnapshot};
 use crate::daemon::request::MuteTarget;
 use crate::integrations::{agent_lifecycle, agent_mode};
 
+/// Read the integration files at startup and after an explicit refresh from a local client.
+pub(super) fn configured_agents() -> Vec<String> {
+    // A project Dev daemon must never inspect the user's ordinary integration files.
+    if crate::development::session::requires_test_profile() {
+        return Vec::new();
+    }
+    AgentKind::ALL
+        .into_iter()
+        .filter(|&kind| {
+            agent_mode::current(agent_lifecycle::target_for_kind(kind)) != agent_mode::Mode::None
+        })
+        .map(|kind| kind.as_str().to_owned())
+        .collect()
+}
+
 /// The phone gateway reads this on each tick. Keep it in memory.
 pub(super) fn away_snapshot_light(state: &Arc<ServerState>) -> AwaySnapshot {
     let mut snapshot = state.away.snapshot();
+    snapshot.configured_agents = state.configured_agents.lock().unwrap().clone();
     snapshot.escalated_waiting = state.registry.escalated_waiting() as u32;
-    snapshot.pending_blocks = state.registry.blocking_pending_summary();
     snapshot
 }
 
 pub(super) fn away_snapshot(state: &Arc<ServerState>) -> AwaySnapshot {
     let mut snapshot = away_snapshot_light(state);
-    // A project Dev daemon must never inspect the user's ordinary integration files.
-    if !crate::development::session::requires_test_profile() {
-        snapshot.configured_agents = AgentKind::ALL
-            .into_iter()
-            .filter(|&kind| {
-                agent_mode::current(agent_lifecycle::target_for_kind(kind))
-                    != agent_mode::Mode::None
-            })
-            .map(|kind| kind.as_str().to_owned())
-            .collect();
-    }
+    snapshot.pending_blocks = state.registry.blocking_pending_summary();
     snapshot
 }
 
@@ -46,6 +51,17 @@ pub(super) fn broadcast_away(state: &Arc<ServerState>) {
 
 /// Applies one operation from a surface (tray, console, phone, CLI) and returns the new picture.
 pub(super) fn apply_away_op(state: &Arc<ServerState>, op: &AwayOp) -> AwaySnapshot {
+    if matches!(op, AwayOp::State) {
+        let agents = configured_agents();
+        let mut cached = state.configured_agents.lock().unwrap();
+        let changed = *cached != agents;
+        *cached = agents;
+        drop(cached);
+        if changed {
+            broadcast_away(state);
+        }
+        return away_snapshot(state);
+    }
     let target = match op {
         AwayOp::SetGlobal {
             mode: away::GlobalMode::Mute,
@@ -75,7 +91,7 @@ pub(super) fn apply_away_op(state: &Arc<ServerState>, op: &AwayOp) -> AwaySnapsh
             snapshot.blocked = Some(blocked);
             return snapshot;
         }
-        let mut muted = if matches!(op, AwayOp::State) || target.is_some() {
+        let mut muted = if target.is_some() {
             Vec::new()
         } else {
             state
@@ -712,6 +728,29 @@ mod tests {
         assert!(
             matches!(engine.judge_task(&ask, 2), away::Verdict::Reply(r) if r.kind == AutoKind::Mute)
         );
+    }
+
+    #[test]
+    fn gateway_reads_the_cached_agents_and_a_local_refresh_honors_dev_isolation() {
+        let _env = crate::development::testkit::process_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _target = crate::development::testkit::pin_project_dev_target(dir.path());
+        let state = test_state(dir.path());
+        assert!(configured_agents().is_empty());
+        *state.configured_agents.lock().unwrap() = vec!["codex".into()];
+        assert_eq!(away_snapshot_light(&state).configured_agents, ["codex"]);
+        let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        state.agent_subs.lock().unwrap().push(tx);
+        assert!(apply_away_op(&state, &AwayOp::State)
+            .configured_agents
+            .is_empty());
+        assert!(away_snapshot_light(&state).configured_agents.is_empty());
+        assert!(matches!(
+            frames.try_recv(),
+            Ok(ServerMsg::AgentsState { away: None, .. })
+        ));
+        apply_away_op(&state, &AwayOp::State);
+        assert!(frames.try_recv().is_err());
     }
 
     #[test]

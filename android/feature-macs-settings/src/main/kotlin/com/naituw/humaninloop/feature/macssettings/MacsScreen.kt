@@ -234,6 +234,7 @@ fun MacsScreen(
                     backgroundServiceEnabled = settings.backgroundServiceEnabled,
                     keepaliveState = settings.keepaliveState,
                     pendingCount = pendingCounts[target.macId] ?: 0,
+                    onOpenInbox = { callbacks.onOpenInbox(target.macId, it) },
                     bottomInset = bottomInset,
                     onBack = { setTarget(null) },
                 )
@@ -560,7 +561,7 @@ private fun MacListRowContent(
 ) {
     val colors = AskHumanTheme.colors
     val statusKind = resolveMacStatusPill(mac, phase)
-    val isAway = mac.away?.global != null
+    val isAway = mac.isGlobalAway
 
     Row(
         modifier = Modifier.fillMaxWidth(),

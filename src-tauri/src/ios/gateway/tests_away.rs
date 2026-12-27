@@ -6,8 +6,9 @@ use std::time::Duration;
 use super::requests::{DeliverRequest, Sink};
 use super::testkit::*;
 use super::*;
-use crate::daemon::away::{AwayOp, Directive, DirectiveKind, Scope, SessionSetting};
+use crate::daemon::away::{AwayOp, Directive, DirectiveKind, MuteBlocked, Scope, SessionSetting};
 use crate::ios::wire::{self, t, AnswerItem};
+use serde_json::json;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -25,6 +26,7 @@ async fn live() -> (Fixture, TestPhone) {
 fn set(on: bool, note: Option<&str>) -> wire::AwaySet {
     wire::AwaySet {
         mute_all: None,
+        all_agents: None,
         client_msg_id: "a1".into(),
         on,
         note: note.map(str::to_string),
@@ -40,6 +42,23 @@ fn session_set(session: &str, setting: &str) -> wire::AwaySessionSet {
     }
 }
 
+fn mute(id: &str, enabled: bool, all_agents: Option<bool>) -> wire::AwaySet {
+    wire::AwaySet {
+        client_msg_id: id.into(),
+        mute_all: Some(enabled),
+        all_agents,
+        ..set(false, None)
+    }
+}
+
+fn agent_mute(id: &str, agent: &str, muted: bool) -> wire::AwayAgentSet {
+    wire::AwayAgentSet {
+        client_msg_id: id.into(),
+        agent: agent.into(),
+        muted,
+    }
+}
+
 // ---------------------------------------------------------------- capability and first state
 
 #[tokio::test(start_paused = true)]
@@ -49,8 +68,12 @@ async fn the_mac_announces_away_mode_and_sends_its_state_after_hello() {
     phone.set_presence(true, true).await;
     let hello = phone.hello().await;
     assert!(hello.caps.away);
+    assert!(hello.caps.agent_mute);
     let state: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
     assert_eq!(state.rev, 0);
+    assert_eq!(state.mute_all, None);
+    assert!(state.muted_agents.is_empty());
+    assert!(state.configured_agents.is_empty());
     assert!(state.global.is_none());
     assert!(state.sessions.is_empty());
     assert_eq!(state.escalated_waiting, 0);
@@ -90,6 +113,211 @@ async fn resync_repeats_the_state_of_the_away_stream() {
 }
 
 // ---------------------------------------------------------------- commands
+
+#[test]
+fn explicit_global_modes_and_plain_away_have_distinct_wire_commands() {
+    let mut change = set(true, Some("keep going"));
+    assert_eq!(
+        away_set_to_op(&change),
+        AwayOp::Start {
+            note: change.note.clone()
+        }
+    );
+    change.mute_all = Some(false);
+    assert_eq!(
+        away_set_to_op(&change),
+        AwayOp::SetGlobal {
+            mode: GlobalMode::Away,
+            note: change.note.clone()
+        }
+    );
+    change.mute_all = Some(true);
+    assert_eq!(
+        away_set_to_op(&change),
+        AwayOp::SetGlobal {
+            mode: GlobalMode::Mute,
+            note: None
+        }
+    );
+    assert_eq!(
+        away_set_to_op(&mute("clear", false, Some(true))),
+        AwayOp::EndMute { all_agents: true }
+    );
+    assert_eq!(away_set_to_op(&set(false, None)), AwayOp::End);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resync_between_ticks_advances_the_revision_even_when_the_change_is_reversed() {
+    let (fx, mut phone) = live().await;
+    let id = phone.phone_id.clone();
+    let host = fx.host.clone();
+    let (done, wait) = oneshot::channel();
+    fx.gateway
+        .cmd
+        .send(Cmd::Run(Box::new(move |actor| {
+            // One actor turn keeps the periodic tick out of the A -> B -> A transition.
+            host.configured_agents.lock().unwrap().push("codex".into());
+            actor.send_stream_snapshot(&id, "away");
+            host.configured_agents.lock().unwrap().clear();
+            actor.tick_away();
+            let _ = done.send(());
+        })))
+        .unwrap();
+    wait.await.unwrap();
+    let during: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    let after: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(during.configured_agents, ["codex"]);
+    assert_eq!(during.rev, 1);
+    assert!(after.configured_agents.is_empty());
+    assert_eq!(after.rev, 2);
+    assert!(!phone.gets(t::AWAY_STATE, SECOND).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn host_mute_preserves_agent_mutes_until_all_agents_is_requested() {
+    let (fx, mut phone) = live().await;
+    let mut other = fx.live_phone().await;
+    other.recv(t::AWAY_STATE).await;
+    *fx.host.configured_agents.lock().unwrap() = vec!["codex".into(), "antigravity".into()];
+    let configured: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(configured.configured_agents, ["codex", "antigravity"]);
+    assert_eq!(configured.rev, 1);
+    other.recv(t::AWAY_STATE).await;
+
+    phone.send(&agent_mute("a5", "codex", true)).await;
+    assert_eq!(
+        phone.recv(t::AWAY_MUTE_ACK).await.b,
+        json!({"clientMsgId": "a5", "ok": true})
+    );
+    let agent: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(agent.rev, 2);
+    assert_eq!(agent.muted_agents, ["codex"]);
+    assert_eq!(
+        other.recv_body::<wire::AwayState>(t::AWAY_STATE).await,
+        agent
+    );
+
+    phone.send(&mute("a8", true, None)).await;
+    assert_eq!(
+        phone.recv(t::AWAY_MUTE_ACK).await.b,
+        json!({"clientMsgId": "a8", "ok": true})
+    );
+    let state: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(state.rev, 3);
+    assert_eq!(state.mute_all, Some(true));
+    assert_eq!(state.muted_agents, ["codex"]);
+    assert_eq!(state.configured_agents, configured.configured_agents);
+    assert!(state.global.is_none());
+    assert_eq!(
+        other.recv_body::<wire::AwayState>(t::AWAY_STATE).await,
+        state
+    );
+    assert!(!other.gets(t::AWAY_MUTE_ACK, SECOND).await);
+
+    phone.send(&mute("off", false, None)).await;
+    assert!(
+        phone
+            .recv_body::<wire::AwayMuteAck>(t::AWAY_MUTE_ACK)
+            .await
+            .ok
+    );
+    let off: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert_eq!(off.mute_all, None);
+    assert_eq!(off.muted_agents, ["codex"]);
+    phone.send(&set(true, Some("still away"))).await;
+    phone.recv(t::AWAY_STATE).await;
+    phone.send(&mute("a9", false, Some(true))).await;
+    assert!(
+        phone
+            .recv_body::<wire::AwayMuteAck>(t::AWAY_MUTE_ACK)
+            .await
+            .ok
+    );
+    let cleared = phone.recv(t::AWAY_STATE).await.b;
+    assert!(cleared.get("muteAll").is_none());
+    assert!(cleared.get("mutedAgents").is_none());
+    assert_eq!(cleared["global"]["note"], "still away");
+}
+
+#[tokio::test(start_paused = true)]
+async fn mute_refusals_are_private_and_replay_without_applying_the_change() {
+    let (fx, mut phone) = live().await;
+    let mut other = fx.live_phone().await;
+    other.recv(t::AWAY_STATE).await;
+    *fx.host.mute_blocked.lock().unwrap() = Some(MuteBlocked {
+        reason: None,
+        count: 2,
+        agents: vec!["codex".into()],
+        first_request_id: Some("req-1".into()),
+    });
+    let agent = agent_mute("a6", "codex", true);
+    phone.send(&agent).await;
+    let blocked = phone.recv(t::AWAY_MUTE_ACK).await.b;
+    assert_eq!(
+        blocked,
+        json!({
+            "clientMsgId": "a6", "ok": false, "reason": "blockedByPending",
+            "count": 2, "agents": ["codex"], "firstRequestId": "req-1"
+        })
+    );
+    let state: wire::AwayState = phone.recv_body(t::AWAY_STATE).await;
+    assert!(state.muted_agents.is_empty());
+    assert_eq!(state.rev, 0);
+    phone.send(&mute("global", true, None)).await;
+    let global = phone.recv(t::AWAY_MUTE_ACK).await.b;
+    assert_eq!(global["reason"], "blockedByPending");
+    assert_eq!(global["firstRequestId"], "req-1");
+    assert_eq!(
+        phone.recv_body::<wire::AwayState>(t::AWAY_STATE).await,
+        state
+    );
+
+    *fx.host.mute_blocked.lock().unwrap() = Some(MuteBlocked {
+        reason: Some("restoring".into()),
+        count: 0,
+        agents: Vec::new(),
+        first_request_id: None,
+    });
+    phone.send(&agent_mute("a7", "codex", true)).await;
+    assert_eq!(
+        phone.recv(t::AWAY_MUTE_ACK).await.b,
+        json!({"clientMsgId": "a7", "ok": false, "reason": "restoring"})
+    );
+    *fx.host.mute_blocked.lock().unwrap() = None;
+    phone.send(&agent).await;
+    assert_eq!(phone.recv(t::AWAY_MUTE_ACK).await.b, blocked);
+    phone.send(&agent_mute("a6", "codex", false)).await;
+    assert_eq!(phone.recv(t::ERROR).await.b["code"], "conflict");
+    phone.send(&agent_mute("bad", "unknown", true)).await;
+    assert_eq!(
+        phone.recv(t::AWAY_MUTE_ACK).await.b,
+        json!({"clientMsgId": "bad", "ok": false, "reason": "invalidAgent"})
+    );
+    assert_eq!(fx.host.away_ops.lock().unwrap().len(), 3);
+    assert!(!fx.host.away_engine.snapshot().has_any_mute());
+    assert!(!other.gets(t::AWAY_MUTE_ACK, SECOND).await);
+    assert!(!other.gets(t::AWAY_STATE, SECOND).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replaying_a_mute_after_unmute_returns_the_latest_state() {
+    let (fx, mut phone) = live().await;
+    let first = agent_mute("first", " Codex ", true);
+    phone.send(&first).await;
+    let ack = phone.recv(t::AWAY_MUTE_ACK).await.b;
+    assert_eq!(
+        phone.recv(t::AWAY_STATE).await.b["mutedAgents"],
+        json!(["codex"])
+    );
+    phone.send(&agent_mute("second", "codex", false)).await;
+    phone.recv(t::AWAY_MUTE_ACK).await;
+    let current = phone.recv(t::AWAY_STATE).await.b;
+    assert!(current.get("mutedAgents").is_none());
+    phone.send(&first).await;
+    assert_eq!(phone.recv(t::AWAY_MUTE_ACK).await.b, ack);
+    assert_eq!(phone.recv(t::AWAY_STATE).await.b, current);
+    assert_eq!(fx.host.away_ops.lock().unwrap().len(), 2);
+}
 
 #[tokio::test(start_paused = true)]
 async fn a_phone_turns_away_mode_on_with_a_note_and_off_again() {

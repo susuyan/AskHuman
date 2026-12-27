@@ -524,6 +524,7 @@ fn mode_cmd(args: &[String], lang: Lang) -> Result<(), String> {
             })?;
             let env = parse_mode_env(target, mode, &args[2..])?;
             agent_mode::set_with_env(target, mode, &env).map_err(|e| e.to_string())?;
+            cfgio::block_on(crate::client::notify_integrations_changed_if_running());
             print_line(&format!(
                 "[{}] {} {}",
                 kind.label(),
@@ -901,6 +902,7 @@ fn cleanup_cmd(args: &[String], lang: Lang) -> Result<(), String> {
             errors.push(format!("{} integration: {error}", kind.label()));
         }
     }
+    cfgio::block_on(crate::client::notify_integrations_changed_if_running());
     if errors.is_empty() {
         print_line(&cfgio::t(
             lang,

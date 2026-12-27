@@ -94,6 +94,26 @@ class AwaySheetStateTest {
     }
 
     @Test
+    fun hostMuteExcludesASelectedMacAndBlocksManualAndSelectAllActions() {
+        val first = sampleOverview.macs.first()
+        val muted = first.copy(isHostMuted = true)
+        val mixed = AwayOverview(listOf(muted, sampleOverview.macs[1]))
+        val beforeMute = AwaySheetState().seedIfNeeded(sampleOverview)
+        assertEquals(listOf("m-online-2"), beforeMute.selectedOrderedIds(mixed))
+        val selected = AwaySheetState().selectAllOnline(mixed)
+        assertEquals(setOf("m-online-2"), selected.selectedMacIds)
+        assertEquals(selected, selected.toggleMac(muted.id, mixed))
+        assertEquals(AwayMacUnavailableReason.HOST_MUTED, awayMacUnavailableReason(muted))
+
+        val sole = AwayOverview(listOf(muted))
+        val seeded = AwaySheetState().seedIfNeeded(sole)
+        assertTrue(sole.canStart)
+        assertTrue(seeded.selectedMacIds.isEmpty())
+        assertTrue(sole.startable.isEmpty())
+        assertEquals(setOf(first.id), seeded.seedIfNeeded(AwayOverview(listOf(first))).selectedMacIds)
+    }
+
+    @Test
     fun selectAllOnlineTogglesBetweenAllStartableAndEmpty() {
         val initial = AwaySheetState().seedIfNeeded(sampleOverview)
         // Already all selected -> clears selection

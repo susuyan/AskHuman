@@ -12,6 +12,39 @@ extension PhoneEngine {
         guard await send(message, to: macId) else { throw BackendError.macOffline }
     }
 
+    public func setHostMute(macId: String, muted: Bool, allAgents: Bool = false) async throws -> AwayMuteResult {
+        let message = AwaySet(clientMsgId: Bytes.newMsgId(), on: false, muteAll: muted, allAgents: allAgents ? true : nil)
+        return try await sendMute(message, macId: macId, clientMsgId: message.clientMsgId)
+    }
+
+    public func setAgentMute(macId: String, agent: String, muted: Bool) async throws -> AwayMuteResult {
+        let message = AwayAgentSet(clientMsgId: Bytes.newMsgId(), agent: agent, muted: muted)
+        return try await sendMute(message, macId: macId, clientMsgId: message.clientMsgId)
+    }
+
+    private static func muteKey(_ clientMsgId: String) -> String { "mute|" + clientMsgId }
+
+    func onAwayMuteAck(_ macId: String, _ ack: AwayMuteAck) {
+        deliverTodo(.mute(ack), key: Self.muteKey(ack.clientMsgId), from: macId)
+    }
+
+    /// Only the state push changes the switches. An older Mac would read a mute command as "end away".
+    private func sendMute<M: WireMessage>(_ message: M, macId: String, clientMsgId: String) async throws -> AwayMuteResult {
+        let reply = try await todoRequest(
+            message, macId: macId, key: Self.muteKey(clientMsgId), timeout: Self.todoWriteTimeout,
+            supported: { $0.agentMute }
+        )
+        guard case .mute(let ack) = reply else { throw BackendError.invalid("reply") }
+        if ack.ok { return .ok }
+        switch ack.reason {
+        case "blockedByPending":
+            return .blockedByPending(count: ack.count ?? 0, agents: ack.agents ?? [], firstRequestId: ack.firstRequestId)
+        case "restoring": return .restoring
+        case "invalidAgent": return .invalidAgent
+        default: throw BackendError.invalid("reply")
+        }
+    }
+
     public func setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) async throws {
         try requireAwayMac(macId)
         let message = AwaySessionSet(

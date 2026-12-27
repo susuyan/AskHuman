@@ -1743,7 +1743,7 @@ internal fun EscalatedAwayStatus(away: AwayOverview, mac: MacState?, agentKey: S
                                 if (mac.link != MacLink.ONLINE) {
                                     error = mac.name + " · " + offline
                                 } else {
-                                    val setting = if (mac.away?.global != null) AwaySessionSetting.NORMAL else AwaySessionSetting.FOLLOW
+                                    val setting = if (mac.isGlobalAway) AwaySessionSetting.NORMAL else AwaySessionSetting.FOLLOW
                                     backend.setSessionAway(mac.id, session, setting)
                                     error = null
                                 }

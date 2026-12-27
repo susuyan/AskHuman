@@ -1,6 +1,6 @@
 //! Daemon integration tests for desktop requests, including the gateway's real loopback transport.
 use super::*;
-use crate::daemon::away::{AwayOp, Effective, GlobalMode};
+use crate::daemon::away::{AwayOp, Effective, GlobalMode, MuteBlocked};
 use crate::ios::gateway::{test_multiplex::TestMultiplex, testkit, MacPairingRequest};
 use crate::ipc::{DesktopEvent, DesktopOp};
 use serde_json::json;
@@ -181,11 +181,16 @@ async fn target_away_reports_offline_hosts_and_global_mute_covers_future_session
     assert!(!results.contains_key("local"));
     assert!(h.mute_all());
     assert!(!state.away.is_away());
-    assert!(h.away().unwrap().global.is_none());
+    let view = h.away().unwrap();
+    assert!(view.global.is_none());
+    assert!(view.mute_all);
+    assert!(h.caps().agent_mute);
     let legacy: wire::AwayState =
         serde_json::from_value(json!({"rev":7,"global":{"sinceMs":20,"replies":1},"sessions":[]}))
             .unwrap();
     assert_eq!(legacy.mute_all, None);
+    assert!(legacy.muted_agents.is_empty());
+    assert!(legacy.configured_agents.is_empty());
     assert!(serde_json::to_value(legacy)
         .unwrap()
         .get("muteAll")
@@ -195,6 +200,7 @@ async fn target_away_reports_offline_hosts_and_global_mute_covers_future_session
         on: false,
         note: None,
         mute_all: Some(false),
+        all_agents: None,
     })
     .unwrap();
     assert!(matches!(
@@ -212,14 +218,20 @@ fn peer_mute_reports_a_pending_ask_without_changing_host_state() {
         "message":{"text":"Question"}, "questions":[{"message":"Continue?", "predefinedOptions":[]}],
         "isMarkdown":false, "source":"Example", "lang":"en"
     })).unwrap();
-    let (_entry, _rx) = state.registry.create(ask, None);
+    let (entry, _rx) = state.registry.create(ask, None);
     let set = wire::AwaySet {
         client_msg_id: "mute".into(),
         on: false,
         note: None,
         mute_all: Some(true),
+        all_agents: None,
     };
-    assert_eq!(h.apply_mac_away(&set), Err("pending"));
+    let Err(AwayApplyError::Blocked(blocked)) = h.apply_mac_away(&set) else {
+        panic!("expected a pending request");
+    };
+    assert_eq!(blocked.reason, None);
+    assert_eq!(blocked.count, 1);
+    assert_eq!(blocked.first_request_id.as_ref(), Some(&entry.request_id));
     assert!(!h.mute_all());
 }
 
@@ -239,14 +251,143 @@ fn peer_mute_reports_recovery_refusal_instead_of_success() {
         on: false,
         note: None,
         mute_all: Some(true),
+        all_agents: None,
     };
-    assert_eq!(h.apply_mac_away(&set), Err("restoring"));
+    assert_eq!(
+        h.apply_mac_away(&set),
+        Err(AwayApplyError::Blocked(MuteBlocked {
+            reason: Some("restoring".into()),
+            count: 0,
+            agents: Vec::new(),
+            first_request_id: None,
+        }))
+    );
     assert!(!h.mute_all());
+}
+
+#[tokio::test(start_paused = true)]
+async fn target_away_forwards_agent_mute_end_mute_and_the_origins_blocked_result() {
+    let net = TestMultiplex::new(&["origin", "desktop"]).await;
+    net.pair("origin", "desktop").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["desktop"];
+    let id = &origin.mac_id;
+    net.settle_until(|| peer.host.remote_values("online").iter().any(|v| v == true))
+        .await;
+    let state = super::super::test_state(peer.dir.path());
+    let h = host(&state);
+    h.on_remote_connection(id, true);
+    let gateway = Arc::new(peer.gateway.clone());
+    let clear = AwayOp::EndMute { all_agents: true };
+    let legacy = super::super::ios_multiplex::apply_remote_away(
+        &state,
+        vec![id.clone()],
+        Some(gateway.clone()),
+        "legacy",
+        &clear,
+    )
+    .await;
+    assert!(matches!(legacy[0].1, ipc::AwayResult::Failed(_)));
+    assert!(!peer.gateway.has_pending_outbound());
+    assert!(origin.host.away_ops.lock().unwrap().is_empty());
+
+    let store = Store::open_with(peer.dir.path().into(), false);
+    h.on_remote_hello(
+        &store.mesh.peers[id],
+        &wire::HelloAck {
+            nonce: "session".into(),
+            epoch: "epoch".into(),
+            mac_name: "Origin".into(),
+            mac_icon: None,
+            caps: origin.host.caps(),
+            slot: origin.host.slot(),
+        },
+    );
+    let blocked = MuteBlocked {
+        reason: None,
+        count: 2,
+        agents: vec!["codex".into()],
+        first_request_id: Some("req-1".into()),
+    };
+    let mute = AwayOp::AgentMute {
+        agent: "codex".into(),
+        muted: true,
+    };
+    let global = AwayOp::SetGlobal {
+        mode: GlobalMode::Mute,
+        note: None,
+    };
+    let start = AwayOp::Start { note: None };
+    let away = AwayOp::SetGlobal {
+        mode: GlobalMode::Away,
+        note: Some("keep going".into()),
+    };
+    for (operation_id, op) in [
+        ("mute", &mute),
+        ("global", &global),
+        ("start", &start),
+        ("away", &away),
+        ("clear", &clear),
+        ("blocked", &mute),
+    ] {
+        if operation_id == "blocked" {
+            *origin.host.mute_blocked.lock().unwrap() = Some(blocked.clone());
+        }
+        let request = super::super::ios_multiplex::apply_remote_away(
+            &state,
+            vec![id.clone()],
+            Some(gateway.clone()),
+            operation_id,
+            op,
+        );
+        // The loopback gateway records callbacks. Forward its correlated reply to the daemon.
+        let forward = async {
+            let reply = || {
+                peer.host
+                    .remote_values(wire::t::AWAY_STATE)
+                    .into_iter()
+                    .find(|b| b["clientMsgId"] == operation_id)
+            };
+            net.settle_until(|| reply().is_some()).await;
+            h.on_remote_submit_ack(RemoteReply {
+                origin: id,
+                message_type: wire::t::AWAY_STATE,
+                body: &reply().unwrap(),
+            });
+        };
+        let (results, ()) = tokio::join!(request, forward);
+        match &results[0].1 {
+            ipc::AwayResult::Applied(body) if operation_id == "mute" => {
+                assert_eq!(body["mutedAgents"], json!(["codex"]));
+            }
+            ipc::AwayResult::Applied(body) if matches!(operation_id, "global" | "start") => {
+                assert_eq!(body["muteAll"], true);
+                assert_eq!(body["mutedAgents"], json!(["codex"]));
+            }
+            ipc::AwayResult::Applied(body) if operation_id == "away" => {
+                assert!(body.get("muteAll").is_none());
+                assert_eq!(body["global"]["note"], "keep going");
+            }
+            ipc::AwayResult::Applied(body) if operation_id == "clear" => {
+                assert!(body.get("muteAll").is_none());
+                assert!(body.get("mutedAgents").is_none());
+                assert_eq!(body["global"]["note"], "keep going");
+            }
+            ipc::AwayResult::Blocked(detail) if operation_id == "blocked" => {
+                assert_eq!(detail, &blocked);
+            }
+            other => panic!("unexpected result for {operation_id}: {other:?}"),
+        }
+    }
+    assert!(!origin.host.away_engine.snapshot().has_any_mute());
+    assert!(!peer.gateway.has_pending_outbound());
 }
 
 fn away_since(since_ms: i64) -> wire::AwayState {
     wire::AwayState {
         mute_all: None,
+        muted_agents: Vec::new(),
+        configured_agents: Vec::new(),
         rev: 1,
         global: Some(wire::AwayGlobal {
             since_ms,

@@ -83,6 +83,22 @@ struct AgentStyle {
         knownKinds.contains(kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
+    static func badge(_ kind: String) -> AgentRef? {
+        let id = kind == "Claude Code" ? "claude" : kind
+        guard AgentStyle.isKnownAgent(id) else { return nil }
+        return AgentRef(kind: id, label: label(kind))
+    }
+
+    static func label(_ kind: String) -> String {
+        switch kind {
+        case "claude": "Claude Code"
+        case "cursor": "Cursor"
+        case "codex": "Codex"
+        case "dsh": "DeepSeek Harness"
+        default: kind.prefix(1).uppercased() + kind.dropFirst()
+        }
+    }
+
     fileprivate static let askHumanBlue = LinearGradient(
         colors: [
             Color(red: 71 / 255, green: 151 / 255, blue: 235 / 255),

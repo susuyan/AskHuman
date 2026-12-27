@@ -675,6 +675,9 @@ data class AwayState(
     val global: AwayGlobal? = null,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val sessions: List<AwaySession> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val escalatedWaiting: Int = 0,
+    val muteAll: Boolean? = null,
+    val mutedAgents: List<String>? = null,
+    val configuredAgents: List<String>? = null,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 
@@ -688,11 +691,42 @@ data class AwaySet(
     val clientMsgId: String,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val on: Boolean,
     val note: String? = null,
+    val muteAll: Boolean? = null,
+    val allAgents: Boolean? = null,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 
     companion object {
         const val TYPE = Wire.T.AWAY_SET
+    }
+}
+
+@Serializable
+data class AwayAgentSet(
+    val clientMsgId: String,
+    val agent: String,
+    val muted: Boolean,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.AWAY_AGENT_SET
+    }
+}
+
+@Serializable
+data class AwayMuteAck(
+    val clientMsgId: String,
+    val ok: Boolean,
+    val reason: String? = null,
+    val count: Int? = null,
+    val agents: List<String>? = null,
+    val firstRequestId: String? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.AWAY_MUTE_ACK
     }
 }
 

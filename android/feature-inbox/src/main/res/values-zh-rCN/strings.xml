@@ -22,7 +22,8 @@
     <string name="inbox_pairing_open_macs">前往 Mac 列表</string>
     <string name="inbox_pairing_unknown_error">配对失败，请重试。</string>
 
-    <string name="inbox_away_all_online">全部在线 Mac</string>
+    <string name="inbox_away_all_online">全部可用 Mac</string>
+    <string name="inbox_away_host_muted">已静音，请先恢复接管</string>
     <string name="inbox_away_presets_label">快捷留言</string>
     <string name="inbox_away_preset_judgement">按你的最佳判断继续，只有卡住时再问我</string>
     <string name="inbox_away_preset_meeting">正在开会，请稳妥推进并汇总结果</string>

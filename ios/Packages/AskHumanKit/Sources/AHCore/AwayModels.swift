@@ -4,6 +4,28 @@ import AHProtocol
 // What the phone makes of the away state the Macs report (docs/specs/special-replies.md D31–D34, N9):
 // every Mac keeps its own state, the phone only adds the Macs up.
 
+/// The owning Mac decides whether a mute can proceed, even if the phone has a different inbox snapshot.
+public enum AwayMuteResult: Equatable, Sendable {
+    case ok
+    case blockedByPending(count: Int, agents: [String], firstRequestId: String?)
+    case restoring
+    case invalidAgent
+}
+
+extension MacState {
+    public var isHostMuted: Bool { away?.muteAll == true }
+    public var mutedAgents: [String] { away?.mutedAgents ?? [] }
+    public var configuredAgents: [String] { away?.configuredAgents ?? [] }
+    public var hasAnyMute: Bool { isHostMuted || !mutedAgents.isEmpty }
+    var globalAway: AwayGlobal? { isHostMuted ? nil : away?.global }
+
+    /// Keep the Mac's order and let the user resume an Agent even after its integration is removed.
+    public var muteControlAgents: [String] {
+        var seen = Set<String>()
+        return (configuredAgents + mutedAgents).filter { seen.insert($0).inserted }
+    }
+}
+
 /// What one session does on its own, as the user sees it.
 public enum AwaySessionMode: String, Sendable, Equatable {
     /// Follows the global setting.
@@ -60,6 +82,12 @@ public struct AwayOverview: Equatable, Sendable {
         /// The Mac has away mode at all (older Macs do not).
         public var supported: Bool
         public var global: AwayGlobal?
+        public var isHostMuted: Bool
+        public var mutedAgents: [String]
+        public var configuredAgents: [String]
+        public var hasAnyMute: Bool { isHostMuted || !mutedAgents.isEmpty }
+        /// Resume acts on the scope shown in the strip. Host mute hides the individual mutes.
+        public var resumeClearsAgentMutes: Bool { !isHostMuted && !mutedAgents.isEmpty }
         /// Sessions of this Mac that are away on their own / stopped using AskHuman.
         public var awaySessions: Int
         public var muteSessions: Int
@@ -73,7 +101,8 @@ public struct AwayOverview: Equatable, Sendable {
             let sessions = mac.away?.sessions ?? []
             return Entry(
                 id: mac.id, name: mac.name, online: mac.link == .online, supported: mac.caps.away,
-                global: mac.away?.global,
+                global: mac.globalAway, isHostMuted: mac.isHostMuted, mutedAgents: mac.mutedAgents,
+                configuredAgents: mac.configuredAgents,
                 awaySessions: sessions.filter { $0.mode == "away" }.count,
                 muteSessions: sessions.filter { $0.mode == "mute" }.count,
                 escalatedWaiting: mac.away?.escalatedWaiting ?? 0
@@ -87,6 +116,10 @@ public struct AwayOverview: Equatable, Sendable {
     /// The global switch is on somewhere: the strip shows, and its "End" turns those off. A session that is away
     /// on its own shows on its row only.
     public var isGlobal: Bool { !globalMacs.isEmpty }
+
+    /// Session-only mutes stay on their rows.
+    public var mutedMacs: [Entry] { macs.filter { $0.online && $0.hasAnyMute } }
+    public var hasAnyMute: Bool { !mutedMacs.isEmpty }
 
     /// Sessions away on their own, over all Macs.
     public var sessionAway: Int { macs.reduce(0) { $0 + $1.awaySessions } }
@@ -102,8 +135,8 @@ public struct AwayOverview: Equatable, Sendable {
     /// Escalated questions that still wait, over all Macs.
     public var escalatedWaiting: Int { macs.reduce(0) { $0 + $1.escalatedWaiting } }
 
-    /// Macs a new global switch can go to: online and with away mode.
-    public var startable: [Entry] { macs.filter { $0.online && $0.supported } }
+    /// A Mac ignores a request to start away mode while host mute is active.
+    public var startable: [Entry] { macs.filter { $0.online && $0.supported && !$0.isHostMuted } }
 
     /// Whether the start control is worth showing at all: some Mac has away mode.
     public var canStart: Bool { macs.contains { $0.supported } }
@@ -119,10 +152,11 @@ public struct AwayOverview: Equatable, Sendable {
 
     /// Whether the Agent's session is away right now: its own setting, else the Mac's global switch.
     public static func isAway(agent: AgentView, on mac: MacState?) -> Bool {
+        guard let mac, !mac.isHostMuted, !mac.mutedAgents.contains(agent.kind) else { return false }
         switch mode(of: agent, on: mac) {
         case .away: return true
         case .mute, .normal: return false
-        case .follow: return mac?.away?.global != nil
+        case .follow: return mac.globalAway != nil
         }
     }
 }

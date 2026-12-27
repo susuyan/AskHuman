@@ -761,6 +761,7 @@ public actor PhoneEngine: RemoteBackend {
             case ConfirmAck.type: await onConfirmAck(macId, try plain.body(as: ConfirmAck.self))
             case SlotState.type: onSlotState(macId, try plain.body(as: SlotState.self))
             case AwayState.type: onAwayState(macId, try plain.body(as: AwayState.self))
+            case Wire.T.awayMuteAck: onAwayMuteAck(macId, try plain.body(as: AwayMuteAck.self))
             case MarksState.type: onMarksState(macId, try plain.body(as: MarksState.self))
             case SessionEditResult.type: onSessionEditResult(macId, try plain.body(as: SessionEditResult.self))
             case AgentsSnapshot.type: await onAgentsSnapshot(macId, try plain.body(as: AgentsSnapshot.self))

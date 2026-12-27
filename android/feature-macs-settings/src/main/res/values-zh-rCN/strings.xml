@@ -52,7 +52,20 @@
     <string name="ms_away_mode_mac_desc">开启后，此 Mac 上的 Agent 提问将自动回复离开状态，直到你关闭。</string>
     <string name="ms_away_mode_unsupported">请更新此 Mac 上的 AskHuman 以使用离开模式。</string>
     <string name="ms_away_mode_offline">Mac 上线后才能切换离开模式。</string>
+    <string name="ms_away_mode_host_muted">这台 Mac 已静音，请先恢复接管，再开启离开模式。</string>
     <string name="ms_away_replies_count">已自动回复 %1$d 次</string>
+    <string name="ms_agent_takeover">Agent 接管</string>
+    <string name="ms_mute_host">静音这台 Mac 的全部 Agent</string>
+    <string name="ms_mute_agent">静音 %1$s</string>
+    <string name="ms_mute_unsupported">更新这台 Mac 上的 AskHuman 后即可静音 Agent。</string>
+    <plurals name="ms_mute_pending">
+        <item quantity="other">收件箱还有 %1$d 条待处理请求，处理后可静音。</item>
+    </plurals>
+    <string name="ms_mute_failed">无法更改静音设置</string>
+    <string name="ms_mute_blocked">请先处理收件箱里的待处理请求，再开启静音。</string>
+    <string name="ms_mute_restoring">这台 Mac 正在恢复待处理请求，请在恢复完成后重试。</string>
+    <string name="ms_mute_invalid_agent">这台 Mac 无法识别所选的 Agent。</string>
+    <string name="ms_go_to_inbox">前往收件箱</string>
     <string name="ms_connection_protocol">连接与协议</string>
     <string name="ms_transport">传输方式</string>
     <string name="ms_protocol_version">协议版本</string>

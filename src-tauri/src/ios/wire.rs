@@ -229,6 +229,8 @@ pub mod t {
     pub const AWAY_STATE: &str = "away.state";
     pub const AWAY_SET: &str = "away.set";
     pub const AWAY_SESSION_SET: &str = "away.session.set";
+    pub const AWAY_AGENT_SET: &str = "away.agent.set";
+    pub const AWAY_MUTE_ACK: &str = "away.mute.ack";
 
     pub const MARKS_STATE: &str = "marks.state";
     pub const SESSION_EDIT: &str = "session.edit";
@@ -337,6 +339,9 @@ pub struct Caps {
     /// every away control for that Mac.
     #[serde(default)]
     pub away: bool,
+    /// The Mac accepts host and per-Agent mute changes and reports pending requests.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_mute: bool,
     /// The Mac takes notes written on passages of the message (`answer.submit` `annotations`,
     /// `annotatable` on requests; docs/specs/message-annotations.md). Older Macs do not send it,
     /// and the phone then offers no notes: they would be dropped silently. Left out when false,
@@ -1824,9 +1829,13 @@ pub struct AwaySession {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwayState {
+    pub rev: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mute_all: Option<bool>,
-    pub rev: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted_agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configured_agents: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global: Option<AwayGlobal>,
     #[serde(default)]
@@ -1837,16 +1846,19 @@ pub struct AwayState {
 }
 msg!(AwayState, t::AWAY_STATE);
 
-/// Turn the global away switch on (with an optional note for the Agents) or off.
+/// With `muteAll: false`, `on: true` selects away and `on: false` clears mute.
+/// Without `muteAll`, an ordinary away change leaves host mute intact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwaySet {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mute_all: Option<bool>,
     pub client_msg_id: String,
     pub on: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mute_all: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_agents: Option<bool>,
 }
 msg!(AwaySet, t::AWAY_SET);
 
@@ -1862,6 +1874,31 @@ pub struct AwaySessionSet {
     pub note: Option<String>,
 }
 msg!(AwaySessionSet, t::AWAY_SESSION_SET);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwayAgentSet {
+    pub client_msg_id: String,
+    pub agent: String,
+    pub muted: bool,
+}
+msg!(AwayAgentSet, t::AWAY_AGENT_SET);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwayMuteAck {
+    pub client_msg_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_request_id: Option<String>,
+}
+msg!(AwayMuteAck, t::AWAY_MUTE_ACK);
 
 // ---------------------------------------------------------------- session marks (docs/specs/session-marks.md)
 
@@ -2962,6 +2999,8 @@ registry!(
     AwayState,
     AwaySet,
     AwaySessionSet,
+    AwayAgentSet,
+    AwayMuteAck,
     MarksState,
     SessionEdit,
     SessionEditResult,
@@ -3364,6 +3403,7 @@ mod tests {
             todos: true,
             answer_todos: true,
             away: true,
+            agent_mute: false,
             annotations: false,
             attachment_annotations: false,
             html_annotations: false,
@@ -3492,6 +3532,7 @@ mod tests {
             todos: true,
             answer_todos: true,
             away: true,
+            agent_mute: false,
             annotations,
             attachment_annotations: false,
             html_annotations: false,
@@ -3659,6 +3700,7 @@ mod tests {
             todos: true,
             answer_todos: true,
             away: true,
+            agent_mute: false,
             annotations: false,
             attachment_annotations: false,
             html_annotations: false,
@@ -3933,6 +3975,7 @@ mod tests {
             todos: true,
             answer_todos: true,
             away: true,
+            agent_mute: false,
             annotations: false,
             attachment_annotations: false,
             html_annotations: false,
@@ -4092,6 +4135,7 @@ mod tests {
             todos: true,
             answer_todos: true,
             away: true,
+            agent_mute: false,
             annotations: false,
             attachment_annotations: false,
             html_annotations: false,

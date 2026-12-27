@@ -201,6 +201,8 @@ interface RemoteBackend {
 
     // Away Mode
     suspend fun setAway(macId: String, on: Boolean, note: String? = null)
+    suspend fun setHostMute(macId: String, muted: Boolean, allAgents: Boolean = false): AwayMuteResult
+    suspend fun setAgentMute(macId: String, agent: String, muted: Boolean): AwayMuteResult
     suspend fun setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String? = null)
     suspend fun endAllAway()
     suspend fun endAllAwayResults(): Map<String, EndAwayResult> {

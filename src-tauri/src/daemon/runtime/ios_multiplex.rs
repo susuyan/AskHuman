@@ -902,9 +902,15 @@ impl RemoteBridge {
             }
             wire::t::AWAY_STATE => {
                 if let Some(tx) = inner.away_replies.remove(&(host, op)) {
-                    let result = match b["error"].as_str() {
-                        Some(e) => ipc::AwayResult::Failed(e.into()),
-                        None => ipc::AwayResult::Applied(b.clone()),
+                    let result = if let Some(blocked) = b.get("blocked") {
+                        match serde_json::from_value(blocked.clone()) {
+                            Ok(detail) => ipc::AwayResult::Blocked(detail),
+                            Err(_) => ipc::AwayResult::Failed("invalid mute refusal".into()),
+                        }
+                    } else if let Some(error) = b["error"].as_str() {
+                        ipc::AwayResult::Failed(error.into())
+                    } else {
+                        ipc::AwayResult::Applied(b.clone())
                     };
                     let _ = tx.send(result);
                 }
@@ -1170,16 +1176,18 @@ pub(super) fn fail_interject_waiters(
 }
 
 pub(super) fn error(state: &Arc<ServerState>, host: &str, op: &str, reason: &str) {
+    let key = (host.to_owned(), op.to_owned());
+    let asked = {
+        let mut inner = state.remote.inner.lock().unwrap();
+        if let Some(tx) = inner.away_replies.remove(&key) {
+            let _ = tx.send(ipc::AwayResult::Failed(reason.into()));
+            return;
+        }
+        inner.task.remove(&key)
+    };
     // A task request fails under the id its origin knows it by, but only the desktop operation that
     // asked can be told. Reason `timeout` is no answer: a create stays queued for its origin and may
     // still run, so the asker has to treat its outcome as unknown rather than as a failure.
-    let asked = state
-        .remote
-        .inner
-        .lock()
-        .unwrap()
-        .task
-        .remove(&(host.to_owned(), op.to_owned()));
     if let Some((op_id, _generation, _)) = asked {
         emit(
             state,

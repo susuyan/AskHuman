@@ -20,6 +20,7 @@ enum TodoReply: Sendable {
     case attachmentLink(AssetLink)
     case detail(TodoDetail)
     case sessionEdit(SessionEditResult)
+    case mute(AwayMuteAck)
     case workspaceEdit(TaskWorkspaceEditResult)
     case workspaceBrowse(TaskWorkspaceBrowseResult)
     case workspaceAdd(TaskWorkspaceAddResult)
@@ -163,6 +164,8 @@ extension PhoneEngine {
 
     private func nextTodoReply(_ key: String, timeout: TimeInterval) async throws -> TodoReply {
         if let queued = todoBoxes[key]?.popReply() { return queued }
+        // The link can drop while send suspends, before there is a waiter for failTodos to wake.
+        guard let owner = todoBoxes[key]?.owner, macs[owner]?.sync == .synced else { throw BackendError.macOffline }
         after("todo." + key, timeout) { engine in await engine.failTodoWait(key, with: BackendError.timedOut) }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<TodoReply, Error>) in

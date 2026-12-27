@@ -1,7 +1,7 @@
 import XCTest
 import AHProtocol
 import AHStore
-import AHMock
+@testable import AHMock
 @testable import AHCore
 
 /// The screens' view of away mode (docs/specs/special-replies.md D31–D36), on the mock Macs.
@@ -59,6 +59,95 @@ final class AwayStoreTests: XCTestCase {
         XCTAssertFalse(store.offersDirectives(for: item), "an older Mac would drop the directive")
         let working = try agent(MockData.workingAgentKey)
         XCTAssertFalse(store.canSetSessionAway(working))
+    }
+
+    func testMuteCountsIgnoreTheInboxFilterAndNotesAndLeadToTheBlockingRequest() async throws {
+        await make(.away)
+        let home = MockData.homeMacId
+        store.tab = .macs
+        store.filter = .mac(MockData.officeMacId)
+        XCTAssertEqual(store.muteBlockingCount(macId: home), 3)
+        XCTAssertEqual(store.muteBlockingCount(macId: home, agent: "claude"), 1)
+        XCTAssertEqual(store.muteBlockingCount(macId: home, agent: "pi"), 0)
+        let result = try await store.setAgentMute(macId: home, agent: "claude", muted: true)
+        XCTAssertEqual(result, .blockedByPending(count: 1, agents: ["claude"], firstRequestId: "req-permission"))
+        store.showMuteInbox(macId: home, firstRequestId: "req-permission")
+        XCTAssertEqual(store.tab, .inbox)
+        XCTAssertEqual(store.filter, .mac(home))
+        XCTAssertEqual(store.inboxPath, [CachedRequest.key(home, "req-permission")])
+        store.showMuteInbox(macId: home, firstRequestId: "already-resolved")
+        XCTAssertTrue(store.inboxPath.isEmpty)
+
+        await make(.notesOnly)
+        XCTAssertFalse(store.state.inbox.isEmpty)
+        XCTAssertEqual(store.muteBlockingCount(macId: home), 0)
+        XCTAssertEqual(store.muteBlockingCount(macId: home, agent: "codex"), 0)
+    }
+
+    func testMuteHintOpensTheFirstMatchingRequestWithoutTryingToMute() async {
+        await make(.away)
+        let home = MockData.homeMacId
+        store.tab = .macs
+        store.filter = .mac(MockData.officeMacId)
+        store.showMuteInbox(macId: home, agent: "cursor")
+        XCTAssertEqual(store.tab, .inbox)
+        XCTAssertEqual(store.filter, .mac(home))
+        XCTAssertEqual(store.inboxPath, [CachedRequest.key(home, "req-migration")])
+        store.showMuteInbox(macId: home, agent: nil)
+        XCTAssertEqual(store.inboxPath, [CachedRequest.key(home, "req-permission")])
+        store.showMuteInbox(macId: home, agent: "pi")
+        XCTAssertTrue(store.inboxPath.isEmpty)
+
+        await make(.notesOnly)
+        store.showMuteInbox(macId: home, agent: "codex")
+        XCTAssertEqual(store.filter, .mac(home))
+        XCTAssertTrue(store.inboxPath.isEmpty, "notes do not block mute")
+    }
+
+    func testAwayCommandsLeaveHostMuteIntactAndResumeClearsOneScopeAtATime() async throws {
+        await make(.away)
+        let home = MockData.homeMacId
+        await backend.replaceInboxForTest([])
+        let individual = try await store.setAgentMute(macId: home, agent: "pi", muted: true)
+        let host = try await store.setHostMute(macId: home, muted: true)
+        XCTAssertEqual(individual, .ok)
+        XCTAssertEqual(host, .ok)
+        await eventually { self.store.away.mutedMacs.first?.isHostMuted == true }
+        XCTAssertEqual(store.away.startable.map(\.id), [MockData.officeMacId])
+
+        let muted = await backend.state.macs.first { $0.id == home }?.away
+        for on in [true, false] {
+            try await backend.setAway(macId: home, on: on, note: nil)
+            let current = await backend.state.macs.first { $0.id == home }?.away
+            XCTAssertEqual(current, muted, "a plain away command must not change the muted snapshot")
+        }
+
+        let both = try XCTUnwrap(store.away.mutedMacs.first)
+        let resumed = try await store.setHostMute(macId: home, muted: false, allAgents: both.resumeClearsAgentMutes)
+        XCTAssertEqual(resumed, .ok)
+        await eventually { self.store.away.mutedMacs.first?.isHostMuted == false }
+        let remaining = try XCTUnwrap(store.away.mutedMacs.first)
+        XCTAssertEqual(remaining.mutedAgents, ["pi"])
+        XCTAssertTrue(store.away.startable.contains { $0.id == home })
+        let cleared = try await store.setHostMute(macId: home, muted: false, allAgents: remaining.resumeClearsAgentMutes)
+        XCTAssertEqual(cleared, .ok)
+        await eventually { !self.store.away.hasAnyMute }
+    }
+
+    func testResumingAgentsPreservesAwayAndOtherMacs() async throws {
+        await make(.awayOn)
+        let home = MockData.homeMacId
+        let office = MockData.officeMacId
+        let first = try await store.setAgentMute(macId: home, agent: "pi", muted: true)
+        let second = try await store.setAgentMute(macId: office, agent: "codex", muted: true)
+        XCTAssertEqual(first, .ok)
+        XCTAssertEqual(second, .ok)
+        await eventually { self.store.away.mutedMacs.count == 2 }
+        let resumed = try await store.setHostMute(macId: home, muted: false, allAgents: true)
+        XCTAssertEqual(resumed, .ok)
+        await eventually { self.store.away.mutedMacs.map(\.id) == [office] }
+        XCTAssertTrue(store.isGlobalAway(macId: home))
+        XCTAssertEqual(store.away.replies, 7)
     }
 
     func testStartingAndEndingAwayModeOnBothMacs() async throws {

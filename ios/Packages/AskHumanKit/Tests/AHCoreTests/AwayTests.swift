@@ -81,6 +81,131 @@ final class AwayTests: XCTestCase {
         XCTAssertNil(try h.mac.received(AwaySet.type)[1].body(as: AwaySet.self).note)
     }
 
+    private func pairedWithMute(_ h: Harness) async {
+        h.mac.caps.away = true
+        h.mac.caps.agentMute = true
+        await h.pair()
+        await eventually("the first state") { await h.state().macs.first?.away != nil }
+    }
+
+    func testHostMuteAndResumeWaitForTheMacAndOnlyStateChangesTheSwitches() async throws {
+        let h = Harness()
+        await pairedWithMute(h)
+        let macId = h.mac.macId
+        let mute = Task { try await h.engine.setHostMute(macId: macId, muted: true) }
+        await eventually("mute") { h.mac.count(AwaySet.type) == 1 }
+        let command = try XCTUnwrap(h.mac.received(AwaySet.type).first).body(as: AwaySet.self)
+        XCTAssertEqual(command, AwaySet(clientMsgId: command.clientMsgId, on: false, muteAll: true))
+        await h.mac.sendDown(AwayMuteAck(clientMsgId: command.clientMsgId, ok: true), to: h.phoneId)
+        let result = try await mute.value
+        XCTAssertEqual(result, .ok)
+        let before = await h.state()
+        XCTAssertFalse(before.macs[0].isHostMuted)
+
+        let state = AwayState(
+            rev: 2, global: AwayGlobal(sinceMs: 1), muteAll: true, mutedAgents: ["codex", "pi"],
+            configuredAgents: ["cursor", "codex", "cursor"]
+        )
+        await h.mac.sendDown(state, to: h.phoneId)
+        await eventually("host mute") { await h.state().macs.first?.isHostMuted == true }
+        let current = await h.state()
+        let mac = current.macs[0]
+        XCTAssertEqual(mac.mutedAgents, ["codex", "pi"])
+        XCTAssertEqual(mac.configuredAgents, ["cursor", "codex", "cursor"])
+        XCTAssertEqual(mac.muteControlAgents, ["cursor", "codex", "pi"])
+        let overview = AwayOverview(macs: current.macs)
+        XCTAssertTrue(overview.hasAnyMute)
+        XCTAssertFalse(overview.isGlobal)
+        XCTAssertTrue(overview.globalMacs.isEmpty)
+        XCTAssertFalse(AwayOverview.isAway(agent: sampleAgent(), on: mac))
+
+        let resume = Task { try await h.engine.setHostMute(macId: macId, muted: false, allAgents: true) }
+        await eventually("resume") { h.mac.count(AwaySet.type) == 2 }
+        let off = try XCTUnwrap(h.mac.received(AwaySet.type).last).body(as: AwaySet.self)
+        XCTAssertEqual(off, AwaySet(clientMsgId: off.clientMsgId, on: false, muteAll: false, allAgents: true))
+        await h.mac.sendDown(AwayState(rev: 3), to: h.phoneId)
+        await h.mac.sendDown(AwayMuteAck(clientMsgId: off.clientMsgId, ok: true), to: h.phoneId)
+        let resumed = try await resume.value
+        XCTAssertEqual(resumed, .ok)
+        await eventually("no mute") { await h.state().macs.first?.hasAnyMute == false }
+    }
+
+    func testMuteVerdictsMatchTheRequestEvenWhenTheyArriveOutOfOrder() async throws {
+        let h = Harness()
+        await pairedWithMute(h)
+        let macId = h.mac.macId
+        let host = Task { try await h.engine.setHostMute(macId: macId, muted: true) }
+        let agent = Task { try await h.engine.setAgentMute(macId: macId, agent: "codex", muted: true) }
+        await eventually("both commands") { h.mac.count(AwaySet.type) == 1 && h.mac.count(AwayAgentSet.type) == 1 }
+        let whole = try XCTUnwrap(h.mac.received(AwaySet.type).first).body(as: AwaySet.self)
+        let single = try XCTUnwrap(h.mac.received(AwayAgentSet.type).first).body(as: AwayAgentSet.self)
+        XCTAssertEqual(single.agent, "codex")
+        XCTAssertTrue(single.muted)
+        XCTAssertNotEqual(whole.clientMsgId, single.clientMsgId)
+        await h.mac.sendDown(AwayMuteAck(clientMsgId: single.clientMsgId, ok: true), to: h.phoneId)
+        await h.mac.sendDown(AwayMuteAck(
+            clientMsgId: whole.clientMsgId, ok: false, reason: "blockedByPending",
+            count: 2, agents: ["claude"], firstRequestId: "req-1"
+        ), to: h.phoneId)
+        let agentResult = try await agent.value
+        let hostResult = try await host.value
+        XCTAssertEqual(agentResult, .ok)
+        XCTAssertEqual(hostResult, .blockedByPending(count: 2, agents: ["claude"], firstRequestId: "req-1"))
+    }
+
+    func testAgentMuteRefusals() async throws {
+        let h = Harness()
+        await pairedWithMute(h)
+        for (index, reason) in ["restoring", "invalidAgent"].enumerated() {
+            let task = Task { try await h.engine.setAgentMute(macId: h.mac.macId, agent: "pi", muted: true) }
+            await eventually("agent command") { h.mac.count(AwayAgentSet.type) == index + 1 }
+            let set = try XCTUnwrap(h.mac.received(AwayAgentSet.type).last).body(as: AwayAgentSet.self)
+            await h.mac.sendDown(AwayMuteAck(clientMsgId: set.clientMsgId, ok: false, reason: reason), to: h.phoneId)
+            let result = try await task.value
+            XCTAssertEqual(result, reason == "restoring" ? .restoring : .invalidAgent)
+        }
+    }
+
+    func testOlderMacNeverReceivesAMuteCommandAsEndAway() async throws {
+        let h = Harness()
+        await pairedWithAway(h)
+        do {
+            _ = try await h.engine.setHostMute(macId: h.mac.macId, muted: true)
+            XCTFail("a Mac without agentMute must not receive away.set")
+        } catch BackendError.rejected("unsupported") {}
+        do {
+            _ = try await h.engine.setAgentMute(macId: h.mac.macId, agent: "pi", muted: false)
+            XCTFail("the Mac does not support agent mute")
+        } catch BackendError.rejected("unsupported") {}
+        XCTAssertEqual(h.mac.count(AwaySet.type), 0)
+        XCTAssertEqual(h.mac.count(AwayAgentSet.type), 0)
+    }
+
+    func testMuteWaitEndsOnTimeoutOrDisconnect() async throws {
+        let h = Harness()
+        await pairedWithMute(h)
+        let slow = Task { try await h.engine.setHostMute(macId: h.mac.macId, muted: false) }
+        await eventually("host command") { h.mac.count(AwaySet.type) == 1 }
+        let off = try XCTUnwrap(h.mac.received(AwaySet.type).first).body(as: AwaySet.self)
+        XCTAssertEqual(off.muteAll, false)
+        XCTAssertNil(off.allAgents, "the host switch keeps independent Agent mutes")
+        await h.pass(seconds: Int(PhoneEngine.todoWriteTimeout) + 2)
+        do {
+            _ = try await slow.value
+            XCTFail("the Mac did not reply")
+        } catch BackendError.timedOut {}
+
+        let lost = Task { try await h.engine.setAgentMute(macId: h.mac.macId, agent: "pi", muted: false) }
+        await eventually("agent command") { h.mac.count(AwayAgentSet.type) == 1 }
+        await h.mac.publishPresence(online: false)
+        do {
+            _ = try await lost.value
+            XCTFail("the Mac went offline")
+        } catch BackendError.macOffline {}
+        let empty = await h.engine.todoBoxes.isEmpty
+        XCTAssertTrue(empty)
+    }
+
     func testABlankNoteIsNoNoteAndALongOneIsCut() {
         XCTAssertNil(AwayNote.clean(nil))
         XCTAssertNil(AwayNote.clean("  \n "))
@@ -181,6 +306,28 @@ final class AwayTests: XCTestCase {
         XCTAssertTrue(overview.canStart)
         XCTAssertFalse(AwayOverview(macs: [old]).canStart)
         XCTAssertFalse(AwayOverview(macs: [c]).isGlobal)
+    }
+
+    func testOnlyHostMutePreventsStartingAwayAndResumePreservesItsAgentMutes() {
+        let host = mac("host", state: AwayState(rev: 1, muteAll: true))
+        let both = mac("both", state: AwayState(rev: 1, muteAll: true, mutedAgents: ["pi"]))
+        let individual = mac("individual", state: AwayState(rev: 1, mutedAgents: ["codex"]))
+        let overview = AwayOverview(macs: [host, both, individual, mac("normal")])
+
+        XCTAssertEqual(overview.startable.map(\.id), ["individual", "normal"])
+        XCTAssertEqual(overview.mutedMacs.filter(\.resumeClearsAgentMutes).map(\.id), ["individual"])
+        XCTAssertTrue(AwayOverview(macs: [both]).startable.isEmpty)
+    }
+
+    func testAgentMuteOverridesAwayButKeepsTheAwayStripAndIgnoresOfflineMutes() {
+        let home = mac("home", state: AwayState(rev: 1, global: AwayGlobal(sinceMs: 1), mutedAgents: ["claude"]))
+        let office = mac("office", link: .macOffline, state: AwayState(rev: 2, muteAll: true))
+        let overview = AwayOverview(macs: [home, office])
+        XCTAssertTrue(overview.isGlobal)
+        XCTAssertEqual(overview.mutedMacs.map(\.id), ["home"])
+        XCTAssertFalse(AwayOverview.isAway(agent: sampleAgent("claude:s1"), on: home))
+        XCTAssertTrue(AwayOverview.isAway(agent: sampleAgent("codex:s2"), on: home))
+        XCTAssertFalse(AwayOverview(macs: [office]).hasAnyMute)
     }
 
     func testASessionsModeIsItsOwnSettingElseTheMacsSwitch() {

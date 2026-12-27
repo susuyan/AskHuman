@@ -47,6 +47,17 @@ object AgentBrandStyles {
 
     fun isKnownAgent(kind: String): Boolean = kind.trim().lowercase() in knownKinds
 
+    fun label(raw: String): String = when (raw.trim().lowercase()) {
+        "claude", "claude code" -> "Claude Code"
+        "cursor" -> "Cursor"
+        "codex" -> "Codex"
+        "dsh", "deepseek harness" -> "DeepSeek Harness"
+        "grok" -> "Grok"
+        "pi" -> "Pi"
+        "antigravity" -> "Antigravity"
+        else -> raw.trim().replaceFirstChar { it.uppercaseChar() }
+    }
+
     private val claudeTile = Brush.verticalGradient(
         colors = listOf(Color(0xFFDC8465), Color(0xFFD97857)),
     )

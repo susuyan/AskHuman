@@ -158,19 +158,7 @@ object TodoAgentNames {
         return normalized.takeIf { AgentBrandStyles.isKnownAgent(it) }
     }
 
-    fun label(raw: String): String = when (raw.trim().lowercase()) {
-        "claude", "claude code" -> "Claude Code"
-        "cursor" -> "Cursor"
-        "codex" -> "Codex"
-        "dsh", "deepseek harness" -> "DeepSeek Harness"
-        "grok" -> "Grok"
-        "pi" -> "Pi"
-        "antigravity" -> "Antigravity"
-        else -> {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) "" else trimmed.replaceFirstChar { it.uppercaseChar() }
-        }
-    }
+    fun label(raw: String): String = AgentBrandStyles.label(raw)
 }
 
 /** Whether choosing a [TodoSourceChoice] can display projects or cached state. */

@@ -16,6 +16,15 @@
     <string name="agents_away_normal_detail">Normal (ask this phone)</string>
     <string name="agents_away_muted">Muted</string>
     <string name="agents_away_mute">Mute</string>
+    <string name="agents_mute_host">All Agents muted on %1$s</string>
+    <string name="agents_mute_individual">%1$s muted on %2$s</string>
+    <string name="agents_mute_macs">Agents muted on %1$d Macs</string>
+    <string name="agents_resume">Resume</string>
+    <string name="agents_resume_host">Resume %1$s</string>
+    <string name="agents_resume_host_only">Resume %1$s and keep individual mutes</string>
+    <string name="agents_resume_agent">Resume %1$s on %2$s</string>
+    <string name="agents_resume_all">Resume all Agents on %1$s</string>
+    <string name="agents_resume_failed">Could not resume Agents. Check the Mac and try again.</string>
     <string name="agents_attachment_too_large">Attachment exceeds 10 MB limit.</string>
     <string name="agents_delivery_uncertain_title">Delivery uncertain</string>
     <string name="agents_delivery_uncertain_status">Delivery state is uncertain (%s). Check live activity before resending.</string>

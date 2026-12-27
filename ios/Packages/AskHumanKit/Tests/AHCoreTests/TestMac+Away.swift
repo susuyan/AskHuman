@@ -14,7 +14,8 @@ extension TestMac {
     func handleAway(_ plain: Plain, from phoneId: String) async {
         switch plain.t {
         case AwaySet.type:
-            guard let set = try? plain.body(as: AwaySet.self) else { return }
+            // Mute tests send the verdict and the state separately, in the order under test.
+            guard let set = try? plain.body(as: AwaySet.self), set.muteAll == nil else { return }
             lock.withLock {
                 awayGlobal = set.on ? AwayGlobal(sinceMs: clock.nowMs(), note: set.note, replies: 0) : nil
                 awayRev += 1

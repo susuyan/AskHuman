@@ -17,6 +17,7 @@ import com.naituw.humaninloop.protocol.AssetLink
 import com.naituw.humaninloop.protocol.AssetLinkGet
 import com.naituw.humaninloop.protocol.AssetRef
 import com.naituw.humaninloop.protocol.AttachmentAnnotationGroup
+import com.naituw.humaninloop.protocol.AwayMuteAck
 import com.naituw.humaninloop.protocol.AwaySessionSet
 import com.naituw.humaninloop.protocol.AwaySessionSetting
 import com.naituw.humaninloop.protocol.AwaySet
@@ -171,6 +172,10 @@ internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain,
             SlotState.TYPE -> onSlotState(macId, plain.body(SlotState.serializer(), SlotState.TYPE))
 
             AwayState.TYPE -> onAwayState(macId, plain.body(AwayState.serializer(), AwayState.TYPE))
+            AwayMuteAck.TYPE -> {
+                val ack = plain.body(AwayMuteAck.serializer(), AwayMuteAck.TYPE)
+                mutex.withLock { muteBoxes.remove("$macId|${ack.clientMsgId}")?.complete(ack) }
+            }
             MarksState.TYPE -> onMarksState(macId, plain.body(MarksState.serializer(), MarksState.TYPE))
             SessionEditResult.TYPE -> onSessionEditResult(macId, plain.body(SessionEditResult.serializer(), SessionEditResult.TYPE))
 
@@ -1546,7 +1551,11 @@ internal fun PhoneEngine.cancelPendingForMacLocked(macId: String) {
     }
     for (key in uploadChannels.keys.filter { it.startsWith("$macId|") }) uploadChannels.remove(key)?.close(error)
     for (key in downloads.keys.filter { it.macId == macId }) downloads.remove(key)?.deferred?.completeExceptionally(error)
-    for (boxes in listOf(sessionEditBoxes, workspaceEditBoxes, workspaceBrowseBoxes, workspaceAddBoxes, historySessionBoxes, historyExchangeBoxes)) {
+    val mailboxes = listOf(
+        muteBoxes, sessionEditBoxes, workspaceEditBoxes, workspaceBrowseBoxes, workspaceAddBoxes,
+        historySessionBoxes, historyExchangeBoxes,
+    )
+    for (boxes in mailboxes) {
         for (key in boxes.keys.filter { it.startsWith("$macId|") }) boxes.remove(key)?.completeExceptionally(error)
     }
     for (key in interjectStateBoxes.keys.filter { it.macId == macId }) {
@@ -1589,6 +1598,33 @@ internal suspend fun PhoneEngine.setAwayImpl(macId: String, on: Boolean, note: S
     if (!ok) throw BackendException.MacOffline()
 }
 
+internal suspend fun PhoneEngine.sendMuteImpl(macId: String, request: (String) -> Plain): AwayMuteResult {
+    val id = Bytes.newMsgId()
+    val key = "$macId|$id"
+    val deferred = CompletableDeferred<AwayMuteAck>()
+    mutex.withLock {
+        val rt = macs[macId] ?: throw BackendException.UnknownMac()
+        if (rt.sync != PhoneEngine.SyncPhase.SYNCED) throw BackendException.MacOffline()
+        if (!rt.caps.agentMute) throw BackendException.Rejected("unsupported")
+        muteBoxes[key] = deferred
+    }
+    try {
+        val ack = withTimeoutOrNull(config.replyTimeoutMs) {
+            if (!sendPlain(request(id), macId, muteKey = key) && !deferred.isCompleted) throw BackendException.MacOffline()
+            deferred.await()
+        } ?: throw BackendException.TimedOut()
+        if (ack.ok) return AwayMuteResult.Ok
+        return when (ack.reason) {
+            "blockedByPending" -> AwayMuteResult.BlockedByPending(ack.count, ack.agents.orEmpty(), ack.firstRequestId)
+            "restoring" -> AwayMuteResult.Restoring
+            "invalidAgent" -> AwayMuteResult.InvalidAgent
+            else -> throw BackendException.Rejected(ack.reason ?: "rejected")
+        }
+    } finally {
+        withContext(NonCancellable) { mutex.withLock { muteBoxes.remove(key) } }
+    }
+}
+
 internal suspend fun PhoneEngine.setSessionAwayImpl(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) {
     mutex.withLock {
         val rt = macs[macId] ?: throw BackendException.UnknownMac()
@@ -1604,7 +1640,7 @@ internal suspend fun PhoneEngine.setSessionAwayImpl(macId: String, sessionId: St
 }
 
 internal suspend fun PhoneEngine.endAllAwayImpl(): Map<String, EndAwayResult> {
-    val targets = mutex.withLock { macs.values.filter { it.away?.global != null }.map { it.record.macId } }
+    val targets = mutex.withLock { macs.values.filter { it.away?.activeGlobal != null }.map { it.record.macId } }
     val results = targets.associateWith { macId ->
         val issue = mutex.withLock {
             val rt = macs[macId]

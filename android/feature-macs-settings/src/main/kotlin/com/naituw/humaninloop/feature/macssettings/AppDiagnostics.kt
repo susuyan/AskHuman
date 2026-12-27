@@ -288,12 +288,13 @@ class AppDiagnostics(
             }
             lines.add("push=$pushLabel historyRev=${engine.historyRevision}")
             val onlineMacs = engine.macs.count { it.link == MacLink.ONLINE }
-            val awayMacs = engine.macs.count { it.away?.global != null }
+            val awayMacs = engine.macs.count { it.isGlobalAway }
             lines.add("macs=${engine.macs.size} online=$onlineMacs away=$awayMacs")
             for ((idx, mac) in engine.macs.withIndex()) {
                 val slotDesc = mac.slot?.let { "active=${it.active},auto=${it.autoActivation}" } ?: "none"
                 val capFlags = buildList {
                     if (mac.caps.away) add("away")
+                    if (mac.caps.agentMute) add("agentMute")
                     if (mac.caps.todos) add("todos")
                     if (mac.caps.watch) add("watch")
                     if (mac.caps.interject) add("interject")

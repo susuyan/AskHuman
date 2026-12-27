@@ -16,6 +16,15 @@
     <string name="agents_away_normal_detail">正常（询问本机）</string>
     <string name="agents_away_muted">已静音</string>
     <string name="agents_away_mute">静音</string>
+    <string name="agents_mute_host">%1$s 上的全部 Agent 已静音</string>
+    <string name="agents_mute_individual">%2$s 上的 %1$s 已静音</string>
+    <string name="agents_mute_macs">%1$d 台 Mac 上有 Agent 已静音</string>
+    <string name="agents_resume">恢复</string>
+    <string name="agents_resume_host">恢复 %1$s</string>
+    <string name="agents_resume_host_only">恢复 %1$s，保留单独静音的 Agent</string>
+    <string name="agents_resume_agent">恢复 %2$s 上的 %1$s</string>
+    <string name="agents_resume_all">恢复 %1$s 上的全部 Agent</string>
+    <string name="agents_resume_failed">无法恢复 Agent。请检查 Mac 后重试。</string>
     <string name="agents_attachment_too_large">附件超过 10 MB 限制。</string>
     <string name="agents_delivery_uncertain_title">送达状态不确定</string>
     <string name="agents_delivery_uncertain_status">送达状态不确定（%s）。重新发送前请先查看实时动态。</string>

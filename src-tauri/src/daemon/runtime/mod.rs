@@ -494,6 +494,7 @@ pub(super) struct ServerState {
     /// Away mode and per-session mute (`docs/specs/special-replies.md`): the daemon is the only
     /// writer of `state/away.json`.
     away: crate::daemon::away::AwayEngine,
+    configured_agents: Mutex<Vec<String>>,
     /// Short-lived Grok MCP session-binding candidates and process/instance partitions.
     side_bindings: crate::context_binding::SideChannelRegistry,
     /// 状态窗口订阅者的发送端列表（变化 / 心跳时推 `AgentsState`）。
@@ -621,6 +622,7 @@ fn test_state_with_native(
         ),
         interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::in_memory(),
+        configured_agents: Mutex::default(),
         side_bindings: Default::default(),
         agent_subs: Default::default(),
         tray_subs: Default::default(),
@@ -1408,6 +1410,7 @@ async fn serve(
         #[cfg(test)]
         interject_receipt_trace: Mutex::new(Vec::new()),
         away: crate::daemon::away::AwayEngine::load(),
+        configured_agents: Mutex::new(away_ops::configured_agents()),
         side_bindings: crate::context_binding::SideChannelRegistry::default(),
         agent_subs: Mutex::new(Vec::new()),
         tray_subs: Mutex::new(Vec::new()),

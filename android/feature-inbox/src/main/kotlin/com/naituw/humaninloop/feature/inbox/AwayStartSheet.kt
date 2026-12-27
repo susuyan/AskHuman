@@ -367,7 +367,7 @@ fun AwayControls(
 }
 
 /**
- * Modal sheet to start Away Mode on one or all online Macs, with optional away note (500-char cap),
+ * Modal sheet to start Away Mode on one or all available Macs, with optional away note (500-char cap),
  * quick preset messages, and duration / until-ended option.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -506,7 +506,7 @@ fun AwayStartSheet(
                                 }
                                 AwayMacPickerRow(
                                     mac = mac,
-                                    selected = mac.id in uiState.selectedMacIds,
+                                    selected = mac.id in selectedIds,
                                     onToggle = { uiState = uiState.toggleMac(mac.id, away) },
                                 )
                             }
@@ -514,6 +514,7 @@ fun AwayStartSheet(
                     }
 
                     if (away.startable.isEmpty()) {
+                        val muted = away.macs.any { awayMacUnavailableReason(it) == AwayMacUnavailableReason.HOST_MUTED }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -528,7 +529,10 @@ fun AwayStartSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = stringResource(DesignR.string.no_mac_is_online_with_away_mode_right_now),
+                                text = stringResource(
+                                    if (muted) R.string.inbox_away_host_muted
+                                    else DesignR.string.no_mac_is_online_with_away_mode_right_now,
+                                ),
                                 color = colors.warningInk,
                                 style = AskHumanTextStyles.footnote,
                             )
@@ -749,6 +753,7 @@ private fun AwayMacPickerRow(
     val subtitle = when (unavailable) {
         AwayMacUnavailableReason.UPDATE_REQUIRED -> stringResource(DesignR.string.update_askhuman_on_this_mac_first)
         AwayMacUnavailableReason.OFFLINE -> stringResource(DesignR.string.offline_cannot_be_set_now)
+        AwayMacUnavailableReason.HOST_MUTED -> stringResource(R.string.inbox_away_host_muted)
         null -> stringResource(DesignR.string.online)
     }
 

@@ -6,10 +6,38 @@ import AHProtocol
 
 extension AppStore {
     /// The Macs' away states added up.
-    public var away: AwayOverview { AwayOverview(macs: state.macs) }
+    public var away: AwayOverview { AwayOverview(macs: macs) }
 
     /// Whether the phone offers away mode at all: some paired Mac has it. Older Macs would drop what is sent.
     public var offersAway: Bool { state.macs.contains { $0.caps.away } }
+
+    public func setHostMute(macId: String, muted: Bool, allAgents: Bool = false) async throws -> AwayMuteResult {
+        try await backend.setHostMute(macId: macId, muted: muted, allAgents: allAgents)
+    }
+
+    public func setAgentMute(macId: String, agent: String, muted: Bool) async throws -> AwayMuteResult {
+        try await backend.setAgentMute(macId: macId, agent: agent, muted: muted)
+    }
+
+    /// A hint for the switches, independent of the current inbox filter. Only the Mac can refuse a mute.
+    public func muteBlockingCount(macId: String, agent: String? = nil) -> Int {
+        inboxSlice.lazy.filter { $0.blocksMute(macId: macId, agent: agent) }.count
+    }
+
+    /// Follow the Mac's request ID when supplied. A local hint opens the first live blocker in its scope.
+    public func showMuteInbox(macId: String, agent: String? = nil, firstRequestId: String? = nil) {
+        filter = .mac(macId)
+        let request = inboxSlice.first { item in
+            if let firstRequestId { return item.macId == macId && item.requestId == firstRequestId }
+            return item.blocksMute(macId: macId, agent: agent)
+        }
+        if let request {
+            open(macId: macId, requestId: request.requestId)
+        } else {
+            inboxPath = []
+            tab = .inbox
+        }
+    }
 
     /// Turns away mode on for the Macs, with a note the Agents see. Returns the Macs that could not be set (they went
     /// offline meanwhile): the others are on.
@@ -59,7 +87,7 @@ extension AppStore {
 
     /// Whether the Mac's global away switch is on (the options of a session's menu depend on it).
     public func isGlobalAway(macId: String) -> Bool {
-        state.macs.first { $0.id == macId }?.away?.global != nil
+        state.macs.first { $0.id == macId }?.globalAway != nil
     }
 
     /// Sets or clears what one session does on its own; it applies at once (D35).
@@ -83,5 +111,11 @@ extension AppStore {
     public func isEscalatedWaiting(_ agent: AgentItem) -> Bool {
         guard agent.view.state == "waiting", let requestId = agent.view.waitingRequestId else { return false }
         return state.inbox.first { $0.macId == agent.macId && $0.requestId == requestId }.map(isEscalated) ?? false
+    }
+}
+
+extension InboxItem {
+    package func blocksMute(macId: String, agent: String?) -> Bool {
+        self.macId == macId && view?.ask?.isNote != true && (agent == nil || summary.agent.kind == agent)
     }
 }

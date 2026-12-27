@@ -108,6 +108,28 @@ final class MessageFixtureTests: XCTestCase {
         XCTAssertEqual(child.placementLabel, "Split")
     }
 
+    func testMuteCapabilityDefaultsToFalseAndOnlyTrueTravels() throws {
+        let old = try AHJSON.decoder.decode(Caps.self, from: Data(#"{"newTask":false,"interject":false,"watch":true}"#.utf8))
+        XCTAssertFalse(old.agentMute)
+        XCTAssertNil(try AHJSON.tree(old)["agentMute"])
+        var current = old
+        current.agentMute = true
+        XCTAssertEqual(try AHJSON.tree(current)["agentMute"], .bool(true))
+        XCTAssertEqual(try AHJSON.value(Caps.self, from: AHJSON.tree(current)), current)
+    }
+
+    func testExplicitFalseMuteFlagsSurviveRoundTrip() throws {
+        let off = AwaySet(clientMsgId: "off", on: false, muteAll: false, allAgents: false)
+        let body = try AHJSON.tree(off)
+        XCTAssertEqual(body["muteAll"], .bool(false))
+        XCTAssertEqual(body["allAgents"], .bool(false))
+        XCTAssertEqual(try AHJSON.value(AwaySet.self, from: body), off)
+        XCTAssertNil(try AHJSON.tree(AwaySet(clientMsgId: "end-away", on: false))["muteAll"])
+
+        let ack = AwayMuteAck(clientMsgId: "invalid", ok: false, reason: "invalidAgent")
+        XCTAssertEqual(try Plain(ack, nowMs: 1).body(as: AwayMuteAck.self), ack)
+    }
+
     func testOptionalFieldsAreOmittedOnTheWire() throws {
         let ack = AnswerAck(clientMsgId: "c", requestId: "r", status: "accepted", reason: nil)
         XCTAssertEqual(

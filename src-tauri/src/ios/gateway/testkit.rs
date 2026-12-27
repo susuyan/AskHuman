@@ -112,6 +112,9 @@ pub struct TestHost {
     /// The Mac's away engine; `away_supported` false makes the host act like one without away mode.
     pub away_engine: crate::daemon::away::AwayEngine,
     pub away_supported: std::sync::atomic::AtomicBool,
+    pub agent_mute_supported: AtomicBool,
+    pub configured_agents: Mutex<Vec<String>>,
+    pub mute_blocked: Mutex<Option<crate::daemon::away::MuteBlocked>>,
     pub escalated_waiting: std::sync::atomic::AtomicU32,
     /// Every away operation a phone asked for.
     pub away_ops: Mutex<Vec<crate::daemon::away::AwayOp>>,
@@ -279,6 +282,9 @@ impl TestHost {
             alert_after: AtomicU64::new(0),
             away_engine: crate::daemon::away::AwayEngine::in_memory(),
             away_supported: std::sync::atomic::AtomicBool::new(true),
+            agent_mute_supported: AtomicBool::new(true),
+            configured_agents: Mutex::default(),
+            mute_blocked: Mutex::default(),
             escalated_waiting: std::sync::atomic::AtomicU32::new(0),
             away_ops: Mutex::new(Vec::new()),
             binary_supported: std::sync::atomic::AtomicBool::new(true),
@@ -403,19 +409,7 @@ impl Host for TestHost {
         self.remote_event(id, wire::t::SESSION_EDIT_RESULT, result.to_value());
     }
     fn mute_all(&self) -> bool {
-        self.muted.load(Ordering::SeqCst)
-    }
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> Result<(), &'static str> {
-        if let Some(mute) = set.mute_all {
-            self.muted.store(mute, Ordering::SeqCst);
-        }
-        self.away_apply(&if set.on {
-            crate::daemon::away::AwayOp::Start {
-                note: set.note.clone(),
-            }
-        } else {
-            crate::daemon::away::AwayOp::End
-        })
+        self.muted.load(Ordering::SeqCst) || self.away_engine.is_muted(None, None)
     }
     async fn read_transcript_page(
         &self,
@@ -518,7 +512,9 @@ impl Host for TestHost {
             watch: true,
             todos: true,
             answer_todos: true,
-            away: true,
+            away: self.away_supported.load(Ordering::SeqCst),
+            agent_mute: self.away_supported.load(Ordering::SeqCst)
+                && self.agent_mute_supported.load(Ordering::SeqCst),
             annotations: true,
             attachment_annotations: true,
             html_annotations: true,
@@ -571,8 +567,11 @@ impl Host for TestHost {
             return None;
         }
         let mut snapshot = self.away_engine.snapshot();
+        snapshot.configured_agents = self.configured_agents.lock().unwrap().clone();
         snapshot.escalated_waiting = self.escalated_waiting.load(Ordering::SeqCst);
-        Some(crate::ios::gateway::AwayView::from_snapshot(&snapshot))
+        let mut view = crate::ios::gateway::AwayView::from_snapshot(&snapshot);
+        view.mute_all |= self.muted.load(Ordering::SeqCst);
+        Some(view)
     }
 
     fn session_marks(&self) -> Option<Arc<Vec<wire::MarkEntry>>> {
@@ -631,11 +630,14 @@ impl Host for TestHost {
         result
     }
 
-    fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> Result<(), &'static str> {
+    fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> Result<(), super::AwayApplyError> {
         if !self.away_supported.load(Ordering::SeqCst) {
-            return Err("unsupported");
+            return Err(super::AwayApplyError::Unsupported);
         }
         self.away_ops.lock().unwrap().push(op.clone());
+        if let Some(blocked) = self.mute_blocked.lock().unwrap().clone() {
+            return Err(super::AwayApplyError::Blocked(blocked));
+        }
         self.away_engine.apply(op, self.now_ms() as u64);
         Ok(())
     }

@@ -69,9 +69,11 @@ struct AwayStartSheet: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
                     // One Mac needs no choice.
-                    if away.macs.count > 1 { macs(away) }
-                    if away.startable.isEmpty {
-                        Label("No Mac is online with away mode right now.", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
+                    if away.macs.count > 1 {
+                        macs(away)
+                    } else if away.startable.isEmpty {
+                        let reason = away.macs.first.flatMap(AwayTexts.unavailable) ?? "No Mac is online with away mode right now."
+                        Label(reason, systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                             .font(.footnote)
                             .foregroundStyle(.orange)
                             .accessibilityIdentifier("away-none")
@@ -117,18 +119,16 @@ struct AwayStartSheet: View {
         // The whole sheet is in the colour of away mode: the ticks of the Macs, the caret of the note and the button.
         .tint(AwayStyle.tint)
         .presentationDetents([.large])
-        .onAppear { seed(away) }
-        .onChange(of: away) { _, next in
-            // A Mac that comes online while the sheet is open becomes pickable; the choice made so far stays.
-            if !seeded { seed(next) }
+        .onChange(of: away, initial: true) { _, next in
+            let available = Set(next.startable.map(\.id))
+            if !seeded || next.macs.count == 1 {
+                picked = available
+                seeded = !next.macs.isEmpty
+            } else {
+                // A Mac can go offline or be muted while the sheet is open.
+                picked.formIntersection(available)
+            }
         }
-    }
-
-    /// Everything that can be set is picked, until the user changes it.
-    private func seed(_ away: AwayOverview) {
-        guard !seeded, !away.macs.isEmpty else { return }
-        seeded = true
-        picked = Set(away.startable.map(\.id))
     }
 
     private func macs(_ away: AwayOverview) -> some View {
@@ -195,10 +195,11 @@ struct AwayStartSheet: View {
     }
 
     private func start() {
+        let ids = store.away.startable.map(\.id).filter { picked.contains($0) }
+        guard !ids.isEmpty else { return }
         noteFocused = false
         sending = true
         problem = nil
-        let ids = store.away.macs.map(\.id).filter { picked.contains($0) }
         Task {
             let failed = await store.startAway(macIds: ids, note: note)
             sending = false

@@ -610,7 +610,7 @@ private fun SessionAwayRow(
             Icon(
                 imageVector = Icons.Rounded.DarkMode,
                 contentDescription = null,
-                tint = if (AwayOverview.isAway(agent.view.sessionId, mac)) colors.awayTint else colors.secondaryForeground,
+                tint = if (AwayOverview.isAway(agent.view.sessionId, mac, agent.view.kind)) colors.awayTint else colors.secondaryForeground,
                 modifier = Modifier.size(20.dp),
             )
             Column(modifier = Modifier.weight(1f)) {

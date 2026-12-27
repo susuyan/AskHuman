@@ -273,7 +273,7 @@ private struct TodoItemRow: View {
             if item.att > 0 { Chip(verbatim: "\(item.att)", systemImage: "paperclip") }
             if let hint = item.attOn { Chip(verbatim: "\(hint.n) · \(hint.dev)", systemImage: "paperclip") }
             if let by = item.by { Chip(verbatim: by, systemImage: "desktopcomputer") }
-            if let agent = item.agent { Chip(text: "Created by \(TodoAgentName.label(agent))") }
+            if let agent = item.agent { Chip(text: "Created by \(AgentStyle.label(agent))") }
             if item.thread > 0 { Chip(verbatim: "\(item.thread)", systemImage: "text.bubble") }
         }
         .environment(\.chipContentMinHeight, Chip.agentSize)
@@ -289,7 +289,7 @@ private struct TodoItemRow: View {
             Chip(text: "Reminder only", systemImage: "bell")
         case .waiting(let by):
             Chip(text: "Waiting for your reply", systemImage: "bubble.left.and.exclamationmark.bubble.right", tint: .orange,
-                 agent: by.flatMap(TodoAgentName.badge))
+                 agent: by.flatMap(AgentStyle.badge))
         case .working(let by):
             TodoClaimChip(by: by)
         }
@@ -312,7 +312,7 @@ private struct TodoDoneRow: View {
                 }
                 if let agent = item.doneBy {
                     Text("·")
-                    Text("Completed by \(TodoAgentName.label(agent))")
+                    Text("Completed by \(AgentStyle.label(agent))")
                 }
                 if let device = item.doneOn { Text("· on \(device)") }
                 if item.thread > 0 {
@@ -331,31 +331,13 @@ struct TodoClaimChip: View {
     let by: String
 
     var body: some View {
-        let name = TodoAgentName.label(by)
-        if let badge = TodoAgentName.badge(by) {
+        let name = AgentStyle.label(by)
+        if let badge = AgentStyle.badge(by) {
             Chip(text: "In progress", tint: .accentColor, agent: badge)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("In progress · \(name)")
         } else {
             Chip(text: "In progress · \(name)", tint: .accentColor)
-        }
-    }
-}
-
-enum TodoAgentName {
-    static func badge(_ kind: String) -> AgentRef? {
-        let id = kind == "Claude Code" ? "claude" : kind
-        guard AgentStyle.isKnownAgent(id) else { return nil }
-        return AgentRef(kind: id, label: label(kind))
-    }
-
-    static func label(_ kind: String) -> String {
-        switch kind {
-        case "claude": "Claude Code"
-        case "cursor": "Cursor"
-        case "codex": "Codex"
-        case "dsh": "DeepSeek Harness"
-        default: kind.prefix(1).uppercased() + kind.dropFirst()
         }
     }
 }

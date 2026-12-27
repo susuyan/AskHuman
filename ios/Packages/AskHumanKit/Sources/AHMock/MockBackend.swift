@@ -429,9 +429,13 @@ public actor MockBackend: RemoteBackend {
         if scenario == .away || scenario == .awayOn {
             // The Macs that know away mode are the ones that offer quick replies too.
             MockData.applyQuickReplies(to: &initial)
-        }
-        if scenario == .awayOn {
-            MockData.applyAwayOn(to: &initial, now: date)
+            if scenario == .awayOn { MockData.applyAwayOn(to: &initial, now: date) }
+            for index in initial.macs.indices {
+                initial.macs[index].caps.agentMute = true
+                var away = initial.macs[index].away ?? AwayState(rev: 1)
+                away.configuredAgents = ["cursor", "claude", "codex", "grok", "pi", "antigravity", "dsh"]
+                initial.macs[index].away = away
+            }
         }
         #if DEBUG
         if let value = UserDefaults.standard.string(forKey: "AHAwayReportScene"), let scene = MockData.ReportScene(rawValue: value) {

@@ -269,11 +269,33 @@ impl TodoApplied {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AwayApplyError {
+    Unsupported,
+    InvalidAgent,
+    Blocked(crate::daemon::away::MuteBlocked),
+    Other(String),
+}
+
+impl AwayApplyError {
+    pub(super) fn code(&self) -> &str {
+        match self {
+            Self::Unsupported => "unsupported_type",
+            Self::InvalidAgent => "invalidAgent",
+            Self::Blocked(blocked) => blocked.reason.as_deref().unwrap_or("blockedByPending"),
+            Self::Other(code) => code,
+        }
+    }
+}
+
 /// What the Mac's away engine holds, in the phone's terms (docs/specs/special-replies.md D31–D34).
 /// The gateway adds the revision and sends it as `away.state`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AwayView {
     pub global: Option<crate::ios::wire::AwayGlobal>,
+    pub mute_all: bool,
+    pub muted_agents: Vec<String>,
+    pub configured_agents: Vec<String>,
     /// Sessions of a known Agent that were set on their own.
     pub sessions: Vec<crate::ios::wire::AwaySession>,
     /// Escalated questions still waiting for an answer.
@@ -286,6 +308,13 @@ impl AwayView {
     /// the phone lists).
     pub fn from_snapshot(snapshot: &crate::daemon::away::AwaySnapshot) -> Self {
         Self {
+            mute_all: snapshot.is_global_muted(),
+            muted_agents: snapshot
+                .muted_agents
+                .iter()
+                .map(|a| a.agent.clone())
+                .collect(),
+            configured_agents: snapshot.configured_agents.clone(),
             global: snapshot
                 .global
                 .as_ref()

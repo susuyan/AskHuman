@@ -185,6 +185,8 @@ object Wire {
         const val AWAY_STATE = "away.state"
         const val AWAY_SET = "away.set"
         const val AWAY_SESSION_SET = "away.session.set"
+        const val AWAY_AGENT_SET = "away.agent.set"
+        const val AWAY_MUTE_ACK = "away.mute.ack"
 
         const val MARKS_STATE = "marks.state"
         const val SESSION_EDIT = "session.edit"

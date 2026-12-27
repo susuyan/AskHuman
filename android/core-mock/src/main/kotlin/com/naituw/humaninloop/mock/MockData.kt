@@ -170,6 +170,8 @@ object MockData {
     val chartThumbBase64: String by lazy { MockPayloads.pngThumbnailBase64(Triple(59, 130, 246)) }
     val historyThumbBase64: String by lazy { MockPayloads.pngThumbnailBase64(Triple(16, 185, 129)) }
 
+    val configuredAgents = listOf("claude", "codex", "cursor")
+
     val fullCaps = Caps(
         trafficUsage = true,
         liveUpdate = true,
@@ -182,6 +184,7 @@ object MockData {
         todos = true,
         answerTodos = true,
         away = true,
+        agentMute = true,
         annotations = true,
         attachmentAnnotations = true,
         htmlAnnotations = true,
@@ -245,6 +248,11 @@ object MockData {
         } else {
             null
         }
+        fun withAgents(state: AwayState?): AwayState? = if (caps.agentMute) {
+            (state ?: AwayState(rev = 0)).copy(configuredAgents = configuredAgents)
+        } else {
+            state
+        }
         return listOf(
             MacState(
                 id = HOME_MAC_ID,
@@ -259,7 +267,7 @@ object MockData {
                 lastSeenAtMs = nowMs,
                 pendingCount = 0,
                 pushStatus = "ok",
-                away = homeAway,
+                away = withAgents(homeAway),
             ),
             MacState(
                 id = STUDIO_MAC_ID,
@@ -274,7 +282,7 @@ object MockData {
                 lastSeenAtMs = if (link == MacLink.ONLINE) nowMs else nowMs - 3_600_000L,
                 pendingCount = 0,
                 pushStatus = "ok",
-                away = studioAway,
+                away = withAgents(studioAway),
             ),
         )
     }

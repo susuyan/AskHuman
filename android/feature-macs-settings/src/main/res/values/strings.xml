@@ -52,7 +52,21 @@
     <string name="ms_away_mode_mac_desc">Auto-reply to this Mac\'s Agents with your away status until you turn it off.</string>
     <string name="ms_away_mode_unsupported">Update AskHuman on this Mac to use away mode.</string>
     <string name="ms_away_mode_offline">Connect to this Mac to change away mode.</string>
+    <string name="ms_away_mode_host_muted">This Mac is muted. Resume takeover before turning on away mode.</string>
     <string name="ms_away_replies_count">%1$d automatic replies</string>
+    <string name="ms_agent_takeover">Agent takeover</string>
+    <string name="ms_mute_host">Mute all Agents on this Mac</string>
+    <string name="ms_mute_agent">Mute %1$s</string>
+    <string name="ms_mute_unsupported">Update AskHuman on this Mac to mute Agents.</string>
+    <plurals name="ms_mute_pending">
+        <item quantity="one">Handle %1$d pending request in Inbox before muting.</item>
+        <item quantity="other">Handle %1$d pending requests in Inbox before muting.</item>
+    </plurals>
+    <string name="ms_mute_failed">Could not change mute settings</string>
+    <string name="ms_mute_blocked">Handle the pending requests in Inbox before muting.</string>
+    <string name="ms_mute_restoring">This Mac is restoring pending requests. Try again when it finishes.</string>
+    <string name="ms_mute_invalid_agent">This Mac does not recognize the selected Agent.</string>
+    <string name="ms_go_to_inbox">Go to Inbox</string>
     <string name="ms_connection_protocol">Connection &amp; Protocol</string>
     <string name="ms_transport">Transport</string>
     <string name="ms_protocol_version">Protocol</string>

@@ -83,14 +83,14 @@ use super::store::{AssetPart, PhoneState, Store, Traffic, TrafficBreakdown};
 use super::transport::{BrokerTransport, TransportEvent};
 use super::wire::{self, t, AgentView, Caps, Msg, Presence, SlotInfo, CLOCK_SKEW_MS, PROTO};
 use crate::config::IosChannelConfig;
-use crate::daemon::away::{AwayOp, SessionSetting};
+use crate::daemon::away::{AwayOp, GlobalMode, SessionSetting};
 
 use assets::Uploads;
 pub use hostapi::{
-    AgentEventInfo, AgentEventKind, AwayView, FrameData, HostBrowseEntry, InterjectResult,
-    MacPairingRequest, QueueEdit, RemoteReply, StagedFile, TaskChoices, TaskLaunch,
-    TaskSkillsReply, TaskWorkspaceAddOutcome, TaskWorkspaceBrowseOutcome, TaskWorkspaceEditOutcome,
-    TodoApplied, TodoChoices, TodoPick,
+    AgentEventInfo, AgentEventKind, AwayApplyError, AwayView, FrameData, HostBrowseEntry,
+    InterjectResult, MacPairingRequest, QueueEdit, RemoteReply, StagedFile, TaskChoices,
+    TaskLaunch, TaskSkillsReply, TaskWorkspaceAddOutcome, TaskWorkspaceBrowseOutcome,
+    TaskWorkspaceEditOutcome, TodoApplied, TodoChoices, TodoPick,
 };
 pub use pairing::PairInfo;
 use requests::{DeliverRequest, Resolution};
@@ -190,17 +190,8 @@ pub trait Host: Send + Sync + 'static {
     fn is_muted(&self, _agent_key: &str) -> bool {
         self.mute_all()
     }
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> Result<(), &'static str> {
-        if set.mute_all.is_some() {
-            return Err("unsupported");
-        }
-        self.away_apply(&if set.on {
-            AwayOp::Start {
-                note: set.note.clone(),
-            }
-        } else {
-            AwayOp::End
-        })
+    fn apply_mac_away(&self, set: &wire::AwaySet) -> Result<(), AwayApplyError> {
+        self.away_apply(&away_set_to_op(set))
     }
 
     fn update_status(&self) -> Option<String> {
@@ -367,8 +358,7 @@ pub trait Host: Send + Sync + 'static {
     /// Makes iOS the active channel (the phone's "take over questions" button).
     async fn take_slot(&self) {}
 
-    /// The away mode picture phones get (`None` when this host has no away mode). Polled about once
-    /// a second while phones are live, like the slot.
+    /// The away picture for phones and Macs. The gateway reads this on each tick.
     fn away(&self) -> Option<AwayView> {
         None
     }
@@ -387,8 +377,8 @@ pub trait Host: Send + Sync + 'static {
         wire::SessionEditResult::refused(edit, "unsupported")
     }
     /// Return a refusal through the existing phone or peer error channel.
-    fn away_apply(&self, _op: &crate::daemon::away::AwayOp) -> Result<(), &'static str> {
-        Err("unsupported")
+    fn away_apply(&self, _op: &AwayOp) -> Result<(), AwayApplyError> {
+        Err(AwayApplyError::Unsupported)
     }
 
     /// The projects the todo screen lists (docs/specs/ios-todos.md §6.1).
@@ -1148,8 +1138,6 @@ pub(crate) struct Actor {
     pub last_slot: Option<SlotInfo>,
     /// Last away picture announced to the phones (`None` until the first tick).
     pub last_away: Option<AwayView>,
-    last_mute_all: Option<bool>,
-    mac_away_rev: u64,
     /// The marks table as the last tick read it (`None` until the first look).
     last_marks: Option<Arc<Vec<wire::MarkEntry>>>,
 
@@ -1289,8 +1277,6 @@ impl Actor {
             todos: todos::TodoLive::default(),
             last_slot: None,
             last_away: None,
-            last_mute_all: None,
-            mac_away_rev: 0,
             last_marks: None,
             dirty: false,
             last_flush_ms: now,
@@ -2080,6 +2066,17 @@ impl Actor {
                 let set = body!(wire::AwaySet);
                 self.on_away_set(phone_id, &plain.i, set);
             }
+            t::AWAY_AGENT_SET => {
+                let set = body!(wire::AwayAgentSet);
+                self.on_away_change(phone_id, &set.client_msg_id, &set, |host| {
+                    let kind = crate::agents::AgentKind::parse(&set.agent)
+                        .ok_or(AwayApplyError::InvalidAgent)?;
+                    host.away_apply(&AwayOp::AgentMute {
+                        agent: kind.as_str().into(),
+                        muted: set.muted,
+                    })
+                });
+            }
             t::AWAY_SESSION_SET => {
                 let set = body!(wire::AwaySessionSet);
                 self.on_away_session_set(phone_id, &plain.i, set);
@@ -2152,10 +2149,6 @@ impl Actor {
                 t::INBOX_SNAPSHOT | t::REQUEST_NEW | t::REQUEST_FULL
             ) {
                 body["receiveRev"] = receiver.receive_rev.into();
-            }
-            if msg_type == t::AWAY_STATE {
-                body["muteAll"] = self.host.mute_all().into();
-                body["rev"] = self.mac_away_rev.into();
             }
             if matches!(msg_type, t::WATCH_FRAME | t::WATCH_CLOSED) {
                 body["generation"] = receiver.watch_generation.into();
@@ -2475,8 +2468,7 @@ impl Actor {
                 self.send_baselined(phone_id, "slot", &state, only_changed);
             }
             "away" => {
-                if let Some(view) = self.host.away() {
-                    let state = away_state(self.revs.away, view);
+                if let Some(state) = self.observe_away() {
                     self.send_baselined(phone_id, "away", &state, only_changed);
                 }
             }
@@ -2648,43 +2640,116 @@ impl Actor {
         }
     }
 
-    /// Tells the live phones when the away picture (global switch, per-session settings, waiting
-    /// escalations) changes, whoever changed it: the tray, the console, the CLI, IM or a phone.
+    /// A handshake or resync can observe a change between ticks. Assign its revision here too.
+    fn observe_away(&mut self) -> Option<wire::AwayState> {
+        let view = self.host.away()?;
+        if self.last_away.as_ref() != Some(&view) {
+            if self.last_away.is_some() {
+                self.revs.away += 1;
+            }
+            self.last_away = Some(view.clone());
+        }
+        Some(away_state(self.revs.away, view))
+    }
+
     fn tick_away(&mut self) {
-        let Some(view) = self.host.away() else {
+        let Some(state) = self.observe_away() else {
             return;
         };
-        let away_changed = self
-            .last_away
-            .replace(view.clone())
-            .is_some_and(|old| old != view);
-        let mute = self.host.mute_all();
-        let mute_changed = self
-            .last_mute_all
-            .replace(mute)
-            .is_some_and(|old| old != mute);
-        if !away_changed && !mute_changed {
-            return;
-        }
-        self.mac_away_rev += 1;
-        if away_changed {
-            self.revs.away += 1;
-        }
-        let state = away_state(self.revs.away, view);
+        // A Mac may resume without a hello after it missed the original broadcast.
         for key in self.live_recipients() {
-            if away_changed || self.mac_receiver(&key).is_some() {
-                self.send(&key, &state);
+            let sent = self
+                .rt
+                .get(&key)
+                .and_then(|rt| rt.sent_streams.get("away"))
+                .and_then(|body| body["rev"].as_u64());
+            if sent != Some(state.rev) {
+                self.send_baselined(&key, "away", &state, false);
             }
         }
     }
 
     fn on_away_set(&mut self, phone_id: &str, message_id: &str, set: wire::AwaySet) {
-        let op = if set.on {
-            AwayOp::Start { note: set.note }
+        if set.mute_all.is_none() && self.mac_receiver(phone_id).is_none() {
+            let result = self.host.apply_mac_away(&set);
+            self.finish_away(phone_id, message_id, result);
+            return;
+        }
+        self.on_away_change(phone_id, &set.client_msg_id, &set, |host| {
+            host.apply_mac_away(&set)
+        });
+    }
+
+    /// A retry gets the original decision and the current state, even if another device
+    /// changed the switch in the meantime.
+    fn on_away_change<M: Msg>(
+        &mut self,
+        key: &str,
+        id: &str,
+        set: &M,
+        apply: impl FnOnce(&dyn Host) -> Result<(), AwayApplyError>,
+    ) {
+        use crate::ios::store::JournalLookup;
+
+        let mac = self.mac_receiver(key).is_some();
+        let hash = tasks::body_hash(&set.to_value());
+        if let Some(previous) = self.replay_or_start(key, id, M::TYPE, &hash) {
+            match previous {
+                JournalLookup::Replay(Some(r)) if mac => self.send_mac_away_reply(key, id, &r.body),
+                JournalLookup::Replay(Some(r)) => {
+                    self.send_value(key, &r.msg_type, r.body);
+                    self.send_stream_snapshot(key, "away");
+                }
+                _ if mac => {
+                    self.send_mac_away_reply(key, id, &serde_json::json!({"error": "conflict"}))
+                }
+                _ => self.send_error(key, id, "conflict", None),
+            }
+            return;
+        }
+
+        let result = apply(self.host.as_ref());
+        if mac {
+            self.finish_mac_away(key, id, result);
         } else {
-            AwayOp::End
+            self.finish_phone_mute(key, id, result);
+        }
+    }
+
+    fn finish_phone_mute(&mut self, key: &str, id: &str, result: Result<(), AwayApplyError>) {
+        let error = result.err();
+        if let Some(e @ (AwayApplyError::Unsupported | AwayApplyError::Other(_))) = &error {
+            let body = wire::ErrorBody {
+                reference: id.into(),
+                code: e.code().into(),
+                message: None,
+            };
+            self.finish_journal(id, t::ERROR, &body);
+            self.send(key, &body);
+            return;
+        }
+        let mut ack = wire::AwayMuteAck {
+            client_msg_id: id.into(),
+            ok: error.is_none(),
+            reason: error.as_ref().map(|e| e.code().into()),
+            count: None,
+            agents: Vec::new(),
+            first_request_id: None,
         };
-        self.apply_away(phone_id, message_id, &op);
+        if let Some(AwayApplyError::Blocked(blocked)) = error {
+            ack.count = (blocked.count > 0).then_some(blocked.count);
+            ack.agents = blocked.agents;
+            ack.first_request_id = blocked.first_request_id;
+        }
+        self.finish_journal(id, t::AWAY_MUTE_ACK, &ack);
+        self.send(key, &ack);
+        let rev = self.revs.away;
+        if ack.ok {
+            self.tick_away();
+        }
+        if self.revs.away == rev {
+            self.send_stream_snapshot(key, "away");
+        }
     }
 
     fn on_away_session_set(&mut self, phone_id: &str, message_id: &str, set: wire::AwaySessionSet) {
@@ -2708,22 +2773,21 @@ impl Actor {
             setting,
             note: set.note,
         };
-        self.apply_away(phone_id, message_id, &op);
+        let result = self.host.away_apply(&op);
+        self.finish_away(phone_id, message_id, result);
     }
 
-    /// Hands the operation to the daemon and tells every live phone what became of it at once,
-    /// instead of at the next tick.
-    fn apply_away(&mut self, phone_id: &str, message_id: &str, op: &AwayOp) {
-        if let Err(error) = self.host.away_apply(op) {
-            let code = if error == "unsupported" {
-                "unsupported_type"
-            } else {
-                error
-            };
-            self.send_error(phone_id, message_id, code, None);
-            return;
+    /// Plain away and session commands use the original error channel.
+    fn finish_away(
+        &mut self,
+        phone_id: &str,
+        message_id: &str,
+        result: Result<(), AwayApplyError>,
+    ) {
+        match result {
+            Ok(()) => self.tick_away(),
+            Err(error) => self.send_error(phone_id, message_id, error.code(), None),
         }
-        self.tick_away();
     }
 
     async fn shutdown(&mut self, events: &mut UnboundedReceiver<TransportEvent>) {
@@ -2760,10 +2824,33 @@ impl Actor {
     }
 }
 
+fn away_set_to_op(set: &wire::AwaySet) -> AwayOp {
+    match (set.mute_all, set.on) {
+        (Some(true), _) => AwayOp::SetGlobal {
+            mode: GlobalMode::Mute,
+            note: None,
+        },
+        // Older Macs explicitly clear host mute when switching to Away.
+        (Some(false), true) => AwayOp::SetGlobal {
+            mode: GlobalMode::Away,
+            note: set.note.clone(),
+        },
+        (None, true) => AwayOp::Start {
+            note: set.note.clone(),
+        },
+        (Some(false), false) => AwayOp::EndMute {
+            all_agents: set.all_agents.unwrap_or(false),
+        },
+        (None, false) => AwayOp::End,
+    }
+}
+
 /// The wire form of the away picture.
 fn away_state(rev: u64, view: AwayView) -> wire::AwayState {
     wire::AwayState {
-        mute_all: None,
+        mute_all: view.mute_all.then_some(true),
+        muted_agents: view.muted_agents,
+        configured_agents: view.configured_agents,
         rev,
         global: view.global,
         sessions: view.sessions,

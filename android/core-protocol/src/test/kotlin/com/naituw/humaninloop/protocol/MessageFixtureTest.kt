@@ -37,7 +37,7 @@ class MessageFixtureTest {
     }
 
     @Test
-    fun everyCatalogSampleRoundTripsToExactJsonAndCoversAll83Types() {
+    fun everyCatalogSampleRoundTripsToExactJsonAndCoversAllTypes() {
         val fx = loadMessagesFixture()
         val samples = fx["samples"]!!.jsonArray
         assertTrue("Expected at least 60 samples, got ${samples.size}", samples.size >= 60)
@@ -62,10 +62,41 @@ class MessageFixtureTest {
             assertEquals("Round-trip mismatch for $label", body, normalized)
         }
 
-        // Verify exact 100% coverage of all 89 catalog message types.
-        assertEquals(89, MessageRegistry.allTypes.size)
-        assertEquals(90, MessageRegistry.allTypesIncludingTraffic.size)
+        assertEquals(91, MessageRegistry.allTypes.size)
+        assertEquals(92, MessageRegistry.allTypesIncludingTraffic.size)
         assertEquals(MessageRegistry.allTypes, seen)
+    }
+
+    @Test
+    fun muteSamplesDecodeAndLegacyPeersOmitMuteFields() {
+        val samples = loadMessagesFixture()["samples"]!!.jsonArray.map { it.jsonObject }
+        fun body(type: String, name: String) = samples.single {
+            it["type"]?.jsonPrimitive?.content == type && it["name"]?.jsonPrimitive?.content == name
+        }.getValue("body")
+
+        val caps = AhJsonDecode(HelloAck.serializer(), body(HelloAck.TYPE, "agent-mute")).caps
+        assertTrue(caps.agentMute)
+        assertNull(AhJsonTree(Caps.serializer(), caps.copy(agentMute = false)).jsonObject["agentMute"])
+        val legacy = AhJsonDecode(AwayState.serializer(), body(AwayState.TYPE, "off"))
+        assertNull(legacy.muteAll)
+        assertNull(legacy.mutedAgents)
+        assertNull(legacy.configuredAgents)
+        val state = AhJsonDecode(AwayState.serializer(), body(AwayState.TYPE, "muted"))
+        assertEquals(true, state.muteAll)
+        assertEquals(listOf("codex"), state.mutedAgents)
+        assertEquals(listOf("codex", "antigravity"), state.configuredAgents)
+        assertEquals(AwaySet("a8", on = false, muteAll = true), AhJsonDecode(AwaySet.serializer(), body(AwaySet.TYPE, "mute-on")))
+        assertEquals(
+            AwaySet("a9", on = false, muteAll = false, allAgents = true),
+            AhJsonDecode(AwaySet.serializer(), body(AwaySet.TYPE, "mute-off")),
+        )
+        assertEquals(AwayAgentSet("a6", "codex", false), AhJsonDecode(AwayAgentSet.serializer(), body(AwayAgentSet.TYPE, "unmute")))
+        assertEquals(
+            AwayMuteAck("a6", false, "blockedByPending", 2, listOf("codex"), "req-1"),
+            AhJsonDecode(AwayMuteAck.serializer(), body(AwayMuteAck.TYPE, "blocked")),
+        )
+        val invalid = AwayMuteAck("a10", false, "invalidAgent")
+        assertEquals(invalid, AhJsonDecode(AwayMuteAck.serializer(), AhJsonTree(AwayMuteAck.serializer(), invalid)))
     }
 
     @Test
@@ -292,6 +323,7 @@ class MessageFixtureTest {
         val oldCaps = AhJson.decodeFromString(Caps.serializer(), """{"newTask":true,"interject":true,"watch":true,"binary":true}""")
         assertFalse(oldCaps.assetPreview)
         assertFalse(oldCaps.sessionMarks)
+        assertFalse(oldCaps.agentMute)
         assertNull(AhJson.encodeToJsonElement(Caps.serializer(), oldCaps).jsonObject["assetPreview"])
         assertNull(AhJson.encodeToJsonElement(Caps.serializer(), oldCaps).jsonObject["sessionMarks"])
 

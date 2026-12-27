@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ios::multiplex::presence::MAX_PENDING_PER_PEER;
-use crate::ios::store::{JournalLookup, PhoneKeys};
+use crate::ios::store::{JournalResult, PhoneKeys};
 use crate::ios::wire::{ResolvedOutcome, ASSET_CHUNK_BYTES, MAX_ASSET_CHUNKS_PER_GET};
 
 pub(super) fn recipient(id: &str) -> String {
@@ -573,7 +573,6 @@ impl Actor {
                     }
                 }
             }
-            t::AWAY_SET => self.mac_away_set(&key, body!(wire::AwaySet)),
             t::WATCH_OPEN => {
                 let open = body!(wire::WatchOpen);
                 if plain.b["generation"].as_u64() < receiver.watch_generation {
@@ -593,6 +592,8 @@ impl Actor {
             t::WATCH_CLOSE if receiver.watch_generation != plain.b["generation"].as_u64() => {}
             t::ANSWER_SUBMIT
             | t::CONFIRM_DECIDE
+            | t::AWAY_SET
+            | t::AWAY_AGENT_SET
             | t::ASSET_LINK_GET
             | t::ASSET_GET
             | t::UPLOAD_BEGIN
@@ -617,42 +618,49 @@ impl Actor {
         }
     }
 
-    fn mac_away_reply(&self, op: &str, error: Option<&str>) -> Value {
-        let mut body = self
-            .host
-            .away()
-            .map(|v| away_state(self.mac_away_rev, v).to_value())
-            .unwrap_or_else(|| serde_json::json!({"rev":self.mac_away_rev}));
-        body["clientMsgId"] = op.into();
-        if let Some(error) = error {
-            body["error"] = error.into();
-        }
-        body
-    }
-
-    fn mac_away_set(&mut self, key: &str, set: wire::AwaySet) {
-        let hash = tasks::body_hash(&set.to_value());
-        if let Some(previous) = self.replay_or_start(key, &set.client_msg_id, t::AWAY_SET, &hash) {
-            match previous {
-                JournalLookup::Replay(Some(r)) => {
-                    let body = self.mac_away_reply(&set.client_msg_id, r.body["error"].as_str());
-                    self.send_value(key, t::AWAY_STATE, body);
-                }
-                _ => self.send_error(key, &set.client_msg_id, "conflict", None),
+    /// Mac outboxes expect a correlated away.state. Only the requester gets refusal details.
+    pub(super) fn finish_mac_away(
+        &mut self,
+        key: &str,
+        id: &str,
+        result: Result<(), AwayApplyError>,
+    ) {
+        let mut body = serde_json::json!({});
+        if let Err(error) = result {
+            body["error"] = error.code().into();
+            if let AwayApplyError::Blocked(blocked) = error {
+                body["blocked"] = serde_json::json!(blocked);
             }
-            return;
+        } else {
+            self.tick_away();
         }
-        let error = self.host.apply_mac_away(&set).err();
-        self.tick_away();
-        let body = self.mac_away_reply(&set.client_msg_id, error);
         self.store.journal_finish(
-            &set.client_msg_id,
-            crate::ios::store::JournalResult {
+            id,
+            JournalResult {
                 msg_type: t::AWAY_STATE.into(),
                 body: body.clone(),
             },
             self.now(),
         );
+        self.send_mac_away_reply(key, id, &body);
+    }
+
+    pub(super) fn send_mac_away_reply(&mut self, key: &str, id: &str, result: &Value) {
+        let mut body = self
+            .observe_away()
+            .unwrap_or_else(|| {
+                away_state(
+                    self.revs.away,
+                    self.last_away.get_or_insert_default().clone(),
+                )
+            })
+            .to_value();
+        body["clientMsgId"] = id.into();
+        for field in ["error", "blocked"] {
+            if let Some(value) = result.get(field) {
+                body[field] = value.clone();
+            }
+        }
         self.send_value(key, t::AWAY_STATE, body);
     }
 }

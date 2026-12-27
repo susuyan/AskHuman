@@ -3,6 +3,7 @@ package com.naituw.humaninloop.mock
 import com.naituw.humaninloop.crypto.AhCrypto
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.engine.AgentItem
+import com.naituw.humaninloop.engine.AwayMuteResult
 import com.naituw.humaninloop.engine.AwayNote
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.ConnectionPhase
@@ -385,6 +386,7 @@ class MockBackend(
                 macIcon = DeviceIcon.MAC_MINI.wireValue,
                 link = MacLink.ONLINE,
                 caps = MockData.fullCaps,
+                away = AwayState(rev = 0, configuredAgents = MockData.configuredAgents),
                 slot = SlotInfo(active = true, autoActivation = true),
                 pairedAtMs = clock.nowMs(),
                 lastSeenAtMs = clock.nowMs(),
@@ -1150,6 +1152,9 @@ class MockBackend(
 
     // MARK: Away Mode
 
+    private fun AwayState.withGlobalAway(value: AwayGlobal?): AwayState =
+        if (muteAll == true) this else copy(global = value)
+
     override suspend fun setAway(macId: String, on: Boolean, note: String?) {
         val cleaned = AwayNote.clean(note)
         mutex.withLock {
@@ -1157,9 +1162,45 @@ class MockBackend(
             if (!mac.caps.away) throw BackendException.Rejected("unsupported")
             awayCalls.add(MockAwayCall(macId, null, if (on) "on" else "off", cleaned))
             mutateAwayLocked(macId) { cur ->
-                cur.copy(global = if (on) AwayGlobal(clock.nowMs(), cleaned, 0) else null)
+                cur.withGlobalAway(if (on) AwayGlobal(clock.nowMs(), cleaned, 0) else null)
             }
         }
+    }
+
+    override suspend fun setHostMute(macId: String, muted: Boolean, allAgents: Boolean) =
+        setMute(macId, null, muted, allAgents)
+
+    override suspend fun setAgentMute(macId: String, agent: String, muted: Boolean) =
+        setMute(macId, agent, muted, allAgents = false)
+
+    private suspend fun setMute(macId: String, agent: String?, muted: Boolean, allAgents: Boolean): AwayMuteResult = mutex.withLock {
+        val mac = requireOnlineMacLocked(macId)
+        if (!mac.caps.agentMute) throw BackendException.Rejected("unsupported")
+        if (agent != null && agent !in mac.configuredAgents && agent !in mac.mutedAgents) {
+            return@withLock AwayMuteResult.InvalidAgent
+        }
+        if (muted) {
+            val pending = _state.value.muteBlockers(macId, agent)
+            if (pending.isNotEmpty()) {
+                return@withLock AwayMuteResult.BlockedByPending(
+                    pending.size, pending.map { it.summary.agent.kind }.distinct(), pending.first().requestId,
+                )
+            }
+        }
+        mutateAwayLocked(macId) { state ->
+            if (agent == null) {
+                state.copy(
+                    global = if (muted || mac.isHostMuted) null else state.global,
+                    muteAll = muted,
+                    mutedAgents = if (!muted && allAgents) null else state.mutedAgents,
+                )
+            } else {
+                val agents = mac.mutedAgents.toMutableSet()
+                if (muted) agents.add(agent) else agents.remove(agent)
+                state.copy(mutedAgents = agents.toList().ifEmpty { null })
+            }
+        }
+        AwayMuteResult.Ok
     }
 
     override suspend fun setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) {
@@ -1185,13 +1226,13 @@ class MockBackend(
     }
 
     override suspend fun endAllAwayResults(): Map<String, EndAwayResult> = mutex.withLock {
-        val results = _state.value.macs.filter { it.away?.global != null }.associate { mac ->
+        val results = _state.value.macs.filter { it.isGlobalAway }.associate { mac ->
             mac.id to when {
                 mac.link != MacLink.ONLINE -> EndAwayResult.OFFLINE
                 !mac.caps.away -> EndAwayResult.UNSUPPORTED
                 else -> {
                     awayCalls.add(MockAwayCall(mac.id, null, "off", null))
-                    mutateAwayLocked(mac.id) { it.copy(global = null) }
+                    mutateAwayLocked(mac.id) { it.withGlobalAway(null) }
                     EndAwayResult.PUBLISHED
                 }
             }
@@ -1896,7 +1937,7 @@ class MockBackend(
         mutateAwayLocked(macId) { cur ->
             when {
                 directive.kind == "away" && directive.scope == "global" ->
-                    cur.copy(global = AwayGlobal(clock.nowMs(), directive.note, 0))
+                    cur.withGlobalAway(AwayGlobal(clock.nowMs(), directive.note, 0))
                 directive.kind == "away" && sessionId != null ->
                     cur.copy(sessions = cur.sessions.filterNot { it.sessionId == sessionId } + AwaySession(sessionId, "away", clock.nowMs(), directive.note))
                 directive.kind == "mute" && sessionId != null ->
@@ -1912,7 +1953,7 @@ class MockBackend(
                 if (m.id == macId) {
                     val base = m.away ?: AwayState(rev = 0L)
                     val updated = transform(base)
-                    m.copy(away = updated.copy(rev = base.rev + 1L))
+                    if (updated == base) m else m.copy(away = updated.copy(rev = base.rev + 1L))
                 } else {
                     m
                 }

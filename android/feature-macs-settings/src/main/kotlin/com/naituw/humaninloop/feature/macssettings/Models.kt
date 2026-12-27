@@ -144,6 +144,7 @@ data class MacsSettingsCallbacks(
     val onSkipUpdateVersion: (Long) -> Unit = {},
     val onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
     val onForgotAll: () -> Unit = {},
+    val onOpenInbox: (macId: String, requestId: String?) -> Unit = { _, _ -> },
 )
 
 /** Derived high-level status pill classification for a paired Mac row or detail header. */

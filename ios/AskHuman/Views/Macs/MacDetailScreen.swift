@@ -11,6 +11,7 @@ struct MacDetailScreen: View {
     @State private var confirmUnpair = false
     @State private var taking = false
     @State private var problem: String?
+    @State private var mute = MuteChange()
 
     var body: some View {
         if let mac = store.macs.first(where: { $0.id == macId }) {
@@ -76,7 +77,13 @@ struct MacDetailScreen: View {
                     }
                 } header: {
                     Text("Questions")
+                } footer: {
+                    if mac.link == .online && !mac.caps.agentMute {
+                        Text("Update AskHuman on this Mac to control Agent mute settings from your phone.")
+                    }
                 }
+
+                if mac.caps.agentMute { agentTakeover(mac) }
 
                 Section("Push notifications") {
                     LabeledContent("Registered on this Mac") { Text(pushText(mac.pushStatus)) }
@@ -90,6 +97,7 @@ struct MacDetailScreen: View {
             }
             .navigationTitle(mac.name)
             .navigationBarTitleDisplayMode(.inline)
+            .muteAlert(mute, macId: macId, store: store)
             .alert("Rename Mac", isPresented: $renaming) {
                 TextField(mac.macName, text: $alias)
                 Button("Save") { Task { await store.rename(mac, to: alias) } }
@@ -115,6 +123,57 @@ struct MacDetailScreen: View {
             }
         } else {
             ContentUnavailableView("This Mac is no longer paired", systemImage: "desktopcomputer.slash")
+        }
+    }
+
+    private func agentTakeover(_ mac: MacState) -> some View {
+        let agents = mac.muteControlAgents
+        return Section {
+            muteToggle(mac, agent: nil)
+            ForEach(agents, id: \.self) { kind in
+                muteToggle(mac, agent: kind)
+            }
+        } header: {
+            Text("Agent takeover")
+        } footer: {
+            if mac.isHostMuted && !agents.isEmpty {
+                Text("Individual mute settings apply when you turn off mute for this Mac.")
+            }
+        }
+    }
+
+    private func muteToggle(_ mac: MacState, agent: String?) -> some View {
+        let muted = agent.map { mac.mutedAgents.contains($0) } ?? mac.isHostMuted
+        let count = store.muteBlockingCount(macId: mac.id, agent: agent)
+        return VStack(alignment: .leading, spacing: 4) {
+            Toggle(isOn: Binding(
+                get: { muted },
+                set: { mute.set(store: store, macId: mac.id, agent: agent, muted: $0) }
+            )) {
+                if let agent {
+                    Text(verbatim: AgentStyle.label(agent))
+                } else {
+                    Text("Mute all Agents on this Mac")
+                }
+            }
+            .disabled(mac.link != .online || mute.sending)
+            .accessibilityIdentifier("mute-\(agent ?? "host")")
+
+            if !muted && count > 0 {
+                Button {
+                    store.showMuteInbox(macId: mac.id, agent: agent)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: MuteChange.pendingMessage(count)).foregroundStyle(.secondary)
+                        Text("Go to Inbox")
+                    }
+                    .font(.footnote)
+                    .multilineTextAlignment(.leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("mute-inbox-\(agent ?? "host")")
+            }
         }
     }
 

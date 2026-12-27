@@ -9,8 +9,8 @@ use super::ios_agents::{self, ProjectCache};
 use super::*;
 use crate::config::IosChannelConfig;
 use crate::ios::gateway::{
-    AwayView, FrameData, GatewayDeps, Host, InterjectResult, IosGateway, StagedFile, TaskChoices,
-    TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
+    AwayApplyError, AwayView, FrameData, GatewayDeps, Host, InterjectResult, IosGateway,
+    StagedFile, TaskChoices, TaskLaunch, TaskSkillsReply, TodoApplied, TodoChoices, TodoPick,
 };
 use crate::ios::push::HttpPushClient;
 use crate::ios::store::Store;
@@ -649,29 +649,6 @@ impl Host for DaemonHost {
             .is_some_and(|state| state.away.is_muted(Some(kind), Some(sid)))
     }
 
-    fn apply_mac_away(&self, set: &wire::AwaySet) -> Result<(), &'static str> {
-        use crate::daemon::away::{AwayOp, GlobalMode};
-        if set.mute_all.is_none() {
-            return self.away_apply(&if set.on {
-                AwayOp::Start {
-                    note: set.note.clone(),
-                }
-            } else {
-                AwayOp::End
-            });
-        }
-        self.away_apply(&AwayOp::SetGlobal {
-            mode: if set.mute_all == Some(true) {
-                GlobalMode::Mute
-            } else if set.on {
-                GlobalMode::Away
-            } else {
-                GlobalMode::Off
-            },
-            note: set.note.clone(),
-        })
-    }
-
     async fn read_transcript_page(
         &self,
         get: crate::ios::multiplex::wire::TranscriptGet,
@@ -679,11 +656,13 @@ impl Host for DaemonHost {
         super::ios_multiplex::transcript_page(self.state.upgrade().as_deref(), get).await
     }
 
-    fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> Result<(), &'static str> {
-        let state = self.state.upgrade().ok_or("unsupported")?;
+    fn away_apply(&self, op: &crate::daemon::away::AwayOp) -> Result<(), AwayApplyError> {
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| AwayApplyError::Other("unavailable".into()))?;
         match super::away_ops::apply_away_op(&state, op).blocked {
-            Some(blocked) if blocked.reason.as_deref() == Some("restoring") => Err("restoring"),
-            Some(_) => Err("pending"),
+            Some(blocked) => Err(AwayApplyError::Blocked(blocked)),
             None => Ok(()),
         }
     }
@@ -718,6 +697,7 @@ pub(super) fn desktop_caps() -> Caps {
         todos: true,
         answer_todos: true,
         away: true,
+        agent_mute: true,
         annotations: true,
         attachment_annotations: true,
         html_annotations: true,

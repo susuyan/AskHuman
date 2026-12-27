@@ -22,7 +22,8 @@
     <string name="inbox_pairing_open_macs">Open Macs</string>
     <string name="inbox_pairing_unknown_error">Pairing failed. Try again.</string>
 
-    <string name="inbox_away_all_online">All online Macs</string>
+    <string name="inbox_away_all_online">All available Macs</string>
+    <string name="inbox_away_host_muted">Muted. Resume takeover first.</string>
     <string name="inbox_away_presets_label">Quick messages</string>
     <string name="inbox_away_preset_judgement">Use your best judgement; ask only if blocked</string>
     <string name="inbox_away_preset_meeting">In a meeting; proceed safely and summarize</string>

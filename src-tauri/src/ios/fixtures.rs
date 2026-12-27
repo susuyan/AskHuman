@@ -715,6 +715,17 @@ fn messages_fixture_round_trips_through_the_typed_models() {
         std::fs::read_to_string(fixture_path("messages.json")).expect("messages fixture exists");
     let root: Value = serde_json::from_str(&text).expect("messages fixture is valid JSON");
     let mut seen = BTreeSet::new();
+    let mut mute_cases = BTreeSet::from([
+        (wire::t::HELLO_ACK, "agent-mute"),
+        (wire::t::AWAY_STATE, "muted"),
+        (wire::t::AWAY_SET, "mute-on"),
+        (wire::t::AWAY_SET, "mute-off"),
+        (wire::t::AWAY_AGENT_SET, "mute"),
+        (wire::t::AWAY_AGENT_SET, "unmute"),
+        (wire::t::AWAY_MUTE_ACK, "ok"),
+        (wire::t::AWAY_MUTE_ACK, "blocked"),
+        (wire::t::AWAY_MUTE_ACK, "restoring"),
+    ]);
     for sample in root["samples"].as_array().expect("samples array") {
         let ty = sample["type"].as_str().expect("sample type");
         let name = sample["name"].as_str().unwrap_or("");
@@ -723,8 +734,10 @@ fn messages_fixture_round_trips_through_the_typed_models() {
             .unwrap_or_else(|| panic!("fixture uses a type missing from the registry: {ty}"))
             .unwrap_or_else(|e| panic!("{ty} {name}: body does not decode: {e}"));
         assert_eq!(&normalized, body, "{ty} {name}: re-encoded body differs");
+        mute_cases.remove(&(ty, name));
         seen.insert(ty.to_string());
     }
+    assert!(mute_cases.is_empty(), "missing mute cases: {mute_cases:?}");
     let expected: BTreeSet<String> = wire::ALL_TYPES.iter().map(|s| s.to_string()).collect();
     let missing: Vec<_> = expected.difference(&seen).collect();
     assert!(missing.is_empty(), "no fixture sample for: {missing:?}");

@@ -473,6 +473,14 @@ fun AskHumanApp(
         val settingsCallbacks = remember(container, context, onRecreateForLocale, settingsState.language, notifPermission, session.mode) {
             MacsSettingsCallbacks(
                 onPairNewMac = pairMac,
+                onOpenInbox = { macId, requestId ->
+                    currentTab = AppTab.INBOX
+                    session.appStore.setFilter(InboxFilter(macId = macId))
+                    val member = requestId?.let { InboxItem.key(macId, it) }
+                    val row = member?.let { session.appStore.snapshot.value.rowForMember(it) }
+                    openRequest(row?.id, member?.takeIf { row != null })
+                    showInboxOverlay = row == null
+                },
                 onThemeChanged = {
                     container.setThemeMode(it)
                     onClearThemeOverride()

@@ -1,6 +1,6 @@
 # 主机与按 Agent 一键静音（Host & Per-Agent One-Click Mute）
 
-- 状态：**Phase 1 已实现并完成独立审查与验证**（2026-12-27；Phase 2 手机端同步待启动）
+- 状态：**Phase 1 & Phase 2 已全部实现并通过跨平台验证**（2026-12-27；分支 `feat/agent-mute`，独立 Dev Worktree `../AskHuman-agent-mute`）
 - 分支：`feat/agent-mute`（独立 Dev Worktree `../AskHuman-agent-mute`）
 - 范围：在不卸载或改动任何宿主配置的前提下，为单台主机与单个已集成 Agent（Codex、Antigravity、Claude Code、Cursor、Grok、Pi、DeepSeek Harness）提供「无待处理人工请求即可一键 Mute」的轻量运行时接管开关，并实现桌面端（托盘 / 设置 / 控制台 / CLI）与移动端（iOS / Android）及 Mac 互联的双向实时同步
 - 前置阅读：[`../architecture-invariants.md`](../architecture-invariants.md)「Away / mute safety」、[`session-marks.md`](session-marks.md)（归属 Mac 单一写入者模式）
@@ -186,14 +186,14 @@ pub enum MuteTarget {
      - `configuredAgents: [String]?`（本机已集成的 Agent 列表，如 `["codex", "antigravity", "grok", "dsh"]`，供手机动态渲染开关）
    - 变更检测：`ios/gateway/mod.rs` 的 `tick_away` 同步跟踪 `last_muted_agents` 与 `last_configured_agents`，任一变化立即推送新 `rev` 的 `away.state`；当桌面执行 `agents mode` 增删集成时主动触发刷新。
 3. **`away.set`（手机 / 其他 Mac → Mac）**：
-   - Swift / Kotlin 补齐 `muteAll: Bool?` 字段，用于切换整机一键静音；
-   - 若被 Zero-Pending Gate 拒绝，Mac 通过 `error` 帧（或复用 `away.result` / 明确错误码 `blockedByPending` + 结构化详情 `count` / `agents` / `firstRequestId`）回告发起端，同时回推当前最新 `away.state` 保证 UI 开关回弹一致。
-4. **新增 `away.agent.set`（手机 / 其他 Mac → Mac）**：
+   - Swift / Kotlin 补齐 `muteAll: Bool?` 与 `allAgents: Bool?` 字段（`on: false, muteAll: true` 开启整机静音；`on: false, muteAll: false, allAgents?: true` 解除整机静音且不误删离开模式；保留 `on: true, muteAll: false` 兼容 Phase 1 Mac 显式切换 Away）；
+4. **新增 `away.agent.set` 与 `away.mute.ack`（手机 / 其他 Mac ↔ Mac）**：
    ```json
    { "type": "away.agent.set", "body": { "clientMsgId": "am1", "agent": "codex", "muted": true } }
+   { "type": "away.mute.ack", "body": { "clientMsgId": "am1", "ok": false, "reason": "blockedByPending", "count": 2, "agents": ["codex"], "firstRequestId": "req-1" } }
    ```
    - 与 `away.set` / `away.session.set` 共用网关幂等日志（`clientMsgId` + body hash）；
-   - 成功时 Mac 落盘并广播新 `away.state`；被阻塞时回告 `blockedByPending`。
+   - 成功时 Mac 落盘并广播新 `rev` 的 `away.state` 并回 `away.mute.ack(ok: true)`；被阻塞时回结构化 `away.mute.ack(ok: false, reason: "blockedByPending" | "restoring" | "invalidAgent", count?, agents?, firstRequestId?)`。
 
 ---
 

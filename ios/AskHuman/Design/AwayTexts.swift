@@ -69,6 +69,7 @@ enum AwayTexts {
     static func unavailable(_ mac: AwayOverview.Entry) -> LocalizedStringKey? {
         if !mac.supported { return "Update AskHuman on this Mac first" }
         if !mac.online { return "Offline, cannot be set now" }
+        if mac.isHostMuted { return "Muted — resume takeover first" }
         return nil
     }
 }

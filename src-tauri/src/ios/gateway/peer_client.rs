@@ -45,7 +45,7 @@ pub(super) struct HostSession {
     epoch: Option<String>,
     attempts: u8,
     last_hello: i64,
-    acked: bool,
+    caps: Option<Caps>,
     inbox_rev: Option<u64>,
     agents_rev: Option<u64>,
     away_rev: Option<u64>,
@@ -80,7 +80,7 @@ impl HostSession {
         self.nonce = crypto::new_msg_id();
         self.attempts = 0;
         self.synced_receive_rev = None;
-        self.acked = false;
+        self.caps = None;
         self.inbox_rev = None;
         self.pending_at_origin.clear();
         self.agents_rev = None;
@@ -100,7 +100,7 @@ impl HostSession {
         }
     }
     pub(super) fn ready(&self) -> bool {
-        self.online && self.acked && self.inbox_rev.is_some()
+        self.online && self.caps.is_some() && self.inbox_rev.is_some()
     }
 }
 
@@ -112,6 +112,7 @@ fn durable(ty: &str) -> bool {
             | t::INTERJECT_SEND
             | t::TASK_CREATE
             | t::AWAY_SET
+            | t::AWAY_AGENT_SET
             | t::TODO_OP
     )
 }
@@ -352,7 +353,7 @@ impl Actor {
             s.online = false;
             s.synced_receive_rev = None;
             s.inbox_rev = None;
-            s.acked = false;
+            s.caps = None;
             s.attempts = 0;
             s.activity = None;
         }
@@ -546,6 +547,7 @@ impl Actor {
 
     fn tick_submissions(&mut self, id: &str, s: &mut HostSession, now: i64) {
         let mut expired = Vec::new();
+        let mut unsupported = Vec::new();
         let mut queued: Vec<_> = self
             .store
             .mesh
@@ -560,6 +562,15 @@ impl Actor {
         let mut control_head_taken = false;
         let mut request_heads = std::collections::HashSet::<String>::new();
         for (op, item) in queued {
+            // A queued write can outlive the session that negotiated agentMute. Older Macs
+            // cannot acknowledge away.agent.set and interpret allAgents as a plain End.
+            if s.caps.as_ref().is_some_and(|caps| !caps.agent_mute)
+                && (item.msg_type == t::AWAY_AGENT_SET
+                    || (item.msg_type == t::AWAY_SET && item.body.get("allAgents").is_some()))
+            {
+                unsupported.push(op.clone());
+                continue;
+            }
             if !item.timeout_reported && now - item.created_at_ms >= SUBMISSION_TIMEOUT_MS {
                 expired.push(op.clone());
             }
@@ -582,13 +593,25 @@ impl Actor {
                 s.last_submit.insert(op.clone(), now);
             }
         }
-        if !expired.is_empty() {
+        if !expired.is_empty() || !unsupported.is_empty() {
             let mut next = self.store.mesh.clone();
             for op in &expired {
                 next.peer_outbox.get_mut(op).unwrap().timeout_reported = true;
             }
+            for op in &unsupported {
+                next.peer_outbox.remove(op);
+            }
             let saved = self.store.save_mesh(next);
             if saved.is_ok() {
+                self.refresh_status();
+                for op in unsupported {
+                    s.last_submit.remove(&op);
+                    self.host.on_remote_error(
+                        id,
+                        op.split_once('/').unwrap().1,
+                        AwayApplyError::Unsupported.code(),
+                    );
+                }
                 for op in expired {
                     self.host
                         .on_remote_error(id, op.split_once('/').unwrap().1, "timeout");
@@ -902,12 +925,12 @@ impl Actor {
                 }
                 self.host.on_remote_hello(&self.store.mesh.peers[id], &ack);
                 s.epoch = Some(ack.epoch);
-                s.acked = true;
+                s.caps = Some(ack.caps);
                 s.alert_after = b["alertAfterSecs"].as_u64().unwrap_or(60);
             }
             return;
         }
-        if !s.acked {
+        if s.caps.is_none() {
             return;
         }
         let paused = self.store.mesh.peers[id].receive_paused;
@@ -1059,7 +1082,8 @@ impl Actor {
                 }
                 if let Some(op) = b["clientMsgId"].as_str() {
                     self.host.on_remote_submit_ack(reply());
-                    if let Some(reason) = b["error"].as_str() {
+                    if let Some(reason) = b["error"].as_str().filter(|_| b.get("blocked").is_none())
+                    {
                         self.host.on_remote_error(id, op, reason);
                     }
                 }
@@ -1174,7 +1198,7 @@ impl Actor {
                 | (t::CONFIRM_DECIDE, t::CONFIRM_ACK)
                 | (t::TODO_OP, t::TODO_ACK)
                 | (t::INTERJECT_SEND, t::INTERJECT_ACK)
-                | (t::AWAY_SET, t::AWAY_STATE)
+                | (t::AWAY_SET | t::AWAY_AGENT_SET, t::AWAY_STATE)
                 | (t::TASK_CREATE, t::TASK_STATUS)
         ) {
             let mut next = self.store.mesh.clone();

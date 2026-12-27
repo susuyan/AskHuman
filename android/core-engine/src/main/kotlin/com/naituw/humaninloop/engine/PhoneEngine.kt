@@ -12,6 +12,8 @@ import com.naituw.humaninloop.protocol.AssetGet
 import com.naituw.humaninloop.protocol.AssetLink
 import com.naituw.humaninloop.protocol.AssetLinkGet
 import com.naituw.humaninloop.protocol.AssetRef
+import com.naituw.humaninloop.protocol.AwayAgentSet
+import com.naituw.humaninloop.protocol.AwayMuteAck
 import com.naituw.humaninloop.protocol.AwaySet
 import com.naituw.humaninloop.protocol.AwaySessionSet
 import com.naituw.humaninloop.protocol.AwaySessionSetting
@@ -295,6 +297,7 @@ class PhoneEngine(
     internal data class QueryKey(val macId: String, val agentKey: String, val clientMsgId: String?)
     internal val interjectStateBoxes = HashMap<QueryKey, CompletableDeferred<InterjectState>>()
     internal val sessionEditBoxes = HashMap<String, CompletableDeferred<SessionEditResult>>()
+    internal val muteBoxes = HashMap<String, CompletableDeferred<AwayMuteAck>>()
     internal val workspaceEditBoxes = HashMap<String, CompletableDeferred<TaskWorkspaceEditResult>>()
     internal val workspaceBrowseBoxes = HashMap<String, CompletableDeferred<TaskWorkspaceBrowseResult>>()
     internal val workspaceAddBoxes = HashMap<String, CompletableDeferred<TaskWorkspaceAddResult>>()
@@ -1518,6 +1521,7 @@ class PhoneEngine(
         macId: String,
         forceJson: Boolean = false,
         submission: StoredOutboxItem? = null,
+        muteKey: String? = null,
     ): Boolean {
         val target = mutex.withLock {
             val broker = activeBrokerSettingsLocked() ?: return false
@@ -1539,6 +1543,8 @@ class PhoneEngine(
                 val rt = handshakeMac(macId) ?: return@withLock false
                 when {
                     plain.t == Hello.TYPE -> rt.currentHelloNonce == plain.i
+                    // A legacy Mac would read a queued host mute as an Away Mode change.
+                    muteKey != null -> rt.sync == SyncPhase.SYNCED && rt.caps.agentMute && muteKey in muteBoxes
                     submission != null -> rt.sync == SyncPhase.SYNCED &&
                         outbox[submission.clientMsgId] === submission && submissions[submission.key] == SubmissionVerdict.Pending
                     else -> rt !== candidateRuntime
@@ -1749,6 +1755,8 @@ class PhoneEngine(
         interjectStateBoxes.clear()
         sessionEditBoxes.values.forEach { it.completeExceptionally(error) }
         sessionEditBoxes.clear()
+        muteBoxes.values.forEach { it.completeExceptionally(error) }
+        muteBoxes.clear()
         workspaceEditBoxes.values.forEach { it.completeExceptionally(error) }
         workspaceEditBoxes.clear()
         workspaceBrowseBoxes.values.forEach { it.completeExceptionally(error) }
@@ -1902,6 +1910,15 @@ class PhoneEngine(
 
     override suspend fun takeSlot(macId: String) = takeSlotImpl(macId)
     override suspend fun setAway(macId: String, on: Boolean, note: String?) = setAwayImpl(macId, on, note)
+    override suspend fun setHostMute(macId: String, muted: Boolean, allAgents: Boolean) =
+        sendMuteImpl(macId) { id ->
+            val set = AwaySet(id, on = false, muteAll = muted, allAgents = if (muted) null else allAgents)
+            Plain.of(AwaySet.serializer(), set, clock.nowMs())
+        }
+
+    override suspend fun setAgentMute(macId: String, agent: String, muted: Boolean) =
+        sendMuteImpl(macId) { id -> Plain.of(AwayAgentSet.serializer(), AwayAgentSet(id, agent, muted), clock.nowMs()) }
+
     override suspend fun setSessionAway(macId: String, sessionId: String, setting: AwaySessionSetting, note: String?) =
         setSessionAwayImpl(macId, sessionId, setting, note)
 

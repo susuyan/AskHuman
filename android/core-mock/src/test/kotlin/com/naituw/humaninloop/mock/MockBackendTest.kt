@@ -3,6 +3,8 @@ package com.naituw.humaninloop.mock
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.AgentLineage
 import com.naituw.humaninloop.engine.AppStore
+import com.naituw.humaninloop.engine.AwayMuteResult
+import com.naituw.humaninloop.engine.AwayOverview
 import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.EndAwayResult
@@ -41,6 +43,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -131,6 +134,60 @@ class MockBackendTest {
         } finally {
             scope.cancel()
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun hostMuteReplacesAwayAndPreservesIndependentAgentMutes() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val backend = MockBackend(MockScenario.NOTES_ONLY, scope)
+        val id = MockData.HOME_MAC_ID
+        fun mac() = backend.state.value.macs.single { it.id == id }
+        try {
+            backend.start()
+            backend.setAway(id, true)
+            assertEquals(AwayMuteResult.Ok, backend.setAgentMute(id, "codex", true))
+            assertTrue(mac().isGlobalAway)
+            assertFalse(AwayOverview.isAway("s1", mac(), "codex"))
+            assertTrue(AwayOverview.isAway("s2", mac(), "claude"))
+            assertEquals(AwayMuteResult.Ok, backend.setHostMute(id, true))
+            val muted = mac().away
+            assertTrue(mac().isHostMuted)
+            assertNull(muted?.global)
+            assertFalse(backend.state.value.awayOverview.isGlobal)
+            backend.setAway(id, true, "Ignored while muted")
+            assertEquals(muted, mac().away)
+            backend.setAway(id, false)
+            assertEquals(muted, mac().away)
+            backend.setHostMute(id, false)
+            assertFalse(mac().isHostMuted)
+            assertFalse(mac().isGlobalAway)
+            assertEquals(listOf("codex"), mac().mutedAgents)
+            assertTrue(backend.state.value.awayOverview.startable.any { it.id == id })
+            backend.simulateOfflineMac(id, true)
+            assertTrue(backend.state.value.onlineMutedMacs.isEmpty())
+            backend.simulateOfflineMac(id, false)
+            assertEquals(listOf(mac()), backend.state.value.onlineMutedMacs)
+            backend.setHostMute(id, false, allAgents = true)
+            assertFalse(mac().hasAnyMute)
+            assertFalse(mac().isGlobalAway)
+
+            backend.setAway(id, true, "New away mode")
+            backend.setHostMute(id, false, allAgents = true)
+            assertEquals("New away mode", mac().away?.global?.note)
+
+            backend.reset(MockScenario.MARKDOWN)
+            val pending = backend.state.value.inbox.single()
+            val kind = pending.summary.agent.kind
+            val blocked = AwayMuteResult.BlockedByPending(1, listOf(kind), pending.requestId)
+            assertEquals(blocked, backend.setHostMute(id, true))
+            assertEquals(blocked, backend.setAgentMute(id, kind, true))
+            val other = mac().configuredAgents.first { it != kind }
+            assertEquals(AwayMuteResult.Ok, backend.setAgentMute(id, other, true))
+            assertEquals(AwayMuteResult.Ok, backend.setHostMute(id, false, allAgents = true))
+        } finally {
+            backend.close()
+            scope.cancel()
         }
     }
 

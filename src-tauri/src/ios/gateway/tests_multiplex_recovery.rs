@@ -208,6 +208,116 @@ async fn lost_outcome_reply_stays_in_the_following_hello() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_resumed_receiver_gets_the_latest_mute_state_without_another_hello() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    let hellos = net.messages("origin", "peer", false, t::HELLO).len();
+    let initial = peer.host.remote_values(t::AWAY_STATE);
+    let before = initial.len();
+    let revision = initial.last().unwrap()["rev"].as_u64().unwrap();
+    net.broker
+        .drop_connection_unnoticed(&format!("mac-{}", origin.mac_id));
+    net.settle().await;
+    origin.host.away_engine.apply(
+        &AwayOp::AgentMute {
+            agent: "codex".into(),
+            muted: true,
+        },
+        BASE_MS as u64,
+    );
+    advance(1).await;
+    assert_eq!(peer.host.remote_values(t::AWAY_STATE).len(), before);
+    origin.transport.reconnect();
+    net.settle_until(|| peer.host.remote_values(t::AWAY_STATE).len() > before)
+        .await;
+    advance(1).await;
+    let states = peer.host.remote_values(t::AWAY_STATE);
+    assert_eq!(states.len(), before + 1);
+    assert_eq!(states[before]["rev"], revision + 1);
+    assert_eq!(states[before]["mutedAgents"], json!(["codex"]));
+    assert_eq!(
+        net.messages("origin", "peer", false, t::HELLO).len(),
+        hellos
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_downgrade_the_peer_rejects_queued_mute_writes_and_delivers_the_next_todo() {
+    let net = TestMultiplex::new(&["origin", "peer"]).await;
+    net.ready_pair("origin", "peer").await;
+    net.offline("peer");
+    net.settle().await;
+    net.command(
+        "peer",
+        "origin",
+        &wire::AwayAgentSet {
+            client_msg_id: "agent".into(),
+            agent: "codex".into(),
+            muted: true,
+        },
+    )
+    .await;
+    for all in [false, true] {
+        net.command(
+            "peer",
+            "origin",
+            &wire::AwaySet {
+                client_msg_id: format!("clear-{all}"),
+                on: false,
+                note: None,
+                mute_all: Some(false),
+                all_agents: Some(all),
+            },
+        )
+        .await;
+    }
+    net.command(
+        "peer",
+        "origin",
+        &wire::AwaySet {
+            client_msg_id: "legacy-away".into(),
+            on: true,
+            note: None,
+            mute_all: Some(false),
+            all_agents: None,
+        },
+    )
+    .await;
+    let todo = serde_json::from_value::<wire::TodoOp>(
+        json!({"clientMsgId":"next","id":"project","op":"add","text":"next item"}),
+    )
+    .unwrap();
+    net.command("peer", "origin", &todo).await;
+    advance(1).await;
+    assert_eq!(net.disk("peer").mesh.peer_outbox.len(), 5);
+    let origin = &net.nodes["origin"];
+    let peer = &net.nodes["peer"];
+    origin
+        .host
+        .agent_mute_supported
+        .store(false, Ordering::SeqCst);
+    net.online("peer").await;
+    net.settle_until(|| !peer.gateway.has_pending_outbound())
+        .await;
+    assert!(net.disk("peer").mesh.peer_outbox.is_empty());
+    assert!(net
+        .messages("origin", "peer", false, t::AWAY_AGENT_SET)
+        .is_empty());
+    let sent = net.messages("origin", "peer", false, t::AWAY_SET);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["clientMsgId"], "legacy-away");
+    let errors = peer.host.remote_values("error");
+    for op in ["agent", "clear-false", "clear-true"] {
+        assert!(errors
+            .iter()
+            .any(|e| e["op"] == op && e["reason"] == "unsupported_type"));
+    }
+    assert_eq!(origin.host.todo_ops.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn offline_away_writes_replay_in_enqueue_order_after_restart() {
     let mut net = TestMultiplex::new(&["origin", "peer"]).await;
     net.ready_pair("origin", "peer").await;
@@ -222,6 +332,7 @@ async fn offline_away_writes_replay_in_enqueue_order_after_restart() {
                 on,
                 note: None,
                 mute_all: None,
+                all_agents: None,
             },
         )
         .await;
@@ -669,6 +780,7 @@ async fn unresolved_head_submission_does_not_block_later_requests_or_control_ops
         on: true,
         note: None,
         mute_all: None,
+        all_agents: None,
     };
     net.command("peer", "origin", &zombie).await;
     net.command("peer", "origin", &live).await;
