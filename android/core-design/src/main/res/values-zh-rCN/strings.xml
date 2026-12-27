@@ -53,12 +53,14 @@
     <string name="agent_finished">Agent 已完成</string>
     <string name="agent_needs_you">Agent 需要你</string>
     <string name="agent_sessions_show_up_here_while_a_mac_is_connected">Mac 连接时，Agent 会话会显示在这里。</string>
+    <string name="agent_takeover">Agent 接管</string>
     <string name="agent_tasks_are_turned_off_in_askhuman_settings_on_33bdc9">这台 Mac 的 AskHuman 设置里关闭了 Agent 任务。</string>
     <string name="agents_own_setting">Agent 自己的设置</string>
     <string name="agents">Agents</string>
     <string name="agents_will_not_claim_or_complete_it">Agent 不会认领或完成它。</string>
     <string name="all">全部</string>
     <string name="all_agents">所有 Agent</string>
+    <string name="all_agents_muted">全部 Agent 已静音</string>
     <string name="all_caught_up">已全部处理</string>
     <string name="all_received">全部已收到</string>
     <string name="all_your_synced_todos">你所有同步的待办</string>
@@ -84,6 +86,7 @@
     <string name="ask_before_acting">行动前先询问</string>
     <string name="askhuman">AskHuman</string>
     <string name="askhuman_in_this_session">此会话的 AskHuman</string>
+    <string name="askhuman_is_restoring_requests_on_this_mac_try_1bead5">这台 Mac 上的 AskHuman 正在恢复请求，请在恢复完成后重试。</string>
     <string name="askhuman_on_this_mac_has_to_run_as_a_login_item_4716ff">这台 Mac 上的 AskHuman 需要作为登录项常驻，才能为任务打开终端。</string>
     <string name="asked_arg_finished_arg">提问于 %1$s · 结束于 %2$s</string>
     <string name="asking_arg">正在询问 %s…</string>
@@ -170,6 +173,7 @@
     <string name="copy_diagnostics">复制诊断信息</string>
     <string name="copy_table">复制表格</string>
     <string name="could_not_attach">无法添加附件</string>
+    <string name="could_not_change_mute_settings">无法更改静音设置</string>
     <string name="could_not_do_that">无法完成</string>
     <string name="could_not_download_the_original">无法下载原图</string>
     <string name="could_not_end_away_mode">无法结束离开模式</string>
@@ -281,6 +285,7 @@
     <string name="general">通用</string>
     <string name="get_notified">接收通知</string>
     <string name="globe">地球</string>
+    <string name="go_to_inbox">前往收件箱</string>
     <string name="go_with_your_best_judgement_ask_again_if_you_are_5feb84">按你的判断推进；卡住了再问我</string>
     <string name="gold">金色</string>
     <string name="green">绿色</string>
@@ -303,6 +308,7 @@
     <string name="inbox">收件箱</string>
     <string name="incomplete">任务未完成</string>
     <string name="indigo">靛色</string>
+    <string name="individual_mute_settings_apply_when_you_turn_off_1167c6">关闭整机静音后，各 Agent 的独立静音设置仍然生效。</string>
     <string name="interject">插话</string>
     <string name="interjected">插话</string>
     <string name="interrupted">已中断</string>
@@ -358,7 +364,10 @@
     <string name="model_arg">模型：%s</string>
     <string name="moon">月亮</string>
     <string name="more">更多</string>
+    <string name="mute_all_agents_on_this_mac">静音这台 Mac 的全部 Agent</string>
     <string name="mute_mode">静音模式</string>
+    <string name="muted_arg">已静音 · %s</string>
+    <string name="muted_resume_takeover_first">已静音，请先恢复接管</string>
     <string name="name">名称</string>
     <string name="needs_max">需要 Max</string>
     <string name="needs_an_update">需要更新</string>
@@ -563,8 +572,10 @@
     <string name="requests_show_up_here_as_soon_as_a_mac_is_connected">Mac 一连上，请求就会显示在这里。</string>
     <string name="requests_you_answer_or_cancel_are_listed_here_they_37b9a5">你回答或取消的请求会列在这里，仅保存在这部手机上。</string>
     <string name="required">必填</string>
+    <string name="resolve_pending_requests_in_the_inbox_before_muting">请先处理收件箱中的待处理请求，再开启静音。</string>
     <string name="restore">恢复</string>
     <string name="result_unknown">结果未知</string>
+    <string name="resume">恢复接管</string>
     <string name="retry_cancellation">重试取消</string>
     <string name="retry_loading_draft">重试加载草稿</string>
     <string name="rocket">火箭</string>
@@ -760,6 +771,7 @@
     <string name="this_agent_cannot_receive_messages_from_the_phone">这个 Agent 无法接收来自手机的消息。</string>
     <string name="this_agent_follows_its_own_permission_settings">这个 Agent 使用它自己的权限设置。</string>
     <string name="this_mac_cannot_start_tasks_right_now">这台 Mac 现在无法启动任务。</string>
+    <string name="this_mac_does_not_recognize_that_agent">这台 Mac 无法识别该 Agent。</string>
     <string name="this_mac_has_no_supported_terminal_or_codex_app_to_2c6c85">这台 Mac 上没有受支持的终端或 Codex App 来启动 Agent。</string>
     <string name="this_mac_has_no_workspace_to_start_a_task_in_yet_aca4f6">这台 Mac 上还没有可用的工作目录。请先用 Agent 打开一个项目。</string>
     <string name="this_mac_is_no_longer_paired">这台 Mac 已不再配对</string>
@@ -822,6 +834,7 @@
     <string name="update_askhuman_on_arg_to_add_todos_from_here">请先更新 %s 上的 AskHuman，才能在这里添加待办。</string>
     <string name="update_askhuman_on_arg_to_manage_its_todos_from_f0db0a">请先更新 %s 上的 AskHuman，才能在手机上管理它的待办。</string>
     <string name="update_askhuman_on_this_mac_first">请先更新这台 Mac 上的 AskHuman</string>
+    <string name="update_askhuman_on_this_mac_to_control_agent_mute_37cda6">更新这台 Mac 上的 AskHuman 后，即可在手机上控制 Agent 静音。</string>
     <string name="update_askhuman_on_this_mac_to_start_tasks_with_2d6507">更新这台 Mac 上的 AskHuman 后即可创建带附件的任务。</string>
     <string name="update_askhuman_on_your_mac_to_open_links_in_6bd68c">请更新 Mac 上的 AskHuman，再打开附件中的链接。</string>
     <string name="update_pending">等待自动更新</string>
@@ -1033,6 +1046,9 @@
     </plurals>
     <plurals name="arg_notes_9abf1d">
         <item quantity="other">+%d 留言</item>
+    </plurals>
+    <plurals name="resolve_arg_pending_requests_in_the_inbox_before_a92594">
+        <item quantity="other">收件箱还有 %d 条待处理请求，处理后即可静音。</item>
     </plurals>
     <plurals name="this_phone_still_holds_arg_pairing_s_from_before_a4be6c">
         <item quantity="other">这部手机上还保留着 AskHuman 重装前的 %d 个配对。继续使用它们，还是重新开始？</item>

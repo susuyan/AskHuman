@@ -17,12 +17,12 @@ import androidx.annotation.StringRes
  * - Permission descriptions: `perm_camera_usage`, `perm_biometric_usage`, `perm_photo_library_add_usage`.
  */
 object AHStrings {
-    const val totalStringCount: Int = 943
-    const val totalPluralCount: Int = 31
+    const val totalStringCount: Int = 956
+    const val totalPluralCount: Int = 32
 
     /** Maps exact iOS main localization key -> Android @StringRes ID. */
     val mainByIosKey: Map<String, Int> by lazy {
-        HashMap<String, Int>(1848).apply {
+        HashMap<String, Int>(1874).apply {
             put("%@ %@", R.string.arg_arg)
             put("%@ (%lld)", R.string.arg_arg_5b4acc)
             put("%@ (offline)", R.string.arg_offline)
@@ -75,12 +75,14 @@ object AHStrings {
             put("Agent finished", R.string.agent_finished)
             put("Agent needs you", R.string.agent_needs_you)
             put("Agent sessions show up here while a Mac is connected.", R.string.agent_sessions_show_up_here_while_a_mac_is_connected)
+            put("Agent takeover", R.string.agent_takeover)
             put("Agent tasks are turned off in AskHuman Settings on this Mac.", R.string.agent_tasks_are_turned_off_in_askhuman_settings_on_33bdc9)
             put("Agent's own setting", R.string.agents_own_setting)
             put("Agents", R.string.agents)
             put("Agents will not claim or complete it.", R.string.agents_will_not_claim_or_complete_it)
             put("All", R.string.all)
             put("All Agents", R.string.all_agents)
+            put("All Agents muted", R.string.all_agents_muted)
             put("All caught up", R.string.all_caught_up)
             put("All received", R.string.all_received)
             put("All your synced todos", R.string.all_your_synced_todos)
@@ -106,6 +108,7 @@ object AHStrings {
             put("Ask before acting", R.string.ask_before_acting)
             put("AskHuman", R.string.askhuman)
             put("AskHuman in this session", R.string.askhuman_in_this_session)
+            put("AskHuman is restoring requests on this Mac. Try again when it finishes.", R.string.askhuman_is_restoring_requests_on_this_mac_try_1bead5)
             put("AskHuman on this Mac has to run as a login item before it can open terminals for tasks.", R.string.askhuman_on_this_mac_has_to_run_as_a_login_item_4716ff)
             put("Asked %@ · Finished %@", R.string.asked_arg_finished_arg)
             put("Asking %@…", R.string.asking_arg)
@@ -192,6 +195,7 @@ object AHStrings {
             put("Copy diagnostics", R.string.copy_diagnostics)
             put("Copy table", R.string.copy_table)
             put("Could not attach", R.string.could_not_attach)
+            put("Could not change mute settings", R.string.could_not_change_mute_settings)
             put("Could not do that", R.string.could_not_do_that)
             put("Could not download the original", R.string.could_not_download_the_original)
             put("Could not end away mode", R.string.could_not_end_away_mode)
@@ -303,6 +307,7 @@ object AHStrings {
             put("General", R.string.general)
             put("Get notified", R.string.get_notified)
             put("Globe", R.string.globe)
+            put("Go to Inbox", R.string.go_to_inbox)
             put("Go with your best judgement; ask again if you are stuck", R.string.go_with_your_best_judgement_ask_again_if_you_are_5feb84)
             put("Gold", R.string.gold)
             put("Green", R.string.green)
@@ -325,6 +330,7 @@ object AHStrings {
             put("Inbox", R.string.inbox)
             put("Incomplete", R.string.incomplete)
             put("Indigo", R.string.indigo)
+            put("Individual mute settings apply when you turn off mute for this Mac.", R.string.individual_mute_settings_apply_when_you_turn_off_1167c6)
             put("Interject", R.string.interject)
             put("Interjected", R.string.interjected)
             put("Interrupted", R.string.interrupted)
@@ -380,7 +386,10 @@ object AHStrings {
             put("Model: %@", R.string.model_arg)
             put("Moon", R.string.moon)
             put("More", R.string.more)
+            put("Mute all Agents on this Mac", R.string.mute_all_agents_on_this_mac)
             put("Mute mode", R.string.mute_mode)
+            put("Muted · %@", R.string.muted_arg)
+            put("Muted — resume takeover first", R.string.muted_resume_takeover_first)
             put("Name", R.string.name)
             put("Needs Max", R.string.needs_max)
             put("Needs an update", R.string.needs_an_update)
@@ -585,8 +594,10 @@ object AHStrings {
             put("Requests show up here as soon as a Mac is connected.", R.string.requests_show_up_here_as_soon_as_a_mac_is_connected)
             put("Requests you answer or cancel are listed here. They stay on this phone only.", R.string.requests_you_answer_or_cancel_are_listed_here_they_37b9a5)
             put("Required", R.string.required)
+            put("Resolve pending requests in the Inbox before muting.", R.string.resolve_pending_requests_in_the_inbox_before_muting)
             put("Restore", R.string.restore)
             put("Result unknown", R.string.result_unknown)
+            put("Resume", R.string.resume)
             put("Retry cancellation", R.string.retry_cancellation)
             put("Retry loading draft", R.string.retry_loading_draft)
             put("Rocket", R.string.rocket)
@@ -782,6 +793,7 @@ object AHStrings {
             put("This Agent cannot receive messages from the phone.", R.string.this_agent_cannot_receive_messages_from_the_phone)
             put("This Agent follows its own permission settings.", R.string.this_agent_follows_its_own_permission_settings)
             put("This Mac cannot start tasks right now.", R.string.this_mac_cannot_start_tasks_right_now)
+            put("This Mac does not recognize that Agent.", R.string.this_mac_does_not_recognize_that_agent)
             put("This Mac has no supported terminal or Codex App to start an Agent in.", R.string.this_mac_has_no_supported_terminal_or_codex_app_to_2c6c85)
             put("This Mac has no workspace to start a task in yet. Open a project with an Agent first.", R.string.this_mac_has_no_workspace_to_start_a_task_in_yet_aca4f6)
             put("This Mac is no longer paired", R.string.this_mac_is_no_longer_paired)
@@ -844,6 +856,7 @@ object AHStrings {
             put("Update AskHuman on %@ to add todos from here.", R.string.update_askhuman_on_arg_to_add_todos_from_here)
             put("Update AskHuman on %@ to manage its todos from your phone.", R.string.update_askhuman_on_arg_to_manage_its_todos_from_f0db0a)
             put("Update AskHuman on this Mac first", R.string.update_askhuman_on_this_mac_first)
+            put("Update AskHuman on this Mac to control Agent mute settings from your phone.", R.string.update_askhuman_on_this_mac_to_control_agent_mute_37cda6)
             put("Update AskHuman on this Mac to start tasks with attachments.", R.string.update_askhuman_on_this_mac_to_start_tasks_with_2d6507)
             put("Update AskHuman on your Mac to open links in attachments.", R.string.update_askhuman_on_your_mac_to_open_links_in_6bd68c)
             put("Update pending", R.string.update_pending)
@@ -1005,6 +1018,7 @@ object AHStrings {
             "%llu steps" to R.plurals.arg_steps,
             "+%lld away reports" to R.plurals.arg_away_reports,
             "+%lld notes" to R.plurals.arg_notes_9abf1d,
+            "Resolve %lld pending requests in the Inbox before muting." to R.plurals.resolve_arg_pending_requests_in_the_inbox_before_a92594,
             "This phone still holds %lld pairing(s) from before AskHuman was reinstalled. Keep using them, or start fresh?" to R.plurals.this_phone_still_holds_arg_pairing_s_from_before_a4be6c
         )
     }
