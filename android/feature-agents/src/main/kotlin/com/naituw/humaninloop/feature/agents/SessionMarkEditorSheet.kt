@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -50,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -57,6 +62,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHCard
@@ -64,6 +70,8 @@ import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
+import com.naituw.humaninloop.design.imeAwareNavigationBarsPadding
 import com.naituw.humaninloop.design.FlowChipRow
 import com.naituw.humaninloop.design.MarkIconRegistry
 import com.naituw.humaninloop.design.MarkLabelPill
@@ -226,12 +234,16 @@ fun SessionMarkEditorSheet(
         onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         containerColor = colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
+        val focusManager = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
+                .imeAwareNavigationBarsPadding()
+                .dismissKeyboardOnUserDrag()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -466,6 +478,11 @@ fun SessionMarkEditorSheet(
                     },
                     label = { Text(stringResource(R.string.agents_single_char_label)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    }),
                     isError = !glyphValid,
                     supportingText = if (!glyphValid) {
                         { Text(stringResource(DesignR.string.the_symbol_must_be_one_letter_digit_character_or_f96633)) }
@@ -486,6 +503,11 @@ fun SessionMarkEditorSheet(
                     },
                     label = { Text(stringResource(DesignR.string.label_e_g_frontend_ios_release)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                    }),
                     isError = !labelValid,
                     supportingText = {
                         Text(
@@ -524,6 +546,11 @@ fun SessionMarkEditorSheet(
                         isError = !titleValid,
                         placeholder = { Text(stringResource(R.string.agents_pinned_title_placeholder)) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            keyboard?.hide()
+                            focusManager.clearFocus()
+                        }),
                         enabled = editingEnabled,
                         modifier = Modifier
                             .fillMaxWidth()

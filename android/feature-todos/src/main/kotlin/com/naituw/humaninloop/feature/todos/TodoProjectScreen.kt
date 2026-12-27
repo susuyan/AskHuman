@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -95,6 +96,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -107,6 +110,10 @@ import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.feature.todos.R as TodoR
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerCard
+import com.naituw.humaninloop.design.AHComposerDock
+import com.naituw.humaninloop.design.AHComposerSendButton
+import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHDetailTopHeader
 import com.naituw.humaninloop.design.AHFrostedBottomBar
 import com.naituw.humaninloop.design.AHGlassActionPill
@@ -123,6 +130,8 @@ import com.naituw.humaninloop.design.R
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SkeletonRows
+import com.naituw.humaninloop.design.dismissKeyboardOnTapOutside
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.RemoteBackend
@@ -365,7 +374,8 @@ fun TodoProjectScreen(
             },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .dismissKeyboardOnTapOutside(),
         ) {
             val headerLines = buildProjectHeaderLines(
                 row = target.row,
@@ -375,7 +385,8 @@ fun TodoProjectScreen(
             ReadableWidthContainer {
                 LazyColumn(
                     state = listState,
-                    modifier = if (reorderMode) drag.modifier(colors.accent, ::applyReorder) else Modifier.fillMaxSize(),
+                    modifier = (if (reorderMode) drag.modifier(colors.accent, ::applyReorder) else Modifier.fillMaxSize())
+                        .dismissKeyboardOnUserDrag(),
                     contentPadding = PaddingValues(
                         horizontal = AskHumanSpacing.pageMargin,
                         vertical = 12.dp,
@@ -1279,13 +1290,16 @@ private fun TodoAddBar(
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var text by remember { mutableStateOf("") }
+    var focused by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<TodoNotice?>(null) }
     val validation = remember(text) { TodoTextValidation.evaluate(text) }
 
     val canSend = canWrite && validation.isValid && !sending
-    AHFrostedBottomBar {
+    AHComposerDock {
         if (!canWrite && text.isEmpty() && error == null) {
             Text(
                 text = stringResource(R.string.todos_can_be_added_when_the_mac_is_reachable),
@@ -1293,63 +1307,35 @@ private fun TodoAddBar(
                 style = AskHumanTextStyles.footnote,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 12.dp)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
                     .semantics { testTag = "todo-add-unavailable" },
             )
         } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val fieldShape = RoundedCornerShape(14.dp)
-                    val fieldFill = if (colors.isDark) colors.secondaryBackground else colors.tertiaryFill
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = AskHumanSpacing.bottomBarHeight)
-                            .clip(fieldShape)
-                            .background(fieldFill, fieldShape)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        BasicTextField(
-                            value = text,
-                            onValueChange = { text = it },
-                            enabled = !sending,
-                            maxLines = 5,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
-                            cursorBrush = SolidColor(colors.accent),
-                            decorationBox = { inner ->
-                                if (text.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.new_todo),
-                                        color = colors.secondaryForeground,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                inner()
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { testTag = "todo-add-field" },
+            error?.let { TodoWriteError(it) }
+            AHComposerCard(
+                focused = focused,
+                bottomActions = {
+                    if (validation.showCounter) {
+                        Text(
+                            text = stringResource(
+                                R.string.arg_arg_536897,
+                                validation.trimmedCount,
+                                validation.maxChars,
+                            ),
+                            color = if (validation.isOverLimit) colors.danger else colors.secondaryForeground,
+                            style = AskHumanTextStyles.caption2.copy(fontFeatureSettings = "tnum"),
+                            modifier = Modifier.padding(start = 8.dp),
                         )
                     }
-
-                    IconButton(
+                    Spacer(modifier = Modifier.weight(1f))
+                    AHComposerSendButton(
                         onClick = {
                             val trimmed = text.trim()
                             if (canSend) {
                                 sending = true
                                 error = null
+                                keyboard?.hide()
+                                focusManager.clearFocus()
                                 scope.launch {
                                     try {
                                         error = onAdd(trimmed)
@@ -1360,38 +1346,25 @@ private fun TodoAddBar(
                                 }
                             }
                         },
+                        contentDescription = stringResource(R.string.add_todo),
                         enabled = canSend,
-                        modifier = Modifier
-                            .size(AskHumanSpacing.bottomBarHeight)
-                            .clip(CircleShape)
-                            .background(
-                                if (canSend) colors.accent else colors.tertiaryFill,
-                                CircleShape,
-                            )
-                            .semantics { testTag = "todo-add-send" },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
-                            contentDescription = stringResource(R.string.add_todo),
-                            tint = if (canSend) Color.White else colors.marker,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                error?.let { TodoWriteError(it) }
-                if (validation.showCounter) {
-                    Text(
-                        text = stringResource(
-                            R.string.arg_arg_536897,
-                            validation.trimmedCount,
-                            validation.maxChars,
-                        ),
-                        color = if (validation.isOverLimit) colors.danger else colors.secondaryForeground,
-                        style = AskHumanTextStyles.caption2.copy(fontFeatureSettings = "tnum"),
-                        modifier = Modifier.align(Alignment.End),
+                        sending = sending,
+                        modifier = Modifier.semantics { testTag = "todo-add-send" },
                     )
-                }
+                },
+            ) {
+                AHComposerTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = stringResource(R.string.new_todo),
+                    fieldKey = "todo-add",
+                    enabled = !sending,
+                    minLines = 1,
+                    maxLines = 5,
+                    onFocusChanged = { focused = it },
+                    revealCaretOnEdit = false,
+                    modifier = Modifier.semantics { testTag = "todo-add-field" },
+                )
             }
         }
     }

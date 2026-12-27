@@ -2,13 +2,17 @@ package com.naituw.humaninloop.feature.agents
 
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,7 +25,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -29,18 +35,26 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -62,6 +76,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,28 +85,42 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.naituw.humaninloop.android.AndroidBiometricGate
 import com.naituw.humaninloop.android.BiometricOutcome
+import com.naituw.humaninloop.design.AHAnchoredComposerMenu
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerCard
+import com.naituw.humaninloop.design.AHComposerMenuItem
+import com.naituw.humaninloop.design.AHComposerPlusButton
+import com.naituw.humaninloop.design.AHComposerSelectorPill
+import com.naituw.humaninloop.design.AHComposerSendButton
+import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHDetailTopHeader
+import com.naituw.humaninloop.design.AHGlassIconButton
 import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
+import com.naituw.humaninloop.design.dismissKeyboardOnTapOutside
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
+import com.naituw.humaninloop.design.imeAwareNavigationBarsPadding
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.design.EmptyStateView
 import com.naituw.humaninloop.design.FlowChipRow
@@ -154,6 +183,7 @@ fun NewTaskSheet(
         onDismissRequest = { if (!submitting) onDismiss() },
         sheetState = sheetState,
         containerColor = AskHumanTheme.colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         NewTaskFormContent(
             engineState = engineState,
@@ -247,14 +277,15 @@ private fun NewTaskFormContent(
     var selectedPermission by remember(editor) { mutableStateOf(saved?.permission ?: TaskCreate.PERMISSION_DEFAULT) }
     var requestedTodoId by remember(editor) { mutableStateOf(if (saved == null) originTodo else saved.todoId) }
     var presetMark by remember(editor) { mutableStateOf(saved?.mark) }
-    var promptField by remember(editor) {
+    val promptState = key(editor) {
         val text = editor.restoredText ?: initialPrompt.takeIf { useInitialTarget }.orEmpty()
-        mutableStateOf(TextFieldValue(text, TextRange(text.length)))
+        rememberTextFieldState(initialText = text)
     }
+    val promptText = promptState.text.toString()
     val selectedSkills = remember(editor) { mutableStateListOf<String>().apply { addAll(saved?.skills.orEmpty()) } }
     val attachments = editor.attachments
     LaunchedEffect(editor) {
-        editor.observe({ promptField.text }) {
+        editor.observe({ promptState.text.toString() }) {
             NewTaskDraft(
                 macId = ownerId, workspaceId = selectedWorkspaceId, agentKind = selectedAgentKind,
                 permission = selectedPermission, todoId = requestedTodoId, model = selectedModelId,
@@ -283,6 +314,15 @@ private fun NewTaskFormContent(
     var showWorkspaceBrowser by remember { mutableStateOf(false) }
     var showSkillPicker by remember { mutableStateOf(false) }
     var showMarkPresetPicker by remember { mutableStateOf(false) }
+    var showModelSettingsSheet by remember { mutableStateOf(false) }
+    var showTodoPickerSheet by remember { mutableStateOf(false) }
+    var macMenuExpanded by remember { mutableStateOf(false) }
+    var plusMenuExpanded by remember { mutableStateOf(false) }
+    var permissionMenuExpanded by remember { mutableStateOf(false) }
+    var promptFocused by remember { mutableStateOf(false) }
+    val promptFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var errorMessage by remember(editor) { mutableStateOf<String?>(null) }
     val picker = rememberAgentAttachmentPicker(editor, submitting) { errorMessage = it }
     val createFailedMsg = stringResource(DesignR.string.could_not_start_the_task)
@@ -356,12 +396,12 @@ private fun NewTaskFormContent(
     val workspaceTodos = todoCatalog.orEmpty()
     val selectedTodoId = workspaceTodoId(requestedTodoId, originTodo, todoCatalog)
 
-    val slashQuery = remember(promptField) {
+    val slashQuery = remember(promptText, promptState.selection, promptState.composition) {
         SkillSlashParser.detectQuery(
-            text = promptField.text,
-            cursorOffset = promptField.selection.start,
-            hasSelection = !promptField.selection.collapsed,
-            hasComposition = promptField.composition != null,
+            text = promptText,
+            cursorOffset = promptState.selection.start,
+            hasSelection = !promptState.selection.collapsed,
+            hasComposition = promptState.composition != null,
         )
     }
     val inlineSkillSuggestions = remember(allSkills, slashQuery, selectedSkills.toList()) {
@@ -398,11 +438,11 @@ private fun NewTaskFormContent(
             files = attachments.toList(),
             skills = selectedSkills.toList(),
             mark = presetMark.takeIf { AgentCapabilityGating.showMarkPresetRow(selectedAgent) },
-            text = promptField.text.trim(),
+            text = promptText.trim(),
         )
     } else null
     val issue = when {
-        !validPrompt(promptField.text) -> TaskIssue.PROMPT
+        !validPrompt(promptText) -> TaskIssue.PROMPT
         selectedWorkspaceId != null && selectedWorkspace == null -> TaskIssue.OPTIONS
         selectedAgentKind != null && selectedAgent == null -> TaskIssue.OPTIONS
         else -> payload?.let { taskIssue(engineState, ownerId, it) }
@@ -507,401 +547,310 @@ private fun NewTaskFormContent(
         )
     }
 
+    if (showModelSettingsSheet && options != null) {
+        TaskModelSettingsSheet(
+            options = options,
+            selectedAgentKind = selectedAgentKind,
+            selectedModelId = selectedModelId,
+            selectedEffort = selectedEffort,
+            allowMax = allowMax,
+            fastSpeed = fastSpeed,
+            submitting = submitting,
+            onSelectAgent = ::selectAgent,
+            onSelectModel = { id ->
+                selectedModelId = id.ifEmpty { null }
+                if (selectedEffort !in AgentCapabilityGating.availableEfforts(selectedAgent, selectedModelId)) {
+                    selectedEffort = null
+                }
+                if (!AgentCapabilityGating.supportsFastSpeed(selectedAgent, selectedModelId)) {
+                    fastSpeed = false
+                }
+            },
+            onSelectEffort = { selectedEffort = it },
+            onAllowMaxChanged = { allowMax = it },
+            onFastSpeedChanged = { fastSpeed = it },
+            onDismiss = { showModelSettingsSheet = false },
+        )
+    }
+
+    if (showTodoPickerSheet) {
+        TaskTodoPickerSheet(
+            todos = workspaceTodos,
+            selectedTodoId = selectedTodoId,
+            onSelect = { id ->
+                requestedTodoId = id
+                showTodoPickerSheet = false
+            },
+            onDismiss = { showTodoPickerSheet = false },
+        )
+    }
+
+    val opts = options
+    val canSubmit = selectedMac != null && opts != null && payload != null && issue == null &&
+        AgentCapabilityGating.canSubmitTask(
+            options = opts,
+            hasWorkspace = selectedWorkspace != null,
+            agent = selectedAgent,
+            promptText = promptText,
+            selectedTodoId = selectedTodoId,
+            selectedSkills = selectedSkills,
+            submitting = submitting || picker.preparing,
+        )
+
+    fun submitTask() {
+        val draft = payload ?: return
+        val activity = context.findFragmentActivity()
+        if (activity == null) {
+            errorMessage = authRequiredMsg
+            return
+        }
+        taskIssue(backend.state.value, ownerId, draft)?.let {
+            errorMessage = context.getString(it.messageId())
+            return
+        }
+        keyboard?.hide()
+        focusManager.clearFocus()
+        onSubmitting(true)
+        errorMessage = null
+        scope.launch {
+            try {
+                val auth = AndroidBiometricGate.confirm(activity, biometricTitle, biometricSubtitle)
+                if (!auth.isAllowed) {
+                    errorMessage = when (auth) {
+                        is BiometricOutcome.Cancelled -> authCancelledMsg
+                        is BiometricOutcome.Failed -> auth.message
+                        else -> authRequiredMsg
+                    }
+                    return@launch
+                }
+                taskIssue(backend.state.value, ownerId, draft)?.let {
+                    errorMessage = context.getString(it.messageId())
+                    return@launch
+                }
+                val taskId = backend.createTask(ownerId, draft)
+                onRememberWorkspace?.invoke(ownerId, draft.workspaceId)
+                editor.finishTask()
+                onTaskCreated(taskId, draft)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                errorMessage = error.message ?: createFailedMsg
+            } finally {
+                onSubmitting(false)
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .imeAwareNavigationBarsPadding(),
     ) {
+        // Compact header bar (close + title)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            AHGlassIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = stringResource(DesignR.string.cancel),
+                enabled = !submitting,
+                onClick = {
+                    keyboard?.hide()
+                    onDismiss()
+                },
+            )
             Text(
                 text = stringResource(DesignR.string.new_task),
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 color = colors.heading,
+                modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onDismiss, enabled = !submitting) {
-                Icon(Icons.Rounded.Close, contentDescription = stringResource(DesignR.string.cancel))
+            if (selectedAgent != null && opts?.enabled == true) {
+                AgentBadge(kind = selectedAgent.kind, label = selectedAgent.label, size = 28.dp)
             }
         }
 
-        DropdownPickerRow(
-            label = stringResource(DesignR.string.mac),
-            value = pinnedMac?.name ?: pinnedName.ifBlank { stringResource(DesignR.string.select_a_mac) },
-            options = capableMacs.map { it.id to it.name },
-            enabled = !submitting && !picker.preparing,
-            onSelect = { id ->
-                if (id != ownerId) {
-                    choices.save(ownerId, selectedAgentKind, selectedPermission, presetMark)
-                    seed = if (attachments.isNotEmpty() || promptField.text.isNotEmpty()) {
-                        TaskSeed(NewTaskDraft(id, text = promptField.text), attachments.toList())
-                    } else null
-                    selectedMacId = id
+        // Scrollable status / hero / skill autocomplete canvas
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .dismissKeyboardOnTapOutside()
+                .dismissKeyboardOnUserDrag()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            DraftSaveWarning(editor)
+            if (editor.openedExistingTask && rejectedTaskId == null) {
+                Text(
+                    text = stringResource(R.string.agents_existing_draft),
+                    style = AskHumanTextStyles.footnote,
+                    color = colors.secondaryForeground,
+                )
+            }
+            if (selectedMac == null) {
+                val message = when {
+                    selectedMacId == null -> stringResource(R.string.agents_no_mac_ready_desc)
+                    pinnedMac == null -> stringResource(R.string.agents_task_mac_missing, pinnedName)
+                    pinnedMac.link != MacLink.ONLINE -> stringResource(R.string.agents_task_mac_offline, pinnedMac.name)
+                    else -> stringResource(R.string.agents_task_mac_unsupported, pinnedMac.name)
                 }
-            },
-        )
-        DraftSaveWarning(editor)
-        if (editor.openedExistingTask && rejectedTaskId == null) {
-            Text(stringResource(R.string.agents_existing_draft), style = AskHumanTextStyles.footnote)
-        }
-        if (selectedMac == null) {
-            val message = when {
-                selectedMacId == null -> stringResource(R.string.agents_no_mac_ready_desc)
-                pinnedMac == null -> stringResource(R.string.agents_task_mac_missing, pinnedName)
-                pinnedMac.link != MacLink.ONLINE -> stringResource(R.string.agents_task_mac_offline, pinnedMac.name)
-                else -> stringResource(R.string.agents_task_mac_unsupported, pinnedMac.name)
-            }
-            Text(message, color = colors.warningInk, style = AskHumanTextStyles.footnote)
-            selectedWorkspaceId?.let {
-                Text(stringResource(R.string.agents_pinned_workspace, selectedWorkspace?.label ?: it))
-            }
-            if (options == null) {
-                Text(promptField.text, style = AskHumanTextStyles.footnote)
-                attachments.forEach { Text(it.name, style = AskHumanTextStyles.caption2) }
-                Button(onClick = {}, enabled = false) { Text(stringResource(R.string.agents_start_agent_task)) }
-                return@Column
-            }
-        }
-        if (editor.missingFiles) Text(stringResource(R.string.agents_attachment_unreadable), color = colors.dangerInk)
-        if (options == null) {
-            errorMessage?.let { Text(it, style = AskHumanTextStyles.footnote, color = colors.dangerInk) }
-        }
-        when (optionsState) {
-            null, TaskOptionsState.Loading -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(vertical = 8.dp),
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text(
-                        stringResource(R.string.agents_loading_mac_options),
-                        style = AskHumanTextStyles.footnote,
-                        color = colors.secondaryForeground,
-                    )
-                }
-            }
-
-            is TaskOptionsState.Failed -> {
-                AHCard(tint = colors.danger) {
-                    Text(
-                        text = stringResource(taskBlockedReasonRes(optionsState.message)),
-                        style = AskHumanTextStyles.footnote,
-                        color = colors.dangerInk,
-                    )
-                    TextButton(
-                        onClick = {
-                            selectedMacId?.let { id ->
-                                scope.launch { load { backend.loadTaskOptions(id, forceReload = true) } }
-                            }
-                        },
-                    ) {
-                        Text(stringResource(DesignR.string.try_again))
-                    }
-                }
-            }
-
-            is TaskOptionsState.Ready -> {
-                val opts = optionsState.options
-                if (!opts.enabled) {
-                    AHCard(tint = colors.warning) {
+                AHCard(tint = colors.warning, padding = 12.dp) {
+                    Text(message, color = colors.warningInk, style = AskHumanTextStyles.footnote)
+                    selectedWorkspaceId?.let {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = stringResource(taskBlockedReasonRes(opts.blocked)),
-                            style = AskHumanTextStyles.footnote,
-                            color = colors.warningInk,
+                            stringResource(R.string.agents_pinned_workspace, selectedWorkspace?.label ?: it),
+                            style = AskHumanTextStyles.caption2,
+                            color = colors.secondaryForeground,
                         )
-                        if (opts.blocked == "noWorkspace" && canBrowseWorkspaces) {
-                            TextButton(
-                                onClick = { showWorkspaceBrowser = true },
-                                enabled = !submitting,
-                            ) {
-                                Text(stringResource(R.string.agents_browse_workspaces_title))
-                            }
-                        }
-                        if (opts.blocked == "noWorkspace" && canManageWorkspaces && !opts.hiddenWorkspaces.isNullOrEmpty()) {
-                            TextButton(
-                                onClick = {
-                                    workspacePickerShowHidden = true
-                                    showWorkspacePicker = true
-                                },
-                                enabled = !submitting,
-                            ) {
-                                Text(stringResource(R.string.agents_manage_hidden_workspaces))
-                            }
-                        }
                     }
-                } else {
-                    WorkspaceSelectorRow(
-                        selectedWorkspace = selectedWorkspace,
-                        enabled = !submitting && opts.workspaces.isNotEmpty(),
-                        onClick = { showWorkspacePicker = true },
-                    )
+                }
+            }
+            if (editor.missingFiles) {
+                Text(
+                    text = stringResource(R.string.agents_attachment_unreadable),
+                    style = AskHumanTextStyles.footnote,
+                    color = colors.dangerInk,
+                )
+            }
+            errorMessage?.let {
+                Text(it, style = AskHumanTextStyles.footnote, color = colors.dangerInk)
+            }
+            if (issue != null && issue != TaskIssue.DESTINATION && (issue != TaskIssue.PROMPT || promptText.isNotEmpty())) {
+                Text(
+                    text = stringResource(issue.messageId()),
+                    color = colors.dangerInk,
+                    style = AskHumanTextStyles.footnote,
+                )
+            }
 
-                    AgentOptionSelector(
-                        agents = opts.agents,
-                        selectedKind = selectedAgentKind,
-                        onSelect = ::selectAgent,
-                        enabled = !submitting,
-                    )
+            when (optionsState) {
+                null, TaskOptionsState.Loading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            stringResource(R.string.agents_loading_mac_options),
+                            style = AskHumanTextStyles.footnote,
+                            color = colors.secondaryForeground,
+                        )
+                    }
+                }
 
-                    // Model / Effort / Max / Speed / Permissions
-                    val models = selectedAgent?.models.orEmpty()
-                    if (models.isNotEmpty()) {
-                        val defaultLabel = selectedAgent?.defaultModel?.label
-                            ?: stringResource(DesignR.string.agents_own_setting)
-                        DropdownPickerRow(
-                            label = stringResource(DesignR.string.model),
-                            enabled = !submitting,
-                            value = models.firstOrNull { it.id == selectedModelId }?.label ?: defaultLabel,
-                            options = listOf("" to defaultLabel) + models.map { it.id to it.label },
-                            onSelect = { id ->
-                                selectedModelId = id.ifEmpty { null }
-                                if (selectedEffort !in AgentCapabilityGating.availableEfforts(selectedAgent, selectedModelId)) {
-                                    selectedEffort = null
-                                }
-                                if (!AgentCapabilityGating.supportsFastSpeed(selectedAgent, selectedModelId)) {
-                                    fastSpeed = false
+                is TaskOptionsState.Failed -> {
+                    AHCard(tint = colors.danger) {
+                        Text(
+                            text = stringResource(taskBlockedReasonRes(optionsState.message)),
+                            style = AskHumanTextStyles.footnote,
+                            color = colors.dangerInk,
+                        )
+                        TextButton(
+                            onClick = {
+                                selectedMacId?.let { id ->
+                                    scope.launch { load { backend.loadTaskOptions(id, forceReload = true) } }
                                 }
                             },
-                        )
+                        ) {
+                            Text(stringResource(DesignR.string.try_again))
+                        }
                     }
+                }
 
-                    val efforts = AgentCapabilityGating.availableEfforts(selectedAgent, selectedModelId)
-                    if (efforts.isNotEmpty()) {
-                        AHCard(padding = 12.dp) {
+                is TaskOptionsState.Ready -> {
+                    val readyOpts = optionsState.options
+                    if (!readyOpts.enabled) {
+                        AHCard(tint = colors.warning) {
                             Text(
-                                text = stringResource(DesignR.string.effort),
-                                style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.secondaryForeground,
+                                text = stringResource(taskBlockedReasonRes(readyOpts.blocked)),
+                                style = AskHumanTextStyles.footnote,
+                                color = colors.warningInk,
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            FlowChipRow {
-                                FilterChip(
+                            if (readyOpts.blocked == "noWorkspace" && canBrowseWorkspaces) {
+                                TextButton(
+                                    onClick = { showWorkspaceBrowser = true },
                                     enabled = !submitting,
-                                    selected = selectedEffort == null,
-                                    onClick = { selectedEffort = null },
-                                    label = { Text(stringResource(DesignR.string.str_default)) },
-                                )
-                                efforts.forEach { effort ->
-                                    FilterChip(
+                                ) {
+                                    Text(stringResource(R.string.agents_browse_workspaces_title))
+                                }
+                            }
+                            if (readyOpts.blocked == "noWorkspace" && canManageWorkspaces && !readyOpts.hiddenWorkspaces.isNullOrEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        workspacePickerShowHidden = true
+                                        showWorkspacePicker = true
+                                    },
+                                    enabled = !submitting,
+                                ) {
+                                    Text(stringResource(R.string.agents_manage_hidden_workspaces))
+                                }
+                            }
+                        }
+                    } else {
+                        // Active linked Todo chip if starting from a Todo
+                        val activeTodo = workspaceTodos.firstOrNull { it.id == selectedTodoId }
+                        if (selectedTodoId != null) {
+                            AHCard(padding = 10.dp) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !submitting) { showTodoPickerSheet = true },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Checklist,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.agents_start_from_todo),
+                                            style = AskHumanTextStyles.caption2,
+                                            color = colors.secondaryForeground,
+                                        )
+                                        Text(
+                                            text = activeTodo?.text ?: selectedTodoId,
+                                            style = AskHumanTextStyles.footnote,
+                                            color = colors.heading,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { requestedTodoId = null },
                                         enabled = !submitting,
-                                        selected = selectedEffort == effort,
-                                        onClick = { selectedEffort = effort },
-                                        label = { Text(effort) },
-                                    )
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.agents_remove_cd),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if (AgentCapabilityGating.supportsMaxMode(selectedAgent)) {
-                        AHCard(padding = 12.dp) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(DesignR.string.allow_max),
-                                    style = AskHumanTextStyles.subheadline,
-                                    color = colors.heading,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Switch(enabled = !submitting, checked = allowMax, onCheckedChange = { allowMax = it })
-                            }
-                        }
-                    }
-
-                    if (AgentCapabilityGating.supportsFastSpeed(selectedAgent, selectedModelId)) {
-                        AHCard(padding = 12.dp) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(DesignR.string.fast_mode),
-                                        style = AskHumanTextStyles.subheadline,
-                                        color = colors.heading,
-                                    )
-                                    Text(
-                                        text = stringResource(DesignR.string.fast_is_quicker_but_uses_more_of_your_allowance_it_f4571b),
-                                        style = AskHumanTextStyles.caption2,
-                                        color = colors.secondaryForeground,
-                                    )
-                                }
-                                Switch(enabled = !submitting, checked = fastSpeed, onCheckedChange = { fastSpeed = it })
-                            }
-                        }
-                    }
-
-                    when (opts.permissionMode) {
-                        "yolo" -> {
-                            AHCard(tint = colors.warning, padding = 12.dp) {
+                        if (readyOpts.permissionMode == "yolo") {
+                            AHCard(tint = colors.warning, padding = 10.dp) {
                                 Text(
                                     text = stringResource(DesignR.string.your_mac_lets_new_tasks_skip_permission_prompts),
-                                    style = AskHumanTextStyles.footnote,
+                                    style = AskHumanTextStyles.caption2,
                                     color = colors.warningInk,
                                 )
                             }
                         }
-
-                        "agentDefault" -> {
-                            AHCard(padding = 12.dp) {
-                                Text(
-                                    text = stringResource(DesignR.string.the_agent_asks_before_it_acts_as_its_own_settings_3d0730),
-                                    style = AskHumanTextStyles.footnote,
-                                    color = colors.secondaryForeground,
-                                )
-                            }
-                        }
-
-                        else -> {
-                            if (AgentCapabilityGating.offersPermissionChoice(opts, selectedAgent)) {
-                                val permOptions = listOf(
-                                    TaskCreate.PERMISSION_DEFAULT to stringResource(DesignR.string.ask_before_acting),
-                                    TaskCreate.PERMISSION_YOLO to stringResource(DesignR.string.skip_permission_prompts),
-                                )
-                                DropdownPickerRow(
-                                    label = stringResource(DesignR.string.permissions),
-                                    enabled = !submitting,
-                                    value = permOptions.firstOrNull { it.first == selectedPermission }?.second
-                                        ?: permOptions.first().second,
-                                    options = permOptions,
-                                    onSelect = { selectedPermission = it },
-                                )
-                            } else {
-                                AHCard(padding = 12.dp) {
-                                    Text(
-                                        text = stringResource(DesignR.string.this_agent_follows_its_own_permission_settings),
-                                        style = AskHumanTextStyles.footnote,
-                                        color = colors.secondaryForeground,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (workspaceTodos.isNotEmpty() || selectedTodoId != null) {
-                        val activeTodo = workspaceTodos.firstOrNull { it.id == selectedTodoId }
-                        val noneLabel = stringResource(DesignR.string.none)
-                        DropdownPickerRow(
-                            label = stringResource(R.string.agents_start_from_todo),
-                            enabled = !submitting,
-                            value = activeTodo?.text ?: selectedTodoId ?: noneLabel,
-                            options = listOf("" to noneLabel) + workspaceTodos.map { it.id to it.text },
-                            onSelect = { id -> requestedTodoId = id.ifEmpty { null } },
-                        )
-                    }
-
-                    // Architecture invariant: show Mark Preset row ONLY when agentOption.markPreset == true.
-                    if (AgentCapabilityGating.showMarkPresetRow(selectedAgent)) {
-                        AHCard(
-                            padding = 12.dp,
-                            modifier = Modifier.semantics { testTag = "new-task-mark-preset-row" },
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !submitting) { showMarkPresetPicker = true },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                val display = presetMark?.toMarkDisplay()
-                                if (display != null) {
-                                    MarkTile(mark = display, side = 26.dp)
-                                } else {
-                                    Icon(Icons.Rounded.Tag, contentDescription = null, tint = colors.secondaryForeground)
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.agents_session_mark),
-                                        style = AskHumanTextStyles.subheadline,
-                                        color = colors.heading,
-                                    )
-                                    Text(
-                                        text = display?.spokenLabel
-                                            ?: stringResource(
-                                                if (display != null) R.string.agents_custom_mark else R.string.agents_optional,
-                                            ),
-                                        style = AskHumanTextStyles.caption2,
-                                        color = colors.secondaryForeground,
-                                    )
-                                }
-                                if (presetMark != null) {
-                                    IconButton(onClick = { presetMark = null }, enabled = !submitting) {
-                                        Icon(Icons.Rounded.Close, contentDescription = stringResource(DesignR.string.clear_mark))
-                                    }
-                                } else {
-                                    Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = colors.secondaryForeground)
-                                }
-                            }
-                        }
-                    }
-
-                    // Prompt + /skill inline autocomplete
-                    AHCard(padding = 12.dp) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.agents_task_prompt),
-                                style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.secondaryForeground,
-                            )
-                            if (selectedMac?.caps?.taskSkills == true) {
-                                TextButton(
-                                    onClick = { showSkillPicker = true },
-                                    enabled = !submitting,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(stringResource(DesignR.string.add_skill))
-                                }
-                            }
-                        }
-
-                        if (selectedSkills.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            FlowChipRow {
-                                selectedSkills.forEach { name ->
-                                    FilterChip(
-                                        selected = true,
-                                        onClick = { selectedSkills.remove(name) },
-                                        enabled = !submitting,
-                                        label = { Text("/$name") },
-                                        trailingIcon = {
-                                            Icon(
-                                                Icons.Rounded.Close,
-                                                contentDescription = stringResource(R.string.agents_remove_cd),
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = promptField,
-                            enabled = !submitting,
-                            onValueChange = { promptField = it },
-                            placeholder = { Text(stringResource(R.string.agents_prompt_placeholder)) },
-                            minLines = 3,
-                            maxLines = 8,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { testTag = "new-task-prompt" },
-                        )
 
                         if (selectedSkills.size >= Wire.MAX_TASK_SKILLS) {
                             Text(
@@ -910,10 +859,11 @@ private fun NewTaskFormContent(
                                 color = colors.secondaryForeground,
                             )
                         }
+
+                        // Inline /skill autocomplete suggestions directly above composer
                         if (!submitting && inlineSkillSuggestions.isNotEmpty() && slashQuery != null) {
-                            Spacer(modifier = Modifier.height(6.dp))
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 color = colors.secondaryBackground,
                                 tonalElevation = 2.dp,
                                 modifier = Modifier
@@ -928,11 +878,14 @@ private fun NewTaskFormContent(
                                                 .fillMaxWidth()
                                                 .clickable {
                                                     val (nextText, nextCursor) = SkillSlashParser.pick(
-                                                        selectedSkills, skill.name, promptField.text, slashQuery,
+                                                        selectedSkills, skill.name, promptText, slashQuery,
                                                     ) ?: return@clickable
-                                                    promptField = TextFieldValue(nextText, TextRange(nextCursor))
+                                                    promptState.edit {
+                                                        replace(0, length, nextText)
+                                                        selection = TextRange(nextCursor.coerceIn(0, length))
+                                                    }
                                                 }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
@@ -957,32 +910,226 @@ private fun NewTaskFormContent(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
 
-                        if (picker.preparing) Text(stringResource(R.string.agents_preparing_attachment))
-                        if (opts.attachmentsSupported == true) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = picker.photo,
-                                    enabled = picker.enabled,
-                                ) {
-                                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.agents_photo))
-                                }
-                                OutlinedButton(
-                                    onClick = picker.file,
-                                    enabled = picker.enabled,
-                                ) {
-                                    Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.agents_file))
-                                }
+        // Context pills directly above the composer card (Mac · Workspace · optional Mark)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val macLabel = pinnedMac?.name ?: pinnedName.ifBlank { stringResource(DesignR.string.select_a_mac) }
+            val macMenuItems = remember(capableMacs, ownerId) {
+                capableMacs.map { mac ->
+                    AHComposerMenuItem(
+                        label = mac.name,
+                        icon = Icons.Rounded.Computer,
+                        iconTint = if (mac.id == ownerId) colors.accent else colors.secondaryForeground,
+                        onClick = {
+                            if (mac.id != ownerId) {
+                                choices.save(ownerId, selectedAgentKind, selectedPermission, presetMark)
+                                seed = if (attachments.isNotEmpty() || promptText.isNotEmpty()) {
+                                    TaskSeed(NewTaskDraft(mac.id, text = promptText), attachments.toList())
+                                } else null
+                                selectedMacId = mac.id
                             }
+                        },
+                    )
+                }
+            }
+            AHAnchoredComposerMenu(
+                expanded = macMenuExpanded && capableMacs.size > 1 && !submitting && !picker.preparing,
+                onDismiss = { macMenuExpanded = false },
+                items = macMenuItems,
+            ) {
+                AHComposerSelectorPill(
+                    label = macLabel,
+                    leadingIcon = Icons.Rounded.Computer,
+                    trailingIcon = if (capableMacs.size > 1) Icons.Rounded.ExpandMore else null,
+                    enabled = !submitting && !picker.preparing && capableMacs.size > 1,
+                    onClick = { macMenuExpanded = !macMenuExpanded },
+                )
+            }
+
+            if (opts != null && opts.enabled) {
+                AHComposerSelectorPill(
+                    label = selectedWorkspace?.label ?: stringResource(DesignR.string.select_a_project),
+                    leadingIcon = if (selectedWorkspace?.pinned == true) Icons.Rounded.PushPin else Icons.Rounded.Folder,
+                    leadingIconTint = if (selectedWorkspace?.pinned == true) colors.accent else null,
+                    trailingIcon = Icons.Rounded.ExpandMore,
+                    accent = selectedWorkspace != null,
+                    enabled = !submitting && opts.workspaces.isNotEmpty(),
+                    onClick = { showWorkspacePicker = true },
+                    modifier = Modifier.semantics { testTag = "new-task-workspace-row" },
+                )
+
+                // Architecture invariant: show Mark Preset row ONLY when agentOption.markPreset == true.
+                if (AgentCapabilityGating.showMarkPresetRow(selectedAgent)) {
+                    val display = presetMark?.toMarkDisplay()
+                    AHComposerSelectorPill(
+                        label = display?.spokenLabel
+                            ?: stringResource(if (display != null) R.string.agents_custom_mark else R.string.agents_session_mark),
+                        leadingIcon = Icons.Rounded.Tag,
+                        accent = display != null,
+                        enabled = !submitting,
+                        onClick = { showMarkPresetPicker = true },
+                        modifier = Modifier.semantics { testTag = "new-task-mark-preset-row" },
+                    )
+                }
+            }
+        }
+
+        // Pinned modern rounded Composer card directly above keyboard
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
+        ) {
+            val composerEnabled = !submitting && selectedMac != null && opts?.enabled == true
+            val photosLabel = stringResource(DesignR.string.photo_library)
+            val cameraLabel = stringResource(DesignR.string.take_photo)
+            val filesLabel = stringResource(DesignR.string.choose_file)
+            val addSkillLabel = stringResource(DesignR.string.add_skill)
+            val todoLabel = stringResource(R.string.agents_start_from_todo)
+            val markLabel = stringResource(R.string.agents_session_mark)
+            val showMark = AgentCapabilityGating.showMarkPresetRow(selectedAgent)
+            val supportsSkills = selectedMac?.caps?.taskSkills == true
+            val hasTodos = workspaceTodos.isNotEmpty() || selectedTodoId != null
+            val supportsAtts = opts?.attachmentsSupported == true
+
+            val plusMenuItems = remember(
+                photosLabel, cameraLabel, filesLabel, addSkillLabel, todoLabel, markLabel,
+                supportsAtts, supportsSkills, hasTodos, showMark, picker.enabled, submitting,
+            ) {
+                buildList {
+                    if (supportsAtts) {
+                        add(
+                            AHComposerMenuItem(
+                                label = photosLabel,
+                                icon = Icons.Rounded.PhotoLibrary,
+                                enabled = picker.enabled,
+                                onClick = picker.photo,
+                            ),
+                        )
+                        add(
+                            AHComposerMenuItem(
+                                label = cameraLabel,
+                                icon = Icons.Rounded.PhotoCamera,
+                                enabled = picker.enabled,
+                                onClick = picker.camera,
+                            ),
+                        )
+                        add(
+                            AHComposerMenuItem(
+                                label = filesLabel,
+                                icon = Icons.Rounded.AttachFile,
+                                enabled = picker.enabled,
+                                onClick = picker.file,
+                            ),
+                        )
+                    }
+                    if (supportsSkills) {
+                        add(
+                            AHComposerMenuItem(
+                                label = addSkillLabel,
+                                icon = Icons.Rounded.AutoAwesome,
+                                dividerBefore = isNotEmpty(),
+                                enabled = !submitting,
+                                onClick = { showSkillPicker = true },
+                            ),
+                        )
+                    }
+                    if (hasTodos) {
+                        add(
+                            AHComposerMenuItem(
+                                label = todoLabel,
+                                icon = Icons.Rounded.Checklist,
+                                dividerBefore = !supportsSkills && isNotEmpty(),
+                                enabled = !submitting,
+                                onClick = { showTodoPickerSheet = true },
+                            ),
+                        )
+                    }
+                    if (showMark) {
+                        add(
+                            AHComposerMenuItem(
+                                label = markLabel,
+                                icon = Icons.Rounded.Tag,
+                                enabled = !submitting,
+                                onClick = { showMarkPresetPicker = true },
+                            ),
+                        )
+                    }
+                }
+            }
+
+            val offersPermChoice = opts != null && AgentCapabilityGating.offersPermissionChoice(opts, selectedAgent)
+            val askPermLabel = stringResource(DesignR.string.ask_before_acting)
+            val skipPermLabel = stringResource(DesignR.string.skip_permission_prompts)
+            val permMenuItems = remember(askPermLabel, skipPermLabel, selectedPermission, colors) {
+                listOf(
+                    AHComposerMenuItem(
+                        label = askPermLabel,
+                        icon = Icons.Rounded.GppGood,
+                        iconTint = if (selectedPermission == TaskCreate.PERMISSION_DEFAULT) colors.accent else colors.secondaryForeground,
+                        onClick = { selectedPermission = TaskCreate.PERMISSION_DEFAULT },
+                    ),
+                    AHComposerMenuItem(
+                        label = skipPermLabel,
+                        icon = Icons.Rounded.WarningAmber,
+                        iconTint = if (selectedPermission == TaskCreate.PERMISSION_YOLO) colors.warningInk else colors.secondaryForeground,
+                        onClick = { selectedPermission = TaskCreate.PERMISSION_YOLO },
+                    ),
+                )
+            }
+
+            val modelSummary = remember(selectedAgent, selectedModelId, selectedEffort, allowMax, fastSpeed) {
+                val agentName = selectedAgent?.label.orEmpty()
+                val modelName = selectedAgent?.models.orEmpty().firstOrNull { it.id == selectedModelId }?.label
+                    ?: selectedAgent?.defaultModel?.label
+                val base = modelName ?: agentName
+                val extras = buildList {
+                    selectedEffort?.takeIf { it.isNotBlank() }?.let(::add)
+                    if (allowMax) add("Max")
+                    if (fastSpeed) add("Fast")
+                }
+                if (extras.isEmpty()) base else "$base · ${extras.joinToString(" ")}"
+            }
+
+            AHComposerCard(
+                focused = promptFocused,
+                topContent = if (selectedSkills.isNotEmpty() || attachments.isNotEmpty() || picker.preparing) {
+                    {
+                        if (picker.preparing) {
+                            Text(
+                                text = stringResource(R.string.agents_preparing_attachment),
+                                style = AskHumanTextStyles.caption2,
+                                color = colors.secondaryForeground,
+                            )
                         }
-                        if (attachments.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(6.dp))
+                        if (selectedSkills.isNotEmpty() || attachments.isNotEmpty()) {
                             FlowChipRow {
+                                selectedSkills.forEach { name ->
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { selectedSkills.remove(name) },
+                                        enabled = !submitting,
+                                        label = { Text("/$name") },
+                                        trailingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = stringResource(R.string.agents_remove_cd),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        },
+                                    )
+                                }
                                 attachments.forEachIndexed { idx, file ->
                                     FilterChip(
                                         selected = true,
@@ -1001,89 +1148,342 @@ private fun NewTaskFormContent(
                             }
                         }
                     }
-
-                    errorMessage?.let { Text(it, style = AskHumanTextStyles.footnote, color = colors.dangerInk) }
-                    if (issue != null && issue != TaskIssue.DESTINATION) {
-                        Text(stringResource(issue.messageId()), color = colors.dangerInk, style = AskHumanTextStyles.footnote)
-                    }
-                    if (selectedMac != null && selectedWorkspace != null) {
-                        Text(
-                            text = "${selectedMac.name} · ${selectedWorkspace.label}",
-                            style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.heading,
-                        )
-                    }
-                    val canSubmit = selectedMac != null && payload != null && issue == null &&
-                        AgentCapabilityGating.canSubmitTask(
-                            options = opts,
-                            hasWorkspace = selectedWorkspace != null,
-                            agent = selectedAgent,
-                            promptText = promptField.text,
-                            selectedTodoId = selectedTodoId,
-                            selectedSkills = selectedSkills,
-                            submitting = submitting || picker.preparing,
-                        )
-                    Button(
-                        onClick = {
-                            val draft = payload ?: return@Button
-                            val activity = context.findFragmentActivity()
-                            if (activity == null) {
-                                errorMessage = authRequiredMsg
-                                return@Button
-                            }
-                            taskIssue(backend.state.value, ownerId, draft)?.let {
-                                errorMessage = context.getString(it.messageId())
-                                return@Button
-                            }
-                            onSubmitting(true)
-                            errorMessage = null
-                            scope.launch {
-                                try {
-                                    val auth = AndroidBiometricGate.confirm(activity, biometricTitle, biometricSubtitle)
-                                    if (!auth.isAllowed) {
-                                        errorMessage = when (auth) {
-                                            is BiometricOutcome.Cancelled -> authCancelledMsg
-                                            is BiometricOutcome.Failed -> auth.message
-                                            else -> authRequiredMsg
-                                        }
-                                        return@launch
-                                    }
-                                    taskIssue(backend.state.value, ownerId, draft)?.let {
-                                        errorMessage = context.getString(it.messageId())
-                                        return@launch
-                                    }
-                                    val taskId = backend.createTask(ownerId, draft)
-                                    onRememberWorkspace?.invoke(ownerId, draft.workspaceId)
-                                    editor.finishTask()
-                                    onTaskCreated(taskId, draft)
-                                } catch (error: CancellationException) {
-                                    throw error
-                                } catch (error: Exception) {
-                                    errorMessage = error.message ?: createFailedMsg
-                                } finally {
-                                    onSubmitting(false)
-                                }
-                            }
-                        },
-                        enabled = canSubmit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .semantics { testTag = "new-task-submit" },
-                    ) {
-                        if (submitting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White,
+                } else {
+                    null
+                },
+                bottomActions = {
+                    if (plusMenuItems.isNotEmpty()) {
+                        AHAnchoredComposerMenu(
+                            expanded = plusMenuExpanded && composerEnabled,
+                            onDismiss = { plusMenuExpanded = false },
+                            items = plusMenuItems,
+                        ) {
+                            AHComposerPlusButton(
+                                onClick = { plusMenuExpanded = !plusMenuExpanded },
+                                contentDescription = stringResource(DesignR.string.attachments),
+                                enabled = composerEnabled,
+                                active = plusMenuExpanded,
+                                badgeCount = attachments.size + selectedSkills.size,
                             )
-                        } else {
-                            Text(stringResource(R.string.agents_start_agent_task))
                         }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (opts != null && opts.enabled && opts.agents.isNotEmpty()) {
+                            AHComposerSelectorPill(
+                                label = modelSummary.ifBlank { stringResource(DesignR.string.agents) },
+                                leadingIcon = Icons.Rounded.AutoAwesome,
+                                leadingIconTint = colors.accent,
+                                trailingIcon = Icons.Rounded.ExpandMore,
+                                enabled = !submitting,
+                                onClick = { showModelSettingsSheet = true },
+                            )
+                        }
+                        if (offersPermChoice) {
+                            val isYolo = selectedPermission == TaskCreate.PERMISSION_YOLO
+                            AHAnchoredComposerMenu(
+                                expanded = permissionMenuExpanded && !submitting,
+                                onDismiss = { permissionMenuExpanded = false },
+                                items = permMenuItems,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isYolo) colors.warning.copy(alpha = 0.18f)
+                                            else if (colors.isDark) Color.White.copy(alpha = 0.08f)
+                                            else Color.Black.copy(alpha = 0.05f),
+                                            CircleShape,
+                                        )
+                                        .clickable(enabled = !submitting) {
+                                            permissionMenuExpanded = !permissionMenuExpanded
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (isYolo) Icons.Rounded.WarningAmber else Icons.Rounded.Shield,
+                                        contentDescription = stringResource(DesignR.string.permissions),
+                                        tint = if (isYolo) colors.warningInk else colors.secondaryForeground,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AHComposerSendButton(
+                        onClick = ::submitTask,
+                        contentDescription = stringResource(R.string.agents_start_agent_task),
+                        enabled = canSubmit,
+                        sending = submitting,
+                        modifier = Modifier.semantics { testTag = "new-task-submit" },
+                    )
+                },
+            ) {
+                AHComposerTextField(
+                    state = promptState,
+                    placeholder = stringResource(R.string.agents_prompt_placeholder),
+                    enabled = composerEnabled,
+                    minLines = 2,
+                    maxLines = 6,
+                    focusRequester = promptFocusRequester,
+                    onFocusChanged = { promptFocused = it },
+                    revealCaretOnEdit = false,
+                    modifier = Modifier.semantics { testTag = "new-task-prompt" },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TaskModelSettingsSheet(
+    options: com.naituw.humaninloop.protocol.TaskOptions,
+    selectedAgentKind: String?,
+    selectedModelId: String?,
+    selectedEffort: String?,
+    allowMax: Boolean,
+    fastSpeed: Boolean,
+    submitting: Boolean,
+    onSelectAgent: (String?) -> Unit,
+    onSelectModel: (String) -> Unit,
+    onSelectEffort: (String?) -> Unit,
+    onAllowMaxChanged: (Boolean) -> Unit,
+    onFastSpeedChanged: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = AskHumanTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val selectedAgent = options.agents.firstOrNull { it.kind == selectedAgentKind }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .imeAwareNavigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(DesignR.string.model),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.heading,
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(DesignR.string.done))
                 }
             }
+
+            AgentOptionSelector(
+                agents = options.agents,
+                selectedKind = selectedAgentKind,
+                onSelect = { onSelectAgent(it) },
+                enabled = !submitting,
+            )
+
+            val models = selectedAgent?.models.orEmpty()
+            if (models.isNotEmpty()) {
+                val defaultLabel = selectedAgent?.defaultModel?.label
+                    ?: stringResource(DesignR.string.agents_own_setting)
+                DropdownPickerRow(
+                    label = stringResource(DesignR.string.model),
+                    enabled = !submitting,
+                    value = models.firstOrNull { it.id == selectedModelId }?.label ?: defaultLabel,
+                    options = listOf("" to defaultLabel) + models.map { it.id to it.label },
+                    onSelect = onSelectModel,
+                )
+            }
+
+            val efforts = AgentCapabilityGating.availableEfforts(selectedAgent, selectedModelId)
+            if (efforts.isNotEmpty()) {
+                AHCard(padding = 12.dp) {
+                    Text(
+                        text = stringResource(DesignR.string.effort),
+                        style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.secondaryForeground,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowChipRow {
+                        FilterChip(
+                            enabled = !submitting,
+                            selected = selectedEffort == null,
+                            onClick = { onSelectEffort(null) },
+                            label = { Text(stringResource(DesignR.string.str_default)) },
+                        )
+                        efforts.forEach { effort ->
+                            FilterChip(
+                                enabled = !submitting,
+                                selected = selectedEffort == effort,
+                                onClick = { onSelectEffort(effort) },
+                                label = { Text(effort) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (AgentCapabilityGating.supportsMaxMode(selectedAgent)) {
+                AHCard(padding = 12.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(DesignR.string.allow_max),
+                            style = AskHumanTextStyles.subheadline,
+                            color = colors.heading,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(enabled = !submitting, checked = allowMax, onCheckedChange = onAllowMaxChanged)
+                    }
+                }
+            }
+
+            if (AgentCapabilityGating.supportsFastSpeed(selectedAgent, selectedModelId)) {
+                AHCard(padding = 12.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(DesignR.string.fast_mode),
+                                style = AskHumanTextStyles.subheadline,
+                                color = colors.heading,
+                            )
+                            Text(
+                                text = stringResource(DesignR.string.fast_is_quicker_but_uses_more_of_your_allowance_it_f4571b),
+                                style = AskHumanTextStyles.caption2,
+                                color = colors.secondaryForeground,
+                            )
+                        }
+                        Switch(enabled = !submitting, checked = fastSpeed, onCheckedChange = onFastSpeedChanged)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TaskTodoPickerSheet(
+    todos: List<com.naituw.humaninloop.protocol.TodoOption>,
+    selectedTodoId: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = AskHumanTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .imeAwareNavigationBarsPadding()
+                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.agents_start_from_todo),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.heading,
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(DesignR.string.done))
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item(key = "todo-none") {
+                    val chosen = selectedTodoId == null
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (chosen) colors.accent.copy(alpha = 0.14f) else colors.secondaryGroupedBackground,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(null) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(DesignR.string.none),
+                                style = AskHumanTextStyles.subheadline,
+                                color = colors.heading,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (chosen) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.accent)
+                            }
+                        }
+                    }
+                }
+                items(todos, key = { it.id }) { todo ->
+                    val chosen = todo.id == selectedTodoId
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (chosen) colors.accent.copy(alpha = 0.14f) else colors.secondaryGroupedBackground,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(todo.id) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = todo.text,
+                                style = AskHumanTextStyles.subheadline,
+                                color = colors.heading,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (chosen) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.accent)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
@@ -1265,12 +1665,14 @@ private fun WorkspacePickerSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
+                .imeAwareNavigationBarsPadding()
+                .dismissKeyboardOnUserDrag()
                 .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1655,12 +2057,14 @@ private fun WorkspaceBrowseSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
+                .imeAwareNavigationBarsPadding()
+                .dismissKeyboardOnUserDrag()
                 .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

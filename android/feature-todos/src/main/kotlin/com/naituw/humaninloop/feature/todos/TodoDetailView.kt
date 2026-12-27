@@ -69,6 +69,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -78,6 +80,10 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerCard
+import com.naituw.humaninloop.design.AHComposerDock
+import com.naituw.humaninloop.design.AHComposerSendButton
+import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHFrostedBottomBar
 import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
@@ -93,6 +99,8 @@ import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.RelativeTimeText
 import com.naituw.humaninloop.design.SectionHeader
 import com.naituw.humaninloop.design.SkeletonRows
+import com.naituw.humaninloop.design.dismissKeyboardOnTapOutside
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
 import com.naituw.humaninloop.design.markdown.NativeMarkdownView
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.EngineEvent
@@ -322,12 +330,15 @@ fun TodoDetailView(
             onRefresh = { scope.launch { reload(isPullRefresh = true) } },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .dismissKeyboardOnTapOutside(),
         ) {
             ReadableWidthContainer {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .dismissKeyboardOnUserDrag(),
                     contentPadding = PaddingValues(
                         horizontal = AskHumanSpacing.pageMargin,
                         vertical = 12.dp,
@@ -1135,10 +1146,13 @@ private fun TodoNoteBar(
 ) {
     val colors = AskHumanTheme.colors
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var text by androidx.compose.runtime.saveable.rememberSaveable(draftKey) { mutableStateOf("") }
+    var focused by remember { mutableStateOf(false) }
     val validation = remember(text) { TodoTextValidation.evaluate(text) }
 
-    AHFrostedBottomBar {
+    AHComposerDock {
         if (!canWrite) {
             Text(
                 text = stringResource(R.string.notes_can_be_written_when_the_mac_is_reachable),
@@ -1146,61 +1160,33 @@ private fun TodoNoteBar(
                 style = AskHumanTextStyles.footnote,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 12.dp)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
                     .semantics { testTag = "todo-note-unavailable" },
             )
         } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val fieldShape = RoundedCornerShape(14.dp)
-                    val fieldFill = if (colors.isDark) colors.secondaryBackground else colors.tertiaryFill
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = AskHumanSpacing.bottomBarHeight)
-                            .clip(fieldShape)
-                            .background(fieldFill, fieldShape)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        BasicTextField(
-                            value = text,
-                            onValueChange = { text = it },
-                            maxLines = 5,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
-                            cursorBrush = SolidColor(colors.accent),
-                            decorationBox = { inner ->
-                                if (text.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.write_a_note_on_this_todo),
-                                        color = colors.secondaryForeground,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                inner()
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { testTag = "todo-note-field" },
+            val enabled = validation.isValid && !writing
+            AHComposerCard(
+                focused = focused,
+                bottomActions = {
+                    if (validation.showCounter) {
+                        Text(
+                            text = stringResource(
+                                R.string.arg_arg_536897,
+                                validation.trimmedCount,
+                                validation.maxChars,
+                            ),
+                            color = if (validation.isOverLimit) colors.danger else colors.secondaryForeground,
+                            style = AskHumanTextStyles.caption2.copy(fontFeatureSettings = "tnum"),
+                            modifier = Modifier.padding(start = 8.dp),
                         )
                     }
-
-                    val enabled = validation.isValid && !writing
-                    IconButton(
+                    Spacer(modifier = Modifier.weight(1f))
+                    AHComposerSendButton(
                         onClick = {
                             val draft = text.trim()
                             text = ""
+                            keyboard?.hide()
+                            focusManager.clearFocus()
                             scope.launch {
                                 val ok = onSend(draft)
                                 // Restore unsent text unless the user already started typing again.
@@ -1209,45 +1195,24 @@ private fun TodoNoteBar(
                                 }
                             }
                         },
+                        contentDescription = stringResource(R.string.send),
                         enabled = enabled,
-                        modifier = Modifier
-                            .size(AskHumanSpacing.bottomBarHeight)
-                            .clip(CircleShape)
-                            .background(
-                                if (enabled) colors.accent else colors.tertiaryFill,
-                                CircleShape,
-                            )
-                            .semantics { testTag = "todo-note-send" },
-                    ) {
-                        if (writing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowUpward,
-                                contentDescription = stringResource(R.string.send),
-                                tint = if (enabled) Color.White else colors.marker,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
-
-                if (validation.showCounter) {
-                    Text(
-                        text = stringResource(
-                            R.string.arg_arg_536897,
-                            validation.trimmedCount,
-                            validation.maxChars,
-                        ),
-                        color = if (validation.isOverLimit) colors.danger else colors.secondaryForeground,
-                        style = AskHumanTextStyles.caption2.copy(fontFeatureSettings = "tnum"),
-                        modifier = Modifier.align(Alignment.End),
+                        sending = writing,
+                        modifier = Modifier.semantics { testTag = "todo-note-send" },
                     )
-                }
+                },
+            ) {
+                AHComposerTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = stringResource(R.string.write_a_note_on_this_todo),
+                    fieldKey = "todo-note-$draftKey",
+                    minLines = 1,
+                    maxLines = 5,
+                    onFocusChanged = { focused = it },
+                    revealCaretOnEdit = false,
+                    modifier = Modifier.semantics { testTag = "todo-note-field" },
+                )
             }
         }
     }

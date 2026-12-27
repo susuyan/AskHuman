@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -65,6 +66,8 @@ import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.DestructiveConfirmDialog
 import com.naituw.humaninloop.design.R
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
+import com.naituw.humaninloop.design.imeAwareNavigationBarsPadding
 import com.naituw.humaninloop.design.markdown.NativeMarkdownView
 import com.naituw.humaninloop.protocol.TodoItem
 
@@ -133,18 +136,16 @@ fun TodoEditSheet(
         onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         containerColor = colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = AskHumanSpacing.pageMargin)
-                .padding(bottom = AskHumanSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .imeAwareNavigationBarsPadding()
+                .padding(horizontal = AskHumanSpacing.pageMargin),
         ) {
-            // Sheet top bar: Cancel | Title | Save/Add
+            // Pinned sheet top bar: Cancel | Title | Save/Add (stays visible while keyboard is open)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -195,6 +196,16 @@ fun TodoEditSheet(
                     )
                 }
             }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .dismissKeyboardOnUserDrag()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = AskHumanSpacing.lg),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
 
             error?.let { TodoWriteError(it) }
 
@@ -497,6 +508,7 @@ fun TodoEditSheet(
                     color = colors.secondaryForeground,
                     style = AskHumanTextStyles.footnote,
                 )
+            }
             }
         }
     }

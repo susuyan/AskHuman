@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,6 +75,8 @@ import com.naituw.humaninloop.design.AwayStrip
 import com.naituw.humaninloop.design.FlowChipRow
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
+import com.naituw.humaninloop.design.imeAwareNavigationBarsPadding
 import com.naituw.humaninloop.engine.AwayOverview
 import com.naituw.humaninloop.engine.EndAwayResult
 import com.naituw.humaninloop.engine.RemoteBackend
@@ -421,13 +425,16 @@ fun AwayStartSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
         modifier = modifier,
     ) {
         ReadableWidthContainer {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding(),
+                    .imePadding()
+                    .imeAwareNavigationBarsPadding()
+                    .dismissKeyboardOnUserDrag(),
             ) {
                 // Sheet header
                 Row(

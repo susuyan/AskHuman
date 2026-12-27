@@ -857,7 +857,7 @@ fun AHFrostedBottomBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .imeAwareNavigationBarsPadding(),
             content = content,
         )
     }

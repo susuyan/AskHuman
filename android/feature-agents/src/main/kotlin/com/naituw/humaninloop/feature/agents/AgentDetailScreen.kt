@@ -47,6 +47,8 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Terminal
@@ -84,7 +86,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -94,8 +98,15 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.design.AHAnchoredComposerMenu
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerCard
+import com.naituw.humaninloop.design.AHComposerDock
+import com.naituw.humaninloop.design.AHComposerMenuItem
+import com.naituw.humaninloop.design.AHComposerPlusButton
+import com.naituw.humaninloop.design.AHComposerSendButton
+import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHDetailTopHeader
 import com.naituw.humaninloop.design.AHFrostedBottomBar
 import com.naituw.humaninloop.design.AHGlassIconButton
@@ -103,6 +114,8 @@ import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanSpacing
 import com.naituw.humaninloop.design.AskHumanTextStyles
+import com.naituw.humaninloop.design.dismissKeyboardOnTapOutside
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.CollaborationBadgeKind
 import com.naituw.humaninloop.design.CollaborationChip
@@ -368,7 +381,9 @@ fun AgentDetailScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .dismissKeyboardOnTapOutside()
+                .dismissKeyboardOnUserDrag(),
             contentPadding = PaddingValues(horizontal = AskHumanSpacing.pageMargin, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1131,295 +1146,211 @@ fun InterjectBar(
         )
     }
 
-    AHFrostedBottomBar(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (pending != null && !sending) {
-                TextButton(onClick = { uncertaintyReason = reviewMessage }) {
-                    Text(stringResource(R.string.agents_review_delivery))
-                }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    AHComposerDock(modifier = modifier) {
+        if (pending != null && !sending) {
+            TextButton(onClick = { uncertaintyReason = reviewMessage }) {
+                Text(stringResource(R.string.agents_review_delivery))
             }
-            if (picker.preparing) Text(stringResource(R.string.agents_preparing_attachment))
-            DraftSaveWarning(editor)
-            if (editor.missingFiles) Text(stringResource(R.string.agents_attachment_unreadable), color = colors.dangerInk)
-            if (pendingCount > 0) {
-                val queuedShape = RoundedCornerShape(14.dp)
-                Box(
+        }
+        if (picker.preparing) {
+            Text(
+                text = stringResource(R.string.agents_preparing_attachment),
+                style = AskHumanTextStyles.caption2,
+                color = colors.secondaryForeground,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        DraftSaveWarning(editor)
+        if (editor.missingFiles) {
+            Text(
+                text = stringResource(R.string.agents_attachment_unreadable),
+                style = AskHumanTextStyles.caption2,
+                color = colors.dangerInk,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        if (pendingCount > 0) {
+            val queuedShape = RoundedCornerShape(14.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(queuedShape)
+                    .background(colors.accent.copy(alpha = 0.10f), queuedShape)
+                    .border(0.5.dp, colors.accent.copy(alpha = 0.22f), queuedShape),
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                        .clip(queuedShape)
-                        .background(colors.accent.copy(alpha = 0.10f), queuedShape)
-                        .border(0.5.dp, colors.accent.copy(alpha = 0.22f), queuedShape),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(
-                                    R.string.agents_interject_count,
-                                    stringResource(DesignR.string.queued_the_agent_reads_it_at_its_next_step),
-                                    pendingCount,
-                                ),
-                                style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.accent,
-                            )
-                            queue.text?.takeIf { it.isNotBlank() }?.let { queued ->
-                                Text(
-                                    text = queued,
-                                    style = AskHumanTextStyles.footnote,
-                                    color = colors.foreground,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (queue.editable != 0L) {
-                                TextButton(
-                                    onClick = { changeQueue(recall = true) },
-                                    enabled = !locked && mac?.link == MacLink.ONLINE,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.semantics { testTag = "interject-edit-recall" },
-                                ) {
-                                    Text(stringResource(DesignR.string.edit), style = AskHumanTextStyles.caption2)
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { changeQueue(recall = false) },
-                                enabled = !locked && mac?.link == MacLink.ONLINE,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.semantics { testTag = "interject-withdraw" },
-                            ) {
-                                Text(stringResource(DesignR.string.withdraw), style = AskHumanTextStyles.caption2)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (attachments.isNotEmpty()) {
-                FlowChipRow(modifier = Modifier.padding(horizontal = 4.dp)) {
-                    attachments.forEachIndexed { idx, file ->
-                        FilterChip(
-                            selected = true,
-                            onClick = { attachments.removeAt(idx) },
-                            enabled = !locked,
-                            label = {
-                                Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            },
-                            trailingIcon = {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.agents_remove_cd),
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            },
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(
+                                R.string.agents_interject_count,
+                                stringResource(DesignR.string.queued_the_agent_reads_it_at_its_next_step),
+                                pendingCount,
+                            ),
+                            style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accent,
                         )
+                        queue.text?.takeIf { it.isNotBlank() }?.let { queued ->
+                            Text(
+                                text = queued,
+                                style = AskHumanTextStyles.footnote,
+                                color = colors.foreground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (queue.editable != 0L) {
+                            TextButton(
+                                onClick = { changeQueue(recall = true) },
+                                enabled = !locked && mac?.link == MacLink.ONLINE,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.semantics { testTag = "interject-edit-recall" },
+                            ) {
+                                Text(stringResource(DesignR.string.edit), style = AskHumanTextStyles.caption2)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { changeQueue(recall = false) },
+                            enabled = !locked && mac?.link == MacLink.ONLINE,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.semantics { testTag = "interject-withdraw" },
+                        ) {
+                            Text(stringResource(DesignR.string.withdraw), style = AskHumanTextStyles.caption2)
+                        }
                     }
                 }
             }
+        }
 
-            errorMessage?.let { err ->
-                Text(
-                    text = err,
-                    style = AskHumanTextStyles.caption2,
-                    color = colors.dangerInk,
-                    modifier = Modifier.padding(horizontal = 4.dp),
+        errorMessage?.let { err ->
+            Text(
+                text = err,
+                style = AskHumanTextStyles.caption2,
+                color = colors.dangerInk,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+
+        if (!canInterject) {
+            val reason = when {
+                mac?.link != MacLink.ONLINE -> stringResource(DesignR.string.mac_offline)
+                !mac.caps.interject -> stringResource(R.string.agents_interject_unsupported)
+                !agent.view.canInterject.reason.isNullOrBlank() -> agent.view.canInterject.reason!!
+                else -> stringResource(DesignR.string.this_agent_cannot_receive_messages_from_the_phone)
+            }
+            Text(
+                text = reason,
+                style = AskHumanTextStyles.footnote,
+                color = colors.secondaryForeground,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+        }
+        if (canInterject || draftText.isNotEmpty() || attachments.isNotEmpty()) {
+            val canSend = canInterject && !locked && !picker.preparing && (draftText.isNotBlank() || attachments.isNotEmpty())
+            val sendLabel = stringResource(DesignR.string.send)
+            val photosLabel = stringResource(DesignR.string.photo_library)
+            val cameraLabel = stringResource(DesignR.string.take_photo)
+            val filesLabel = stringResource(DesignR.string.choose_file)
+            val menuItems = remember(photosLabel, cameraLabel, filesLabel, canInterject, picker.enabled) {
+                listOf(
+                    AHComposerMenuItem(
+                        label = photosLabel,
+                        icon = Icons.Rounded.PhotoLibrary,
+                        enabled = canInterject && picker.enabled,
+                        onClick = picker.photo,
+                    ),
+                    AHComposerMenuItem(
+                        label = cameraLabel,
+                        icon = Icons.Rounded.PhotoCamera,
+                        enabled = canInterject && picker.enabled,
+                        onClick = picker.camera,
+                    ),
+                    AHComposerMenuItem(
+                        label = filesLabel,
+                        icon = Icons.Rounded.AttachFile,
+                        enabled = canInterject && picker.enabled,
+                        onClick = picker.file,
+                    ),
                 )
             }
 
-            if (!canInterject) {
-                val reason = when {
-                    mac?.link != MacLink.ONLINE -> stringResource(DesignR.string.mac_offline)
-                    !mac.caps.interject -> stringResource(R.string.agents_interject_unsupported)
-                    !agent.view.canInterject.reason.isNullOrBlank() -> agent.view.canInterject.reason!!
-                    else -> stringResource(DesignR.string.this_agent_cannot_receive_messages_from_the_phone)
-                }
-                Text(
-                    text = reason,
-                    style = AskHumanTextStyles.footnote,
-                    color = colors.secondaryForeground,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                )
-            }
-            if (canInterject || draftText.isNotEmpty() || attachments.isNotEmpty()) {
-                val inputShape = RoundedCornerShape(14.dp)
-                val inputBorderColor = when {
-                    inputFocused -> colors.accent.copy(alpha = 0.72f)
-                    colors.isDark -> Color.White.copy(alpha = 0.10f)
-                    else -> Color.Black.copy(alpha = 0.08f)
-                }
-                val canSend = canInterject && !locked && !picker.preparing && (draftText.isNotBlank() || attachments.isNotEmpty())
-                val sendInteraction = remember { MutableInteractionSource() }
-                val sendPressed by sendInteraction.collectIsPressedAsState()
-                val sendScale by animateFloatAsState(
-                    targetValue = if (sendPressed && canSend && !reduceMotion) {
-                        GlassHeaderDefaults.PressScale
-                    } else {
-                        1f
-                    },
-                    animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 500f),
-                    label = "interject-send-scale",
-                )
-                val sendFill = when {
-                    sending || canSend -> colors.accent
-                    colors.isDark -> Color.White.copy(alpha = 0.08f)
-                    else -> colors.tertiaryFill
-                }
-                val sendLabel = stringResource(DesignR.string.send)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box {
-                        AHGlassIconButton(
-                            icon = Icons.Rounded.AttachFile,
+            AHComposerCard(
+                focused = inputFocused,
+                topContent = if (attachments.isNotEmpty()) {
+                    {
+                        FlowChipRow {
+                            attachments.forEachIndexed { idx, file ->
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { attachments.removeAt(idx) },
+                                    enabled = !locked,
+                                    label = {
+                                        Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.agents_remove_cd),
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
+                bottomActions = {
+                    AHAnchoredComposerMenu(
+                        expanded = attachMenuOpen && canInterject && picker.enabled,
+                        onDismiss = { attachMenuOpen = false },
+                        items = menuItems,
+                    ) {
+                        AHComposerPlusButton(
+                            onClick = { attachMenuOpen = !attachMenuOpen },
                             contentDescription = stringResource(DesignR.string.attachments),
-                            onClick = { attachMenuOpen = true },
                             enabled = canInterject && picker.enabled,
+                            active = attachMenuOpen,
                             badgeCount = attachments.size,
                         )
-                        DropdownMenu(expanded = attachMenuOpen, onDismissRequest = { attachMenuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.agents_photo)) },
-                                leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
-                                onClick = {
-                                    attachMenuOpen = false
-                                    picker.photo()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.agents_file)) },
-                                leadingIcon = { Icon(Icons.Rounded.AttachFile, contentDescription = null) },
-                                onClick = {
-                                    attachMenuOpen = false
-                                    picker.file()
-                                },
-                            )
-                        }
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(vertical = 2.dp)
-                            .defaultMinSize(minHeight = 40.dp)
-                            .clip(inputShape)
-                            .background(colors.secondaryBackground, inputShape)
-                            .border(
-                                width = if (inputFocused) 1.dp else 0.75.dp,
-                                color = inputBorderColor,
-                                shape = inputShape,
-                            )
-                            .padding(horizontal = 13.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        BasicTextField(
-                            value = draftText,
-                            onValueChange = { draftText = it },
-                            enabled = !locked,
-                            maxLines = 4,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
-                            cursorBrush = SolidColor(colors.accent),
-                            decorationBox = { innerTextField ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (draftText.isEmpty()) {
-                                        Text(
-                                            text = stringResource(DesignR.string.send_message),
-                                            color = colors.secondaryForeground,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { inputFocused = it.isFocused }
-                                .semantics { testTag = "interject-input" },
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(
-                                minWidth = AskHumanSpacing.minTouchTarget,
-                                minHeight = AskHumanSpacing.minTouchTarget,
-                            )
-                            .clickable(
-                                enabled = canSend,
-                                role = Role.Button,
-                                interactionSource = sendInteraction,
-                                indication = null,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    send(editor.interjection(draftText))
-                                },
-                            )
-                            .semantics {
-                                testTag = "interject-send"
-                                contentDescription = sendLabel
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(GlassHeaderDefaults.IconButtonVisualSize)
-                                .graphicsLayer {
-                                    scaleX = sendScale
-                                    scaleY = sendScale
-                                }
-                                .then(
-                                    if (canSend || sending) {
-                                        Modifier.shadow(
-                                            elevation = 4.dp,
-                                            shape = CircleShape,
-                                            ambientColor = colors.accent.copy(alpha = 0.25f),
-                                            spotColor = colors.accent.copy(alpha = 0.35f),
-                                        )
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .clip(CircleShape)
-                                .background(sendFill, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (sending) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = null,
-                                    tint = if (canSend) {
-                                        Color.White
-                                    } else {
-                                        colors.secondaryForeground.copy(alpha = 0.55f)
-                                    },
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                    Spacer(modifier = Modifier.weight(1f))
+                    AHComposerSendButton(
+                        onClick = {
+                            keyboard?.hide()
+                            focusManager.clearFocus()
+                            send(editor.interjection(draftText))
+                        },
+                        contentDescription = sendLabel,
+                        enabled = canSend,
+                        sending = sending,
+                        modifier = Modifier.semantics { testTag = "interject-send" },
+                    )
+                },
+            ) {
+                AHComposerTextField(
+                    value = draftText,
+                    onValueChange = { draftText = it },
+                    placeholder = stringResource(DesignR.string.send_message),
+                    fieldKey = "interject-${agent.id}",
+                    enabled = !locked,
+                    minLines = 1,
+                    maxLines = 5,
+                    onFocusChanged = { inputFocused = it },
+                    revealCaretOnEdit = false,
+                    modifier = Modifier.semantics { testTag = "interject-input" },
+                )
             }
         }
     }

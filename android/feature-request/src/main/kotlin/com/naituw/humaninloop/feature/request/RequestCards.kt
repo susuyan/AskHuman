@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -26,10 +27,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Notes
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -58,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +81,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -85,13 +91,19 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.naituw.humaninloop.android.ClipboardHelper
+import com.naituw.humaninloop.design.AHAnchoredComposerMenu
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerMenuItem
+import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanColumns
@@ -440,6 +452,8 @@ internal fun NoteVisitCard(
                 RequestInsetTextField(
                     value = replyText,
                     onValueChange = onReplyTextChange,
+                    fieldKey = "note-${noteItem.id}",
+                    maxLength = com.naituw.humaninloop.protocol.Wire.MAX_ANSWER_TEXT_CHARS,
                     modifier = Modifier.semantics { testTag = "note-input-${noteItem.requestId}" },
                     placeholder = stringResource(DesignR.string.reply_to_this_note),
                     minLines = 1,
@@ -809,11 +823,14 @@ internal fun QuestionCard(
                 value = item.text,
                 onValueChange = onTextChange,
                 placeholder = stringResource(DesignR.string.answer),
+                fieldKey = "question-$questionIndex",
                 minLines = 1,
                 maxLines = 8,
+                maxLength = com.naituw.humaninloop.protocol.Wire.MAX_ANSWER_TEXT_CHARS,
                 onFocusChanged = onFocusChange,
                 enabled = actions.enabled,
-                modifier = Modifier.focusRequester(focusRequester).semantics { testTag = "reply-input-$questionIndex" },
+                focusRequester = focusRequester,
+                modifier = Modifier.semantics { testTag = "reply-input-$questionIndex" },
             )
 
             ReplyAttachmentStrip(item, actions)
@@ -831,8 +848,9 @@ internal fun QuestionCard(
 }
 
 /**
- * Calm `14.dp` rounded inset text input with secondary surface fill and subtle `1.dp` accent
- * focus ring, eliminating harsh Material outlined boxes inside grouped cards.
+ * Calm `14.dp` rounded inset text input backed by [AHComposerTextField] (`TextFieldState`),
+ * keeping CJK/voice IME composition intact and revealing the caret plus adjacent attachment controls
+ * above the keyboard and `SmartSendBar`.
  */
 @Composable
 internal fun RequestInsetTextField(
@@ -840,14 +858,20 @@ internal fun RequestInsetTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    fieldKey: Any? = Unit,
     minLines: Int = 1,
     maxLines: Int = 8,
+    maxLength: Int? = null,
     singleLine: Boolean = false,
     enabled: Boolean = true,
+    focusRequester: FocusRequester? = null,
+    extraBottomReveal: Dp = 54.dp,
     onFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = AskHumanTheme.colors
     val reduceMotion = LocalReduceMotion.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
     val unfocusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.hairline
@@ -857,55 +881,59 @@ internal fun RequestInsetTextField(
         label = "inset-field-border",
     )
 
-    BasicTextField(
-        enabled = enabled,
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = singleLine,
-        minLines = if (singleLine) 1 else minLines,
-        maxLines = if (singleLine) 1 else maxLines,
-        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
-        cursorBrush = SolidColor(colors.accent),
-        modifier = modifier
+    Box(
+        modifier = Modifier
             .fillMaxWidth()
-            .onFocusChanged { state ->
-                isFocused = state.isFocused
-                onFocusChanged?.invoke(state.isFocused)
-            },
-        decorationBox = { innerTextField ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 46.dp)
-                    .clip(shape)
-                    .background(colors.secondaryBackground, shape)
-                    .border(
-                        width = if (isFocused) 1.dp else 0.5.dp,
-                        color = borderColor,
-                        shape = shape,
-                    )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = if (singleLine || minLines == 1) Alignment.CenterStart else Alignment.TopStart,
-            ) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        color = colors.secondaryForeground,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            .defaultMinSize(minHeight = 46.dp)
+            .clip(shape)
+            .background(colors.secondaryBackground, shape)
+            .border(
+                width = if (isFocused) 1.dp else 0.5.dp,
+                color = borderColor,
+                shape = shape,
+            ),
+        contentAlignment = if (singleLine || minLines == 1) Alignment.CenterStart else Alignment.TopStart,
+    ) {
+        AHComposerTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = placeholder,
+            fieldKey = fieldKey,
+            enabled = enabled,
+            singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
+            maxLength = maxLength,
+            textStyle = MaterialTheme.typography.bodyMedium,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                autoCorrectEnabled = true,
+                imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
+            ),
+            onKeyboardAction = if (singleLine) {
+                KeyboardActionHandler {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
                 }
-                innerTextField()
-            }
-        },
-    )
+            } else {
+                null
+            },
+            focusRequester = focusRequester,
+            onFocusChanged = { focused ->
+                isFocused = focused
+                onFocusChanged?.invoke(focused)
+            },
+            extraBottomReveal = extraBottomReveal,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
- * Unified 3-action low-profile tonal attachment toolbar integrated directly beneath freeform inputs
- * (`34.dp` visual pill height, subtle secondary fill, crisp `16.dp` icon + `12.sp` label, zero
- * heavy outlines). Wraps gracefully at accessibility font scales (`>= 1.5x`).
+ * Compact `+` attachment trigger integrated directly beneath freeform inputs, opening a
+ * non-focusable anchored menu (`Photos`, `Camera`, `Files`) above the trigger without dismissing
+ * the active software keyboard.
  */
 internal data class ReplyAttachmentActions(
     val enabled: Boolean,
@@ -938,8 +966,9 @@ internal fun ReplyAttachmentStrip(item: QuestionComposerItem, actions: ReplyAtta
             }
         }
     }
-    CompactAttachmentToolbar(
+    CompactAttachmentMenuTrigger(
         enabled = actions.enabled && actions.canAdd,
+        attachmentCount = item.attachments.size,
         onTakePhoto = actions.onCamera,
         onPickPhotos = actions.onPhotos,
         onPickFiles = actions.onFiles,
@@ -947,114 +976,107 @@ internal fun ReplyAttachmentStrip(item: QuestionComposerItem, actions: ReplyAtta
 }
 
 @Composable
-private fun CompactAttachmentToolbar(
+private fun CompactAttachmentMenuTrigger(
     enabled: Boolean,
+    attachmentCount: Int,
     onTakePhoto: () -> Unit,
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isAccessibilityScale = LocalDensity.current.fontScale >= AskHumanColumns.accessibilityFontScaleThreshold
-    if (isAccessibilityScale) {
-        FlowChipRow(
-            modifier = modifier.fillMaxWidth(),
-            horizontalSpacing = 8.dp,
-            verticalSpacing = 8.dp,
-        ) {
-            CompactAttachmentPill(
-                icon = Icons.Rounded.PhotoCamera,
-                label = stringResource(DesignR.string.take_photo),
-                enabled = enabled,
-                onClick = onTakePhoto,
-            )
-            CompactAttachmentPill(
-                icon = Icons.Rounded.PhotoLibrary,
-                label = stringResource(DesignR.string.photo_library),
-                enabled = enabled,
-                onClick = onPickPhotos,
-            )
-            CompactAttachmentPill(
-                icon = Icons.Rounded.AttachFile,
-                label = stringResource(DesignR.string.choose_file),
-                enabled = enabled,
-                onClick = onPickFiles,
-            )
-        }
-    } else {
-        Row(
-            modifier = modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CompactAttachmentPill(
-                icon = Icons.Rounded.PhotoCamera,
-                label = stringResource(DesignR.string.take_photo),
-                enabled = enabled,
-                onClick = onTakePhoto,
-                modifier = Modifier.weight(1f),
-            )
-            CompactAttachmentPill(
-                icon = Icons.Rounded.PhotoLibrary,
-                label = stringResource(DesignR.string.photo_library),
-                enabled = enabled,
-                onClick = onPickPhotos,
-                modifier = Modifier.weight(1f),
-            )
-            CompactAttachmentPill(
-                icon = Icons.Rounded.AttachFile,
-                label = stringResource(DesignR.string.choose_file),
-                enabled = enabled,
-                onClick = onPickFiles,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompactAttachmentPill(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
     val colors = AskHumanTheme.colors
     val haptic = LocalHapticFeedback.current
+    var menuExpanded by remember { mutableStateOf(false) }
     val contentAlpha = if (enabled) 1f else 0.42f
-    Row(
-        modifier = modifier
-            .height(34.dp)
-            .clip(CircleShape)
-            .background(colors.secondaryBackground, CircleShape)
-            .clickable(
+    val photosLabel = stringResource(DesignR.string.photo_library)
+    val cameraLabel = stringResource(DesignR.string.take_photo)
+    val filesLabel = stringResource(DesignR.string.choose_file)
+
+    val menuItems = remember(photosLabel, cameraLabel, filesLabel, enabled) {
+        listOf(
+            AHComposerMenuItem(
+                label = photosLabel,
+                icon = Icons.Rounded.PhotoLibrary,
                 enabled = enabled,
-                role = Role.Button,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                },
-            )
-            .padding(horizontal = 10.dp),
+                onClick = onPickPhotos,
+            ),
+            AHComposerMenuItem(
+                label = cameraLabel,
+                icon = Icons.Rounded.PhotoCamera,
+                enabled = enabled,
+                onClick = onTakePhoto,
+            ),
+            AHComposerMenuItem(
+                label = filesLabel,
+                icon = Icons.Rounded.AttachFile,
+                enabled = enabled,
+                onClick = onPickFiles,
+            ),
+        )
+    }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.accent.copy(alpha = 0.92f * contentAlpha),
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = label,
-            color = colors.foreground.copy(alpha = contentAlpha),
-            fontSize = 12.sp,
-            lineHeight = 15.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
+        AHAnchoredComposerMenu(
+            expanded = menuExpanded && enabled,
+            onDismiss = { menuExpanded = false },
+            items = menuItems,
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (menuExpanded) colors.accent.copy(alpha = 0.14f) else colors.secondaryBackground,
+                        CircleShape,
+                    )
+                    .border(
+                        width = 0.5.dp,
+                        color = if (menuExpanded) colors.accent.copy(alpha = 0.35f) else colors.hairline,
+                        shape = CircleShape,
+                    )
+                    .clickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            menuExpanded = !menuExpanded
+                        },
+                    )
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    tint = colors.accent.copy(alpha = 0.92f * contentAlpha),
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    text = stringResource(DesignR.string.attachments),
+                    color = colors.foreground.copy(alpha = contentAlpha),
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (attachmentCount > 0) {
+                    Text(
+                        text = attachmentCount.toString(),
+                        color = colors.accent.copy(alpha = contentAlpha),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1376,6 +1398,8 @@ internal fun ConfirmRequestContent(
                 RequestInsetTextField(
                     value = inputText,
                     enabled = enabled,
+                    fieldKey = "confirm-input",
+                    maxLength = inputSpec.maxChars.takeIf { it > 0 },
                     onValueChange = { next ->
                         if (inputSpec.maxChars <= 0 || next.length <= inputSpec.maxChars) {
                             onInputChange(next)
@@ -1384,6 +1408,7 @@ internal fun ConfirmRequestContent(
                     placeholder = inputSpec.placeholder,
                     minLines = 2,
                     maxLines = 6,
+                    extraBottomReveal = 24.dp,
                     onFocusChanged = onTypingChanged,
                 )
             }
@@ -1486,6 +1511,10 @@ internal fun AnnotationEditorDialog(
 ) {
     val colors = AskHumanTheme.colors
     var note by remember(quote, initialNote) { mutableStateOf(initialNote) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(quote, initialNote) {
+        runCatching { focusRequester.requestFocus() }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1518,7 +1547,9 @@ internal fun AnnotationEditorDialog(
                     placeholder = { Text(stringResource(DesignR.string.add_a_note_optional)) },
                     minLines = 2,
                     maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
                 )
                 Text(
                     text = "${note.length}/$MAX_NOTE_CHARS",

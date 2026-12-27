@@ -107,6 +107,8 @@ import com.naituw.humaninloop.design.FindBar
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.SessionMarkDisplay
+import com.naituw.humaninloop.design.dismissKeyboardOnTapOutside
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
 import com.naituw.humaninloop.engine.AppStore
@@ -1360,7 +1362,8 @@ private fun RequestDetailPageContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .dismissKeyboardOnTapOutside(),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (showFind) {
@@ -1418,6 +1421,7 @@ private fun RequestDetailPageContent(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .dismissKeyboardOnUserDrag()
                                     .alpha(if (endedBanner != null) 0.6f else 1f),
                             ) {
                                 // 1. Upward pull-for-history header & earlier exchanges
@@ -1530,6 +1534,8 @@ private fun RequestDetailPageContent(
                                                     onValueChange = { text ->
                                                         if (text.length <= Wire.MAX_ANSWER_TEXT_CHARS) draft.changeItem(0) { it.copy(text = text) }
                                                     },
+                                                    fieldKey = "note-${primaryItem.id}",
+                                                    maxLength = Wire.MAX_ANSWER_TEXT_CHARS,
                                                     enabled = actions.enabled,
                                                     placeholder = stringResource(DesignR.string.reply_to_this_note),
                                                     modifier = Modifier.semantics { testTag = "note-input-${primaryItem.requestId}" },

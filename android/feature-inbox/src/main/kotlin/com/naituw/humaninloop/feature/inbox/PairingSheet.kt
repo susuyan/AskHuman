@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -87,6 +89,8 @@ import com.naituw.humaninloop.design.AskHumanTextStyles
 import com.naituw.humaninloop.design.AskHumanTheme
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
+import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
+import com.naituw.humaninloop.design.imeAwareNavigationBarsPadding
 import com.naituw.humaninloop.engine.PairingFailure
 import com.naituw.humaninloop.engine.PairingStage
 import com.naituw.humaninloop.engine.PairingState
@@ -170,13 +174,16 @@ fun PairingSheet(
         sheetGesturesEnabled = !active,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !active),
         containerColor = colors.groupedBackground,
+        contentWindowInsets = { WindowInsets(0) },
         modifier = modifier.semantics { testTag = "pairing-sheet" },
     ) {
         ReadableWidthContainer {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding(),
+                    .imePadding()
+                    .imeAwareNavigationBarsPadding()
+                    .dismissKeyboardOnUserDrag(),
             ) {
                 // Sheet header
                 Row(

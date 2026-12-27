@@ -95,6 +95,8 @@ import com.naituw.humaninloop.design.LinkPromptDialog
 import com.naituw.humaninloop.design.LinkPromptTarget
 import com.naituw.humaninloop.design.LocalFloatingTabBarInset
 import com.naituw.humaninloop.design.SentPill
+import com.naituw.humaninloop.design.imeAwareNavigationBarsPadding
+import com.naituw.humaninloop.design.rememberIsImeVisible
 import com.naituw.humaninloop.engine.projectRequestPages
 import com.naituw.humaninloop.design.formatTabBadgeCount
 import com.naituw.humaninloop.design.linkPromptTargetFor
@@ -618,13 +620,14 @@ fun AskHumanApp(
                     (currentTab == AppTab.HISTORY && isHistoryDetailOpen) ||
                     (currentTab == AppTab.MACS && macsDetailTarget != null)
                 )
-            val showFloatingTabBar = !useRail && !isCompactDetailOpen
+            val imeVisible by rememberIsImeVisible()
+            val showFloatingTabBar = !useRail && !isCompactDetailOpen && !imeVisible
             val floatingBarInset = if (showFloatingTabBar) {
                 FloatingPillTabBarDefaults.OverlayClearance
             } else {
                 0.dp
             }
-            val showRootAwayStrip = !isCompactDetailOpen && engine.awayOverview.isGlobal
+            val showRootAwayStrip = !isCompactDetailOpen && !imeVisible && engine.awayOverview.isGlobal
 
             // Tiled layouts measure the strip as a sibling of both panes. Only compact
             // layouts overlay content and need the measured height added to scroll padding.
@@ -856,7 +859,7 @@ fun AskHumanApp(
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (layoutMode == AdaptiveLayoutMode.Tiled) {
-                            Column(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = floatingBarInset)) {
+                            Column(Modifier.fillMaxSize().imeAwareNavigationBarsPadding().padding(bottom = floatingBarInset)) {
                                 tabContent(Modifier.weight(1f).fillMaxWidth())
                                 if (showRootAwayStrip) {
                                     InboxAwayStrip(away = engine.awayOverview, backend = backend)

@@ -84,8 +84,10 @@ import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.naituw.humaninloop.design.AHAnchoredComposerMenu
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerMenuItem
 import com.naituw.humaninloop.design.AHFrostedBottomBar
 import com.naituw.humaninloop.design.AHGlassIconButton
 import com.naituw.humaninloop.design.AHInsetDivider
@@ -438,61 +440,55 @@ internal fun SmartSendBar(
                     AnswerDirectiveChoice.Kind.MUTE -> colors.danger
                     null -> colors.accent
                 }
-                Box {
+                val awayModeLabel = stringResource(DesignR.string.away_mode)
+                val stopLabel = stringResource(DesignR.string.stop_using_askhuman)
+                val directiveMenuItems = remember(quickReplies, supportsAwayDirective, awayModeLabel, stopLabel, colors) {
+                    buildList {
+                        quickReplies.forEach { reply ->
+                            add(
+                                AHComposerMenuItem(
+                                    label = reply,
+                                    icon = Icons.Rounded.ChatBubbleOutline,
+                                    iconTint = colors.secondaryForeground,
+                                    onClick = { onQuickReply(reply) },
+                                ),
+                            )
+                        }
+                        if (supportsAwayDirective) {
+                            add(
+                                AHComposerMenuItem(
+                                    label = awayModeLabel,
+                                    icon = Icons.Rounded.DarkMode,
+                                    iconTint = colors.awayTint,
+                                    dividerBefore = quickReplies.isNotEmpty(),
+                                    onClick = { onSelectDirective(AnswerDirectiveChoice.Away) },
+                                ),
+                            )
+                            add(
+                                AHComposerMenuItem(
+                                    label = stopLabel,
+                                    icon = Icons.Rounded.NotificationsOff,
+                                    iconTint = colors.danger,
+                                    onClick = { onSelectDirective(AnswerDirectiveChoice.Mute) },
+                                ),
+                            )
+                        }
+                    }
+                }
+                AHAnchoredComposerMenu(
+                    expanded = directiveMenuOpen && canUseMenu,
+                    onDismiss = { setMenu(false) },
+                    items = directiveMenuItems,
+                ) {
                     AHGlassIconButton(
                         icon = directiveIcon,
                         contentDescription = stringResource(DesignR.string.quick_replies),
                         active = directive != null || directiveMenuOpen,
                         activeTint = directiveActiveTint,
                         enabled = canUseMenu,
-                        onClick = { setMenu(true) },
+                        onClick = { setMenu(!directiveMenuOpen) },
                         modifier = Modifier.semantics { testTag = "directive-menu-button" },
                     )
-                    DropdownMenu(
-                        expanded = directiveMenuOpen && canUseMenu,
-                        onDismissRequest = { setMenu(false) },
-                    ) {
-                        if (quickReplies.isNotEmpty()) {
-                            quickReplies.forEach { reply ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = reply,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                    onClick = {
-                                        setMenu(false)
-                                        onQuickReply(reply)
-                                    },
-                                )
-                            }
-                            if (supportsAwayDirective) HorizontalDivider()
-                        }
-                        if (supportsAwayDirective) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(DesignR.string.away_mode)) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = colors.awayTint)
-                                },
-                                onClick = {
-                                    setMenu(false)
-                                    onSelectDirective(AnswerDirectiveChoice.Away)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(DesignR.string.stop_using_askhuman)) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = colors.danger)
-                                },
-                                onClick = {
-                                    setMenu(false)
-                                    onSelectDirective(AnswerDirectiveChoice.Mute)
-                                },
-                            )
-                        }
-                    }
                 }
             }
 
@@ -710,8 +706,11 @@ private fun DirectivePanel(
             RequestInsetTextField(
                 value = directive.note,
                 onValueChange = { if (it.length <= AwayNote.MAX_CHARS) onUpdate(directive.copy(note = it)) },
+                fieldKey = "directive-away-note",
+                maxLength = AwayNote.MAX_CHARS,
                 placeholder = stringResource(DesignR.string.add_a_note_optional),
                 singleLine = true,
+                extraBottomReveal = 12.dp,
                 onFocusChanged = onTypingChanged,
             )
             Text(
@@ -985,9 +984,12 @@ internal fun InlineTodoPickCard(
                         RequestInsetTextField(
                             value = newTodoText,
                             onValueChange = { if (it.length <= 4000) newTodoText = it },
+                            fieldKey = "inline-todo-add",
+                            maxLength = 4000,
                             placeholder = stringResource(DesignR.string.add_todo),
                             minLines = 1,
                             maxLines = 4,
+                            extraBottomReveal = 56.dp,
                             onFocusChanged = onTypingChanged,
                         )
                         Row(
