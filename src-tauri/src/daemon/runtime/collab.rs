@@ -5,10 +5,10 @@ use super::{
 };
 use crate::agents::collab::{
     supervision::{
-        format_inbox_pointer, ChildNotice, ClosedReason, NoticeKind, PointerItem, Routing, Session,
-        SupervisorNoticesCheckpoint, INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
+        format_inbox_pointer, AskProgress, ChildNotice, ClosedReason, NoticeKind, PointerItem,
+        Routing, Session, SupervisorNoticesCheckpoint, INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
     },
-    ReplyQuestionAnswer,
+    ActivityKind, ReplyQuestionAnswer,
 };
 use crate::agents::messenger::{DeliveryOutcome, EffectiveState, Transport};
 use crate::agents::{
@@ -1304,6 +1304,17 @@ fn check_send(q: Quiescence, no_wake: bool, idle_only: bool) -> Result<bool, &'s
     }
 }
 
+fn send_turn_id(r: &Value, wake: bool, dry_run: bool) -> Option<&str> {
+    if wake {
+        None
+    } else if dry_run {
+        agent_control::native_active_turn_id(r)
+    } else {
+        // The gate compares registry identities, including a turn assigned by Rex.
+        r["activeTurnId"].as_str()
+    }
+}
+
 async fn send(
     state: &Arc<ServerState>,
     cfg: &AppConfig,
@@ -1344,8 +1355,10 @@ async fn send(
         return Ok(error("waitingHuman"));
     }
     let target = format!("{}:{id}", kind.as_str());
+    let expected_turn_id = send_turn_id(r, wake, dry_run);
     if dry_run {
-        let plan = agent_control::plan_send_dry_run(&messenger, &sender, id).await;
+        let plan =
+            agent_control::plan_send_dry_run(&messenger, &sender, id, expected_turn_id).await;
         let can_deliver = plan.is_ok();
         return Ok(
             json!({"ok":true,"dryRun":true,"target":target,"sender":sender,"quiescence":q.as_str(),
@@ -1438,11 +1451,22 @@ async fn send(
         }
     }
     // Approval remains cancellable. Once authorized, finish the receipt and audit even on EOF.
+    let expected_turn_id = expected_turn_id.map(str::to_owned);
+    let expected_turn_gen = (!wake).then(|| r["turnGen"].as_u64()).flatten();
     let state = Arc::clone(state);
     tokio::spawn(async move {
         let gate = state.agent_controls.send_gate.lock().await;
-        let outcome =
-            agent_control::deliver_agent_message(&state, &request, messenger.state, gate).await;
+        let outcome = agent_control::deliver_agent_message(
+            &state,
+            &request,
+            messenger.state,
+            agent_control::ExpectedTurn {
+                id: expected_turn_id.as_deref(),
+                gen: expected_turn_gen,
+            },
+            gate,
+        )
+        .await;
         let hook_queued = matches!(outcome, DeliveryOutcome::HookQueued { .. });
         let mut result = agent_control::console_receipt(outcome, lang);
         let accepted = result["status"] == "accepted";
@@ -2351,6 +2375,25 @@ pub(super) fn register_ask(
     restoring: bool,
 ) -> anyhow::Result<Registration> {
     let store = &state.collab_supervision;
+    let child = task_session(&task);
+    // Antigravity hooks omit tools. Read the transcript before taking the routing lock.
+    let transcript = match &child {
+        Some((AgentKind::Antigravity, sid))
+            if !task.r#async
+                && !task.whats_next
+                && state
+                    .agents
+                    .supervisor_of(AgentKind::Antigravity, sid)
+                    .is_some() =>
+        {
+            let path = state
+                .agents
+                .active_record(AgentKind::Antigravity, sid)
+                .and_then(|r| r.transcript_path);
+            crate::agents::activity::antigravity_session_progress(sid, path.as_deref())
+        }
+        _ => None,
+    };
     let _routing = store.routing.lock().unwrap();
     let mut supervisor = if task.r#async {
         None
@@ -2372,12 +2415,30 @@ pub(super) fn register_ask(
             supervisor = None;
         }
     }
-    if let Some(child) = task_session(&task) {
+    if let Some(child) = child {
         if !task.r#async {
             revoke_approval(state, child.0, &child.1);
         }
         if let Some(sup) = &supervisor {
-            if let Some(reason) = store.guard(&child, task.whats_next, &state.activity_timeline) {
+            let timeline = &state.activity_timeline;
+            let progress = match transcript {
+                Some(p) => AskProgress::Transcript {
+                    earliest_step: p.earliest_step,
+                    latest_step: p.latest_step,
+                    latest_non_askhuman_tool_step: p.latest_non_askhuman_tool_step,
+                },
+                None if child.0 == AgentKind::Antigravity
+                    && !task.whats_next
+                    && !timeline
+                        .recent(child.0, &child.1, 20)
+                        .iter()
+                        .any(|e| e.kind == ActivityKind::Tool) =>
+                {
+                    AskProgress::Unavailable
+                }
+                None => AskProgress::Timeline,
+            };
+            if let Some(reason) = store.guard(&child, task.whats_next, timeline, progress) {
                 note = Some(format!("[AskHuman · {}] {reason}", supervisor_label(sup)));
                 supervisor = None;
             }
@@ -2699,7 +2760,12 @@ fn deliver_pointer(state: &Arc<ServerState>, routing: &mut Routing, sup: &Sessio
         return;
     };
     routing.enqueued(sup);
-    match wake_eligibility(state, sup) {
+    let eligibility = if routing.is_stop_held(sup) {
+        Err("stopHeld")
+    } else {
+        wake_eligibility(state, sup)
+    };
+    match eligibility {
         Ok(_) => start_wake(state, routing, sup, "enqueue"),
         Err(reason) => super::log(&format!(
             "collab wake: trigger=enqueue sup={}:{} items={items} skipped={reason}",
@@ -2739,7 +2805,10 @@ fn wake_if_idle(
     sup: &Session,
     trigger: &'static str,
 ) {
-    if state.interject.has_tagged_notice(&sup.1, INBOX_TAG) && wake_state(state, sup).is_some() {
+    if !routing.is_stop_held(sup)
+        && state.interject.has_tagged_notice(&sup.1, INBOX_TAG)
+        && wake_state(state, sup).is_some()
+    {
         start_wake(state, routing, sup, trigger);
     }
 }
@@ -2897,8 +2966,14 @@ async fn deliver_idle_wake(
     // Leave the pointer revocable while another send owns the gate.
     let gate = state.agent_controls.send_gate.lock().await;
     let wake = take_wake(state, sup)?;
-    let outcome =
-        agent_control::deliver_agent_message(state, &wake.request, wake.expected, gate).await;
+    let outcome = agent_control::deliver_agent_message(
+        state,
+        &wake.request,
+        wake.expected,
+        agent_control::ExpectedTurn::default(),
+        gate,
+    )
+    .await;
     Some((wake, outcome))
 }
 
@@ -2984,6 +3059,7 @@ pub(super) fn defer_stop(state: &ServerState, task: &TaskRequest) -> bool {
     let Some(session) = task_session(task) else {
         return false;
     };
+    let _routing = state.collab_supervision.routing.lock().unwrap();
     state.config.lock().unwrap().agent_collaboration.enabled
         && (active_supervisor(state, &session).is_some()
             || has_working_children(state, &session.1)
@@ -2991,24 +3067,135 @@ pub(super) fn defer_stop(state: &ServerState, task: &TaskRequest) -> bool {
 }
 
 pub(super) async fn stop_decision(state: &Arc<ServerState>, task: &TaskRequest) -> String {
+    stop_decision_with(state, task, &agent_control::LiveChats).await
+}
+
+struct StopHoldGuard {
+    state: Arc<ServerState>,
+    session: Session,
+    started: Instant,
+    released: bool,
+    outcome: Option<&'static str>,
+}
+
+impl StopHoldGuard {
+    fn release(&mut self, routing: &mut Routing, outcome: &'static str) {
+        routing.end_stop_hold(&self.session);
+        self.released = true;
+        self.outcome = Some(outcome);
+    }
+}
+
+impl Drop for StopHoldGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.state
+                .collab_supervision
+                .routing
+                .lock()
+                .unwrap()
+                .end_stop_hold(&self.session);
+        }
+        super::log(&format!(
+            "collab stop: released sup={}:{} outcome={} elapsed={}ms",
+            self.session.0.as_str(),
+            short_id(&self.session.1),
+            self.outcome.unwrap_or("disconnected"),
+            self.started.elapsed().as_millis()
+        ));
+    }
+}
+
+async fn stop_decision_with(
+    state: &Arc<ServerState>,
+    task: &TaskRequest,
+    chats: &impl agent_control::NativeChat,
+) -> String {
     let session = task_session(task).unwrap();
+    let cancel = || json!({"action":"cancel"}).to_string();
+    let immediate = |routing: &mut Routing| {
+        if !state.config.lock().unwrap().agent_collaboration.enabled {
+            return Some(("disabled", cancel()));
+        }
+        let items = pointer_items(state, &session);
+        if items.is_empty() {
+            return None;
+        }
+        remove_pointer(state, routing, &session);
+        Some((
+            "answer",
+            json!({"action":"answer","answers":[{"user_input":format_inbox_pointer(&items)}]})
+                .to_string(),
+        ))
+    };
+    let active = || state.agents.has_active_session(session.0, &session.1);
+    let working_children = {
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        if let Some((_, response)) = immediate(&mut routing) {
+            return response;
+        }
+        let count = state
+            .agents
+            .working_supervised_children_of(&session.1)
+            .len();
+        if count == 0 || !active() {
+            return cancel();
+        }
+        count
+    };
+
+    // Native discovery must run outside routing. Recheck the inbox after the probe.
+    let wake = agent_control::can_wake_when_idle(state, session.0, &session.1, chats);
+    let reason = match wake {
+        Ok(transport) => {
+            let mut routing = state.collab_supervision.routing.lock().unwrap();
+            if let Some((_, response)) = immediate(&mut routing) {
+                return response;
+            }
+            drop(routing);
+            super::log(&format!(
+                "collab stop: released sup={}:{} children={working_children} mode=idleWake wake={}",
+                session.0.as_str(),
+                short_id(&session.1),
+                transport.name()
+            ));
+            return cancel();
+        }
+        Err(reason) => reason,
+    };
+
+    let mut hold: Option<StopHoldGuard> = None;
     loop {
         let changed = state.collab_notify.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
         {
             let mut routing = state.collab_supervision.routing.lock().unwrap();
-            if !state.config.lock().unwrap().agent_collaboration.enabled {
-                return json!({"action":"cancel"}).to_string();
+            let decision = immediate(&mut routing).or_else(|| {
+                (!has_working_children(state, &session.1) || !active())
+                    .then(|| ("cancel", cancel()))
+            });
+            if let Some((outcome, response)) = decision {
+                if let Some(guard) = &mut hold {
+                    guard.release(&mut routing, outcome);
+                }
+                return response;
             }
-            let items = pointer_items(state, &session);
-            if !items.is_empty() {
-                remove_pointer(state, &mut routing, &session);
-                return json!({"action":"answer","answers":[{"user_input":format_inbox_pointer(&items)}]}).to_string();
-            }
-            if !has_working_children(state, &session.1)
-                || !state.agents.has_active_session(session.0, &session.1)
-            {
-                return json!({"action":"cancel"}).to_string();
-            }
+            hold.get_or_insert_with(|| {
+                routing.begin_stop_hold(&session);
+                super::log(&format!(
+                    "collab stop: holding sup={}:{} children={working_children} reason={reason}",
+                    session.0.as_str(),
+                    short_id(&session.1)
+                ));
+                StopHoldGuard {
+                    state: state.clone(),
+                    session: session.clone(),
+                    started: Instant::now(),
+                    released: false,
+                    outcome: None,
+                }
+            });
         }
         changed.await;
     }
@@ -3160,8 +3347,18 @@ pub(super) fn observe_lifecycle(
 
 fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool) -> bool {
     let mut routing = state.collab_supervision.routing.lock().unwrap();
+    turn_ended_under_routing(state, &mut routing, kind, id, failed)
+}
+
+pub(super) fn turn_ended_under_routing(
+    state: &Arc<ServerState>,
+    routing: &mut Routing,
+    kind: AgentKind,
+    id: &str,
+    failed: bool,
+) -> bool {
     let child = (kind, id.to_owned());
-    wake_if_idle(state, &mut routing, &child, "turnEnd");
+    wake_if_idle(state, routing, &child, "turnEnd");
     let Some(sup) = active_supervisor(state, &child) else {
         return false;
     };
@@ -3191,7 +3388,7 @@ fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool)
             &summary,
         );
         state.collab_supervision.push_notice(&sup, notice);
-        deliver_pointer(state, &mut routing, &sup);
+        deliver_pointer(state, routing, &sup);
         notify(state);
     }
     true
@@ -4231,6 +4428,7 @@ fn assign_supervisor(
         Ok(changed) => changed,
     };
     if changed {
+        state.collab_supervision.reset_child(&child);
         state.close_coord.invalidate_probe(child.0, &child.1);
         if let Some(previous) = old {
             state
@@ -4948,6 +5146,81 @@ mod tests {
     }
 
     #[test]
+    fn default_working_codex_send_and_dry_run_pin_the_same_native_turn() {
+        let mut row = json!({"kind":"codex","state":"working","activeTurnId":"turn-A"});
+        let wake = check_send(Quiescence::Working, false, false).unwrap();
+        assert_eq!(send_turn_id(&row, wake, true), Some("turn-A"));
+        assert_eq!(send_turn_id(&row, wake, false), Some("turn-A"));
+        row["syntheticTurnId"] = json!(true);
+        assert_eq!(send_turn_id(&row, wake, true), None);
+        assert_eq!(send_turn_id(&row, wake, false), Some("turn-A"));
+    }
+
+    #[tokio::test]
+    async fn a_working_send_cannot_steer_a_turn_replaced_while_waiting_for_the_gate() {
+        check_turn_replaced_at_gate(Some("turn-A"), Some("turn-B")).await;
+        check_turn_replaced_at_gate(None, None).await;
+    }
+
+    async fn check_turn_replaced_at_gate(first: Option<&str>, second: Option<&str>) {
+        use crate::agents::result::Observation;
+        use crate::integrations::rex_terminal::fake;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let start = |id: Option<&str>| {
+            state.agents.apply_observed(
+                AgentKind::Codex,
+                LifecycleEvent::TurnStart,
+                "s",
+                Some(4242),
+                None,
+                0,
+                Some(&Observation {
+                    turn_id: id.map(str::to_owned),
+                    ..Observation::default()
+                }),
+            );
+        };
+        start(first);
+        state.agents.set_terminal_for_test("s", "rex");
+        let rex = fake::install(None);
+        let cfg = AppConfig::default();
+        let snapshot = state.agents.snapshot();
+        assert_eq!(snapshot[0]["activeTurnId"].as_str(), first);
+        assert_eq!(snapshot[0]["turnGen"], 1);
+        let action = CollabAction::Send {
+            target: "s".into(),
+            message: "hello".into(),
+            attachments: vec![],
+            no_wake: false,
+            idle_only: false,
+            dry_run: false,
+        };
+        let gate = state.agent_controls.send_gate.lock().await;
+        let mut sending = Box::pin(send(
+            &state,
+            &cfg,
+            &VerifiedCaller::HumanScript,
+            &snapshot[0],
+            action,
+        ));
+        assert!(futures_util::poll!(&mut sending).is_pending());
+        start(second);
+        let live = state.agents.snapshot();
+        assert_eq!(live[0]["activeTurnId"].as_str(), second);
+        assert_eq!(live[0]["turnGen"], 2);
+        drop(gate);
+
+        let result = sending.await.unwrap();
+        assert_eq!(result["code"], "notWorking");
+        let id = result["operationId"].as_str().unwrap();
+        assert!(state.agent_controls.existing(id).unwrap().is_none());
+        assert!(rex.typed().is_empty());
+        assert_eq!(state.interject.pending_count("s"), 0);
+    }
+
+    #[test]
     fn send_modes_protect_paused_and_terminal_sessions() {
         use Quiescence::*;
         for q in [Idle, Failed] {
@@ -5266,6 +5539,10 @@ mod supervision_tests {
     const SID: &str = "supervisor-123";
 
     fn fixture(dir: &std::path::Path) -> Arc<ServerState> {
+        supervised_fixture(dir, PARENT)
+    }
+
+    fn supervised_fixture(dir: &std::path::Path, parent: AgentKind) -> Arc<ServerState> {
         let state = super::super::test_state(dir);
         {
             let mut cfg = state.config.lock().unwrap();
@@ -5273,10 +5550,10 @@ mod supervision_tests {
             cfg.agent_collaboration.enabled = true;
         }
         state.draining.store(false, Ordering::SeqCst);
-        state.agents.upsert_working(PARENT, SID, None, None);
+        state.agents.upsert_working(parent, SID, None, None);
         for id in ["first", "second"] {
             state.agents.upsert_working(CHILD, id, None, None);
-            state.agents.set_supervisor(CHILD, id, PARENT, SID).unwrap();
+            state.agents.set_supervisor(CHILD, id, parent, SID).unwrap();
         }
         state
     }
@@ -5510,10 +5787,113 @@ mod supervision_tests {
     }
 
     #[tokio::test]
+    async fn antigravity_asks_use_transcript_progress_and_fail_open_without_it() {
+        use crate::agents::collab::supervision::STALL_LIMIT;
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let kind = AgentKind::Antigravity;
+        let sid = uuid::Uuid::new_v4().to_string();
+        state.agents.upsert_working(kind, &sid, None, None);
+        state
+            .agents
+            .set_supervisor(kind, &sid, PARENT, SID)
+            .unwrap();
+        let ask = || {
+            let mut req = task(&sid, false);
+            req.agent_kind = Some(kind.as_str().into());
+            submit(&state, req)
+        };
+        for _ in 0..7 {
+            assert!(ask().2);
+        }
+
+        state.activity_timeline.record(
+            kind,
+            &sid,
+            crate::agents::LifecycleEvent::Activity,
+            Some(&crate::ipc::ToolReport {
+                phase: crate::ipc::ToolPhase::Pre,
+                name: "Read".into(),
+                object: Some("main.rs".into()),
+            }),
+            false,
+            1,
+        );
+        for _ in 0..5 {
+            assert!(ask().2);
+        }
+        assert!(!ask().2);
+
+        let path = dir
+            .path()
+            .join("antigravity-acp/brain")
+            .join(&sid)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::File::create(&path).unwrap();
+        state
+            .agents
+            .set_transcript_path(kind, &sid, path.to_string_lossy().into_owned());
+        for i in 1..=11 {
+            let call = if i == 6 {
+                json!({"name":"view_file"})
+            } else if i % 2 == 0 {
+                json!({"name":"run_command","args":{"CommandLine":"env FOO=1 AskHuman ask"}})
+            } else {
+                json!({"name":"call_mcp_tool","args":{"ServerName":"AskHuman"}})
+            };
+            let step = json!({"step_index":i,"type":"PLANNER_RESPONSE","tool_calls":[call]});
+            writeln!(file, "{step}").unwrap();
+            let (entry, _, supervised) = ask();
+            assert_eq!(supervised, i < 11, "step {i}");
+            if !supervised {
+                assert!(entry
+                    .escalation_note
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .ends_with(STALL_LIMIT));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn adoption_resets_both_guards_and_preserves_pending_request_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let child = (CHILD, "first".to_owned());
+        let store = &state.collab_supervision;
+        for _ in 0..4 {
+            assert!(submit(&state, task("first", false)).2);
+        }
+        let (entry, _rx, supervised) = submit(&state, task("first", false));
+        assert!(supervised);
+        let generation = store.request_gen(&entry.request_id).unwrap();
+        store.rework(&child, "fix");
+        assert_eq!(
+            gui_adopt_session(&state, CHILD, "first", CHILD, "second")["changed"],
+            true
+        );
+        assert_eq!(store.rounds(&child), 0);
+        assert_eq!(store.request_gen(&entry.request_id), Some(generation));
+        assert_eq!(
+            *entry.supervised_by.lock().unwrap(),
+            Some((CHILD, "second".into()))
+        );
+        for _ in 0..5 {
+            assert!(submit(&state, task("first", false)).2);
+        }
+        assert!(!submit(&state, task("first", false)).2);
+    }
+
+    #[tokio::test]
     async fn human_resolution_resets_stalled_asks_only_after_an_answer() {
         let dir = tempfile::tempdir().unwrap();
         let state = fixture(dir.path());
-        for _ in 0..2 {
+        for _ in 0..5 {
             let (entry, _, supervised) = submit(&state, task("first", false));
             assert!(supervised);
             assert_eq!(
@@ -6173,13 +6553,228 @@ mod supervision_tests {
         assert!(routing.lock().unwrap().retries.is_empty());
     }
 
+    fn supervisor_stop(kind: AgentKind) -> TaskRequest {
+        let mut stop = task(SID, false);
+        stop.agent_kind = Some(kind.as_str().into());
+        stop.stop_confirmation = true;
+        stop
+    }
+
+    #[tokio::test]
+    async fn wakeable_stop_releases_or_answers_immediately_while_children_work() {
+        use futures_util::FutureExt;
+        let chats = agent_control::tests::wake_chats();
+        for kind in [AgentKind::Antigravity, AgentKind::Codex] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = supervised_fixture(dir.path(), kind);
+            let sup = (kind, SID.to_owned());
+            let stop = supervisor_stop(kind);
+            assert!(defer_stop(&state, &stop));
+            let decide = || {
+                stop_decision_with(&state, &stop, &chats)
+                    .now_or_never()
+                    .unwrap()
+            };
+            assert_eq!(decide(), json!({"action":"cancel"}).to_string());
+            assert!(!state
+                .collab_supervision
+                .routing
+                .lock()
+                .unwrap()
+                .is_stop_held(&sup));
+            let row = json!({"kind":kind,"sessionId":SID,"state":"working"});
+            assert_eq!(quiescence(&state, &row), Quiescence::WaitingChildren);
+
+            assert!(child_note(&state, &task("first", false), "note"));
+            assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+            let pointer = format_inbox_pointer(&pointer_items(&state, &sup));
+            assert_eq!(
+                serde_json::from_str::<Value>(&decide()).unwrap(),
+                json!({"action":"answer","answers":[{"user_input":pointer}]})
+            );
+            assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_end_wakes_a_pointer_queued_after_stop_while_children_work() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let kind = AgentKind::Antigravity;
+        let state = supervised_fixture(dir.path(), kind);
+        let sup = (kind, SID.to_owned());
+        let stop = supervisor_stop(kind);
+        let chats = agent_control::tests::wake_chats();
+        assert_eq!(
+            stop_decision_with(&state, &stop, &chats)
+                .now_or_never()
+                .unwrap(),
+            json!({"action":"cancel"}).to_string()
+        );
+        let _gate = state.agent_controls.send_gate.lock().await;
+        let in_flight = || {
+            state
+                .collab_supervision
+                .routing
+                .lock()
+                .unwrap()
+                .in_flight
+                .contains(&sup)
+        };
+        assert!(child_note(&state, &task("first", false), "late"));
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert!(!in_flight());
+        state.agents.force_idle(SID);
+        observe_lifecycle(
+            &state,
+            kind,
+            SID,
+            crate::agents::LifecycleEvent::TurnEnd,
+            false,
+        );
+        let row = json!({"kind":kind,"sessionId":SID,"state":"idle"});
+        assert_eq!(quiescence(&state, &row), Quiescence::WaitingChildren);
+        assert!(in_flight());
+    }
+
+    #[tokio::test]
+    async fn fallback_stop_holds_are_counted_and_released_on_disconnect_and_answer() {
+        use futures_util::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let stop = supervisor_stop(PARENT);
+        let chats = agent_control::tests::wake_chats();
+        let held = || {
+            state
+                .collab_supervision
+                .routing
+                .lock()
+                .unwrap()
+                .is_stop_held(&sup)
+        };
+        let hold = || Box::pin(stop_decision_with(&state, &stop, &chats));
+        let mut disconnected = hold();
+        assert!(disconnected.as_mut().now_or_never().is_none());
+        assert!(held());
+        drop(disconnected);
+        assert!(!held());
+
+        let mut waiting = hold();
+        let mut other = hold();
+        assert!(waiting.as_mut().now_or_never().is_none());
+        assert!(other.as_mut().now_or_never().is_none());
+        drop(other);
+        assert!(held());
+        state.agents.force_idle(SID);
+        assert!(child_note(&state, &task("first", false), "held-note"));
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+        observe_lifecycle(
+            &state,
+            PARENT,
+            SID,
+            crate::agents::LifecycleEvent::TurnEnd,
+            false,
+        );
+        assert!(!state
+            .collab_supervision
+            .routing
+            .lock()
+            .unwrap()
+            .in_flight
+            .contains(&sup));
+        let answer: Value = serde_json::from_str(&waiting.now_or_never().unwrap()).unwrap();
+        assert_eq!(answer["action"], "answer");
+        assert!(answer["answers"][0]["user_input"]
+            .as_str()
+            .unwrap()
+            .contains("held-note"));
+        assert!(!held());
+        assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert_eq!(
+            inbox(&state, &caller(), None, false, false)["notices"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let mut drained = hold();
+        assert!(drained.as_mut().now_or_never().is_none());
+        assert!(held());
+        let mut input = Vec::new();
+        for child in ["first", "second"] {
+            ipc::write_msg(
+                &mut input,
+                &json!({"type": "agentForceIdle", "session_id": child}),
+            )
+            .await
+            .unwrap();
+        }
+        let mut reader: super::super::Reader = Box::new(std::io::Cursor::new(input));
+        let mut writer: super::super::Writer = Box::new(tokio::io::sink());
+        super::super::control_loop(&mut reader, &mut writer, &state).await;
+        assert_eq!(
+            drained.now_or_never().unwrap(),
+            json!({"action":"cancel"}).to_string()
+        );
+        assert!(!held());
+    }
+
+    #[tokio::test]
+    async fn last_child_turn_end_publishes_notice_before_releasing_fallback_stop() {
+        use futures_util::FutureExt;
+        let chats = agent_control::tests::wake_chats();
+        for via_control_loop in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            state.agents.force_idle("second");
+            let stop = supervisor_stop(PARENT);
+            let mut waiting = Box::pin(stop_decision_with(&state, &stop, &chats));
+            assert!(waiting.as_mut().now_or_never().is_none());
+            if via_control_loop {
+                let mut input = Vec::new();
+                ipc::write_msg(
+                    &mut input,
+                    &json!({
+                        "type": "agentEvent",
+                        "agent": CHILD.as_str(),
+                        "event": "turn-end",
+                        "session_id": "first"
+                    }),
+                )
+                .await
+                .unwrap();
+                let mut reader: super::super::Reader = Box::new(std::io::Cursor::new(input));
+                let mut writer: super::super::Writer = Box::new(tokio::io::sink());
+                super::super::control_loop(&mut reader, &mut writer, &state).await;
+            } else {
+                agent_control::apply(
+                    &state,
+                    CHILD,
+                    "first",
+                    crate::agents::LifecycleEvent::TurnEnd,
+                    crate::agents::result::Observation::default(),
+                    None,
+                );
+            }
+            let answer: Value = serde_json::from_str(&waiting.now_or_never().unwrap()).unwrap();
+            assert_eq!(
+                answer["action"], "answer",
+                "via_control_loop={via_control_loop}"
+            );
+            assert!(answer["answers"][0]["user_input"]
+                .as_str()
+                .unwrap()
+                .contains("turnEnd"));
+        }
+    }
+
     #[tokio::test]
     async fn idle_children_satisfy_wait_any_without_blocking_stop_or_quiescence() {
         let dir = tempfile::tempdir().unwrap();
         let state = fixture(dir.path());
-        let mut stop = task(SID, false);
-        stop.agent_kind = Some(PARENT.as_str().into());
-        stop.stop_confirmation = true;
+        let stop = supervisor_stop(PARENT);
         state.agents.force_idle(SID);
         state.agents.force_idle("first");
         let parent = json!({"kind":PARENT,"sessionId":SID,"state":"idle"});
@@ -6733,9 +7328,7 @@ mod supervision_tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let state = fixture(dir.path());
-        let mut stop = task(SID, false);
-        stop.agent_kind = Some(PARENT.as_str().into());
-        stop.stop_confirmation = true;
+        let stop = supervisor_stop(PARENT);
         assert!(defer_stop(&state, &stop));
         let hold = stop_decision(&state, &stop);
         tokio::pin!(hold);
@@ -8371,6 +8964,178 @@ mod supervision_tests {
                 None,
                 Some(0)
             ));
+        }
+
+        #[tokio::test]
+        async fn antigravity_parked_background_wakeup_preserves_approved_end_while_user_input_revokes_it(
+        ) {
+            isolated!(
+                antigravity_parked_background_wakeup_preserves_approved_end_while_user_input_revokes_it
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let home = dirs::home_dir().unwrap();
+            let agy_id = "11111111-1111-4111-8111-111111111111";
+            let transcript = home
+                .join(".gemini/antigravity-cli/brain")
+                .join(agy_id)
+                .join(".system_generated/logs/transcript_full.jsonl");
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(
+                &transcript,
+                format!(
+                    "{}\n{}\n",
+                    json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE"}),
+                    json!({"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE"}),
+                ),
+            )
+            .unwrap();
+            let transcript_str = transcript.display().to_string();
+
+            // 1. Spawn Antigravity child and open turn 1 with prompt hash H1.
+            add_child(&state, AgentKind::Antigravity, agy_id, SID);
+            let turn_start_h1 = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id,
+                "prompt_sha256": "hash-1",
+                "transcript_path": transcript_str,
+            }))
+            .unwrap();
+            ipc_event(&state, turn_start_h1).await;
+            let gen_after_start = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap()
+                .turn_gen;
+
+            // 2. Child pauses on backgrounded `AskHuman --whats-next` (`Stop(fullyIdle=false)`).
+            let pause = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "activity",
+                "session_id": agy_id,
+                "transcript_path": transcript_str,
+                "observation": {
+                    "deferredEnd": observed(TurnOutcome::Completed).result
+                },
+            }))
+            .unwrap();
+            ipc_event(&state, pause).await;
+            assert!(state.antigravity_trees.is_paused(agy_id));
+
+            // 3. Supervisor approves end while child is parked on the backgrounded whats-next.
+            let approved = state
+                .agents
+                .approve_end(AgentKind::Antigravity, agy_id, 101, None)
+                .unwrap();
+            assert_eq!(approved.turn_gen, gen_after_start);
+
+            // 4. Child wakes up on `<SYSTEM_MESSAGE>`: Antigravity sends PreInvocation(0) ->
+            //    `turn-start` with the unchanged `prompt_sha256` and SYSTEM_MESSAGE at tail.
+            let wakeup = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id,
+                "prompt_sha256": "hash-1",
+                "transcript_path": transcript_str,
+            }))
+            .unwrap();
+            ipc_event(&state, wakeup).await;
+            let mid = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap();
+            assert_eq!(mid.turn_gen, gen_after_start);
+            assert!(mid.approved_end.is_some());
+
+            // 5. Child finishes with `Stop(fullyIdle=true)` -> `due_at` is armed.
+            let end = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-end",
+                "session_id": agy_id,
+                "transcript_path": transcript_str,
+                "observation": {
+                    "result": {"outcome": "completed", "at": 0}
+                },
+            }))
+            .unwrap();
+            ipc_event(&state, end).await;
+            let settled = state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id)
+                .unwrap();
+            assert_eq!(settled.state, AgentState::Idle);
+            let armed = settled
+                .approved_end
+                .expect("approved_end should survive background wakeup and arm due_at");
+            assert_eq!(armed.turn_gen, gen_after_start);
+            assert_eq!(armed.due_at, Some(armed.completed_at.unwrap() + 600));
+
+            // 6. A fresh USER_INPUT while paused (even repeating the exact same prompt hash)
+            //    must still start a new turn and revoke approved_end.
+            let agy_id2 = "22222222-2222-4222-8222-222222222222";
+            let transcript2 = home
+                .join(".gemini/antigravity-cli/brain")
+                .join(agy_id2)
+                .join(".system_generated/logs/transcript_full.jsonl");
+            std::fs::create_dir_all(transcript2.parent().unwrap()).unwrap();
+            std::fs::write(
+                &transcript2,
+                format!(
+                    "{}\n",
+                    json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE"}),
+                ),
+            )
+            .unwrap();
+            let transcript2_str = transcript2.display().to_string();
+            add_child(&state, AgentKind::Antigravity, agy_id2, SID);
+            let start2 = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id2,
+                "prompt_sha256": "hash-same",
+                "transcript_path": transcript2_str,
+            }))
+            .unwrap();
+            ipc_event(&state, start2).await;
+            let pause2 = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "activity",
+                "session_id": agy_id2,
+                "transcript_path": transcript2_str,
+                "observation": {
+                    "deferredEnd": observed(TurnOutcome::Completed).result
+                },
+            }))
+            .unwrap();
+            ipc_event(&state, pause2).await;
+            state
+                .agents
+                .approve_end(AgentKind::Antigravity, agy_id2, 201, None)
+                .unwrap();
+            // Same prompt hash, but transcript tail is a real USER_INPUT step.
+            let human_turn = serde_json::from_value(json!({
+                "type": "agentEvent",
+                "agent": "antigravity",
+                "event": "turn-start",
+                "session_id": agy_id2,
+                "prompt_sha256": "hash-same",
+                "transcript_path": transcript2_str,
+            }))
+            .unwrap();
+            ipc_event(&state, human_turn).await;
+            assert!(state
+                .agents
+                .active_record(AgentKind::Antigravity, agy_id2)
+                .unwrap()
+                .approved_end
+                .is_none());
         }
     }
 }

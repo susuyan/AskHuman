@@ -20,6 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +72,8 @@ import com.naituw.humaninloop.webview.HtmlSandboxViewer
 import com.naituw.humaninloop.webview.LineRange
 import com.naituw.humaninloop.webview.PdfViewerComposable
 import com.naituw.humaninloop.webview.PdfViewerController
+import com.naituw.humaninloop.webview.SourceNote
+import com.naituw.humaninloop.webview.SourceSelection
 import com.naituw.humaninloop.webview.SourceTextKind
 import com.naituw.humaninloop.webview.SourceTextViewer
 import com.naituw.humaninloop.webview.WebFindController
@@ -145,6 +148,7 @@ internal fun AssetViewerDialog(
     var downloadProgress by remember(asset.assetId) { mutableFloatStateOf(0f) }
     var errorMessage by remember(asset.assetId) { mutableStateOf<String?>(null) }
     var viewSourceMode by remember(asset.assetId) { mutableStateOf(false) }
+    var wrapSource by remember(asset.assetId) { mutableStateOf(true) }
 
     var showFind by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
@@ -184,6 +188,7 @@ internal fun AssetViewerDialog(
     }
 
     var pendingLineNote by remember { mutableStateOf<Pair<LineRange, String>?>(null) }
+    var pendingSourceNote by remember { mutableStateOf<SourceSelection?>(null) }
     var pendingMdNote by remember { mutableStateOf<WebNoteSelection?>(null) }
     var noteDraftText by remember { mutableStateOf("") }
 
@@ -283,34 +288,46 @@ internal fun AssetViewerDialog(
 
                 val supportsModeToggle = (viewerKind == AttachmentViewerKind.HTML || viewerKind == AttachmentViewerKind.MARKDOWN) &&
                     previewTier == PreviewLimits.Tier.RICH
-                if (supportsModeToggle) {
-                    Box(
+                val showingRawSource = localFile != null && loadedText != null && !isPdf &&
+                    (!supportsModeToggle || viewSourceMode)
+                if (supportsModeToggle || showingRawSource) {
+                    androidx.compose.foundation.layout.Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SingleChoiceSegmentedButtonRow {
-                            val firstLabel = if (viewerKind == AttachmentViewerKind.HTML) {
-                                stringResource(DesignR.string.preview)
-                            } else {
-                                stringResource(DesignR.string.asset_view_rendered)
+                        if (supportsModeToggle) {
+                            SingleChoiceSegmentedButtonRow {
+                                val firstLabel = if (viewerKind == AttachmentViewerKind.HTML) {
+                                    stringResource(DesignR.string.preview)
+                                } else {
+                                    stringResource(DesignR.string.asset_view_rendered)
+                                }
+                                val secondLabel = if (viewerKind == AttachmentViewerKind.HTML) {
+                                    stringResource(DesignR.string.source)
+                                } else {
+                                    stringResource(DesignR.string.asset_view_source)
+                                }
+                                SegmentedButton(
+                                    selected = !viewSourceMode,
+                                    onClick = { viewSourceMode = false },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                ) { Text(firstLabel) }
+                                SegmentedButton(
+                                    selected = viewSourceMode,
+                                    onClick = { viewSourceMode = true },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                ) { Text(secondLabel) }
                             }
-                            val secondLabel = if (viewerKind == AttachmentViewerKind.HTML) {
-                                stringResource(DesignR.string.source)
-                            } else {
-                                stringResource(DesignR.string.asset_view_source)
-                            }
-                            SegmentedButton(
-                                selected = !viewSourceMode,
-                                onClick = { viewSourceMode = false },
-                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            ) { Text(firstLabel) }
-                            SegmentedButton(
-                                selected = viewSourceMode,
-                                onClick = { viewSourceMode = true },
-                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            ) { Text(secondLabel) }
+                        }
+                        if (showingRawSource) {
+                            FilterChip(
+                                selected = wrapSource,
+                                onClick = { wrapSource = !wrapSource },
+                                label = { Text(stringResource(DesignR.string.wrap)) },
+                            )
                         }
                     }
                 }
@@ -511,33 +528,43 @@ internal fun AssetViewerDialog(
                                 viewerKind == AttachmentViewerKind.DIFF ||
                                 viewerKind == AttachmentViewerKind.HTML) &&
                                 previewTier == PreviewLimits.Tier.SOURCE
-                            val annotatedRanges = remember(textGroup) {
-                                textGroup?.entries?.mapNotNull { entry ->
-                                    val start = entry.lineStart ?: return@mapNotNull null
-                                    LineRange(start = start, end = (entry.lineEnd ?: start).coerceAtLeast(start))
-                                }.orEmpty()
+                            val rawText = loadedText.orEmpty()
+                            val sourceNotes = remember(rawText, textGroup) {
+                                SourceNote.fromEntries(rawText, textGroup?.entries.orEmpty())
                             }
                             SourceTextViewer(
-                                text = loadedText.orEmpty(),
+                                text = rawText,
+                                filename = asset.name,
                                 kind = when (viewerKind) {
                                     AttachmentViewerKind.DIFF -> SourceTextKind.Diff
                                     AttachmentViewerKind.CODE_OR_TEXT, AttachmentViewerKind.HTML, AttachmentViewerKind.MARKDOWN ->
                                         SourceTextKind.Code
                                     else -> SourceTextKind.Plain
                                 },
-                                language = asset.name.substringAfterLast('.', "").takeIf { it.isNotBlank() },
+                                language = when (viewerKind) {
+                                    AttachmentViewerKind.DIFF -> "diff"
+                                    AttachmentViewerKind.MARKDOWN -> "markdown"
+                                    AttachmentViewerKind.HTML -> "html"
+                                    else -> null
+                                },
+                                wrap = wrapSource,
                                 darkTheme = colors.isDark,
-                                annotatedRanges = annotatedRanges,
+                                notes = sourceNotes,
+                                pendingSelection = pendingSourceNote,
+                                annotationCount = (20 - remainingAnnotations).coerceAtLeast(0),
                                 degradationNotice = if (degraded) {
                                     stringResource(DesignR.string.too_large_to_render_the_complete_source_is_shown)
                                 } else null,
                                 findController = webFindController,
-                                onSelectLineRange = if (canAdd) {
-                                    { range, snippet ->
-                                        pendingLineNote = range to snippet
-                                        noteDraftText = ""
+                                onSelectSource = if (annotatable) {
+                                    { sel ->
+                                        if (canAdd) {
+                                            pendingSourceNote = sel
+                                            noteDraftText = ""
+                                        }
                                     }
                                 } else null,
+                                onTapNote = { id -> editIndex = id - 1 },
                             )
                         }
                     }
@@ -593,14 +620,16 @@ internal fun AssetViewerDialog(
         }
     }
 
-    // Inline modal for creating a line-range or Markdown attachment text annotation
+    // Inline modal for creating a source, line-range, or Markdown attachment text annotation
+    val activeSourceNote = pendingSourceNote
     val activeLineNote = pendingLineNote
     val activeMdNote = pendingMdNote
-    if (activeLineNote != null || activeMdNote != null) {
-        val quote = activeLineNote?.second ?: activeMdNote?.quote.orEmpty()
-        val lineRange = activeLineNote?.first
+    if (activeSourceNote != null || activeLineNote != null || activeMdNote != null) {
+        val quote = activeSourceNote?.quote ?: activeLineNote?.second ?: activeMdNote?.quote.orEmpty()
+        val lineRange = activeSourceNote?.let { LineRange(it.lineStart, it.lineEnd) } ?: activeLineNote?.first
         AlertDialog(
             onDismissRequest = {
+                pendingSourceNote = null
                 pendingLineNote = null
                 pendingMdNote = null
             },
@@ -638,28 +667,39 @@ internal fun AssetViewerDialog(
                     onClick = {
                         if (!canAdd) return@TextButton
                         val cur = textGroup?.entries.orEmpty()
-                        val entry = if (lineRange != null) {
-                            TextAttachmentEntry(
+                        val entry = when {
+                            activeSourceNote != null -> TextAttachmentEntry(
+                                quote = activeSourceNote.quote.take(MAX_NOTE_CHARS),
+                                note = noteDraftText.trim(),
+                                viewMode = TextAnnotationViewMode.RAW,
+                                lineStart = activeSourceNote.lineStart,
+                                lineEnd = activeSourceNote.lineEnd,
+                                start = activeSourceNote.start,
+                                end = activeSourceNote.end,
+                            )
+                            lineRange != null -> TextAttachmentEntry(
                                 quote = quote.take(MAX_NOTE_CHARS),
                                 note = noteDraftText.trim(),
                                 viewMode = TextAnnotationViewMode.RAW,
                                 lineStart = lineRange.start,
                                 lineEnd = lineRange.end,
                             )
-                        } else {
-                            val sel = activeMdNote!!
-                            TextAttachmentEntry(
-                                quote = sel.quote.take(MAX_NOTE_CHARS),
-                                note = noteDraftText.trim(),
-                                viewMode = TextAnnotationViewMode.RENDERED,
-                                heading = sel.nearestHeading,
-                                start = sel.start,
-                                end = sel.end,
-                            )
+                            else -> {
+                                val sel = activeMdNote!!
+                                TextAttachmentEntry(
+                                    quote = sel.quote.take(MAX_NOTE_CHARS),
+                                    note = noteDraftText.trim(),
+                                    viewMode = TextAnnotationViewMode.RENDERED,
+                                    heading = sel.nearestHeading,
+                                    start = sel.start,
+                                    end = sel.end,
+                                )
+                            }
                         }
                         onUpdateAnnotationGroup(
                             AttachmentAnnotationGroup.Text(target = target, entries = cur + entry),
                         )
+                        pendingSourceNote = null
                         pendingLineNote = null
                         pendingMdNote = null
                     },
@@ -670,6 +710,7 @@ internal fun AssetViewerDialog(
             dismissButton = {
                 TextButton(
                     onClick = {
+                        pendingSourceNote = null
                         pendingLineNote = null
                         pendingMdNote = null
                     },

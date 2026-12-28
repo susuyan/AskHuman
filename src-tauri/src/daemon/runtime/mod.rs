@@ -2920,11 +2920,53 @@ async fn control_loop_from(
                             None => continue,
                         }
                     }
+                    // Capture whether Antigravity was paused on a background task before
+                    // `antigravity_tree::record` clears `paused` for this wakeup.
+                    let agy_paused = kind == AgentKind::Antigravity
+                        && ev == LifecycleEvent::TurnStart
+                        && state.antigravity_trees.is_paused(&session_id);
                     // The sub-agents of an Antigravity conversation are folded into it (spec D17).
                     let folded = if kind == AgentKind::Antigravity {
                         antigravity_tree::record(state, &session_id, ev, observation.as_deref())
                     } else {
                         None
+                    };
+                    // Antigravity emits `PreInvocation(invocationNum = 0)` both for a fresh user
+                    // prompt and when waking from `Stop(fullyIdle == false)` after a background
+                    // task (such as `AskHuman --whats-next`) completes. Keep same-turn background
+                    // wakeups as `Activity` so `turn_gen` and `approved_end` survive until the
+                    // final `Stop(fullyIdle == true)`.
+                    let agy_same_turn_candidate = agy_paused
+                        && !folded.as_ref().is_some_and(|f| f.child)
+                        && !observation.as_ref().is_some_and(|o| o.subagent)
+                        && !state.agent_controls.pending(kind, &session_id)
+                        && prompt_sha256.as_deref().is_some_and(|sha| {
+                            state
+                                .agents
+                                .active_record(kind, &session_id)
+                                .is_some_and(|r| {
+                                    r.state == crate::agents::registry::AgentState::Working
+                                        && r.last_prompt_sha256.as_deref() == Some(sha)
+                                })
+                        });
+                    let ev = if agy_same_turn_candidate {
+                        let sid = session_id.clone();
+                        let path = transcript_path.clone();
+                        let user_input = tokio::task::spawn_blocking(move || {
+                            crate::agents::antigravity_hook::last_step_is_user_input(
+                                &sid,
+                                path.as_deref(),
+                            )
+                        })
+                        .await
+                        .unwrap_or(true);
+                        if user_input {
+                            ev
+                        } else {
+                            LifecycleEvent::Activity
+                        }
+                    } else {
+                        ev
                     };
                     let codex_subagent = kind == AgentKind::Codex
                         && crate::agents::result::is_codex_subagent_identity(
@@ -3036,8 +3078,8 @@ async fn control_loop_from(
                         }
                         let ended_while_working = ev == LifecycleEvent::SessionEnd
                             && state.agents.session_working(kind, &session_id);
-                        let applied = {
-                            let _routing = state.collab_supervision.routing.lock().unwrap();
+                        let (applied, spawn_bound, turn_end_reported) = {
+                            let mut routing = state.collab_supervision.routing.lock().unwrap();
                             let applied = state.agents.apply_observed(
                                 kind,
                                 ev,
@@ -3050,7 +3092,24 @@ async fn control_loop_from(
                             if applied.accepted {
                                 state.close_coord.invalidate_probe(kind, &session_id);
                             }
-                            applied
+                            let spawn_bound = applied.accepted
+                                && ev == LifecycleEvent::TurnEnd
+                                && launch_id.as_deref().is_some_and(|id| {
+                                    collab::observe_spawn(state, id, kind, &session_id)
+                                });
+                            // Publish TurnEnd notices under the same routing lock as the
+                            // working->idle transition so a Stop fallback cannot observe zero
+                            // working children before the completion notice enters the inbox.
+                            let reported = applied.accepted
+                                && ev == LifecycleEvent::TurnEnd
+                                && collab::turn_ended_under_routing(
+                                    state,
+                                    &mut routing,
+                                    kind,
+                                    &session_id,
+                                    failed,
+                                );
+                            (applied, spawn_bound, reported)
                         };
                         for (rotated_kind, rotated_sid, was_working) in applied.rotated {
                             collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
@@ -3062,7 +3121,7 @@ async fn control_loop_from(
                             }
                             break 'apply;
                         }
-                        let mut changed = applied.changed;
+                        let mut changed = applied.changed || spawn_bound;
                         if silent {
                             changed |= state.agents.set_silent(kind, &session_id, true);
                             if let Some(parent_id) = parent_session_id.as_deref() {
@@ -3077,6 +3136,10 @@ async fn control_loop_from(
                             changed |= state.agents.set_silent(kind, &session_id, false);
                         }
                         if ev == LifecycleEvent::TurnStart {
+                            if let Some(sha) = prompt_sha256.as_deref() {
+                                changed |=
+                                    state.agents.set_last_prompt_sha256(kind, &session_id, sha);
+                            }
                             state.agent_controls.cancel_unsubmitted(kind, &session_id);
                         }
                         let started_control = (ev == LifecycleEvent::TurnStart)
@@ -3105,17 +3168,25 @@ async fn control_loop_from(
                             changed |= state.agents.set_transcript_path(kind, &session_id, path);
                         }
                         if let Some(launch_id) = launch_id.as_deref() {
-                            changed |= collab::observe_spawn(state, launch_id, kind, &session_id);
+                            if ev != LifecycleEvent::TurnEnd {
+                                changed |=
+                                    collab::observe_spawn(state, launch_id, kind, &session_id);
+                            }
                             changed |= state.agents.set_launch_id(&session_id, launch_id);
                             session_edit::apply_launch_mark(state, kind, &session_id, launch_id);
                         }
-                        let reported = collab::observe_lifecycle(
-                            state,
-                            kind,
-                            &session_id,
-                            ev,
-                            failed || ended_while_working,
-                        );
+                        let reported = if ev == LifecycleEvent::TurnEnd {
+                            collab::on_turn_end_auto_close_check(state, kind, &session_id);
+                            turn_end_reported
+                        } else {
+                            collab::observe_lifecycle(
+                                state,
+                                kind,
+                                &session_id,
+                                ev,
+                                failed || ended_while_working,
+                            )
+                        };
                         if changed {
                             state.agents.persist();
                             broadcast_agents_state(state);
@@ -3339,6 +3410,7 @@ async fn control_loop_from(
                 if state.agents.force_idle(&session_id) {
                     state.agents.persist();
                     broadcast_agents_state(state);
+                    state.collab_notify.notify_waiters();
                 }
             }
             ClientMsg::InterjectComposer { .. } => return Control::LegacyComposer,

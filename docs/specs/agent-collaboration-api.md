@@ -83,14 +83,14 @@ pub struct AgentRecord {
    - Supervisor `S` 调 **`agents reply <reqId>`** 后，`Coordinator` 单点收敛写回历史并唤醒被监督会话的 `AskHuman` 调用，原样返回标准 `[selected_options]` / `[user_input]`（或 `[user_confirmed_end_turn]`）；
    - **单点收敛兜底**：如果人类主动在控制台点开该待答请求先答了，或点了「解绑」，`Coordinator` 只接受第一个终态答案并通知另一侧取消，绝不重复答复。
 2. **无缝解绑与父死兜底（Zero-Loss Failover）**：
-   - 触发条件：① 用户在控制台点「解绑」或调 `agents detach <target>`；② Supervisor `S` 上报 `SessionEnd`（或进程已亡）；③ Supervisor 主动调 `agents reply <reqId> --escalate "<理由>"`；④ 触发防死循环熔断（同一会话 `whats_next` 连续打回满 `3` 轮，或连续 `2` 次 `ask` 之间无实质工具进展 / 总 `ask` 满 `12` 次）；
+   - 触发条件：① 用户在控制台点「解绑」或调 `agents detach <target>`；② Supervisor `S` 上报 `SessionEnd`（或进程已亡）；③ Supervisor 主动调 `agents reply <reqId> --escalate "<理由>"`；④ 触发防死循环熔断（同一会话 `whats_next` 连续打回满 `3` 轮，或连续 `5` 次重复 `ask` 之间均无实质工具进展——前 `5` 条由监督者托管，第 `6` 条升级人类；不设 `ask` 总次数上限）；
    - 动作：清除 `supervisor`（仅第 ③/④ 项针对单次请求升级，保留后续监督或附带升级上下文），**立刻把在途的 `Coordinator` 请求呈现到人类弹窗 / iOS / IM**（标明原监督方与历史打回摘要）——被监督 Agent 毫无感知、零中断！
 3. **动态收编 / 监督接管（`adopt`）**：
    - 用户在控制台将任意独立会话 B 拖/指定交给监督 Agent S，或由 S 调 `agents adopt <B>`（需经用户语义授权确认卡同意）；
    - Daemon 置 `B.supervisor = Some(S)`（同步检查防环：绝不允许 `A 监督 B` 且 `B 监督 A`）；若 B 此刻正有一条等待人类的请求，可选立即转交给 S 处理；之后 B 的一切 `AskHuman` 提问无缝切给 S！
 4. **子会话完工（`TurnEnd`）与父级等待门禁**：
    - 被监督会话的普通 `Stop` 确认卡默认静默（不弹人类）；每当其自然 `TurnEnd`（或失败 `Failed`）而未调 `AskHuman` 时，Daemon 通过 `AgentMessenger` 向 Supervisor `S` 推送一条简洁完成/失败通知（附最新摘要）；
-   - 当 Supervisor `S` 名下仍有 `working` 状态的被监督子会话时，`S` 自己的 `Stop` 确认卡借鉴 Antigravity `StopGate` 自动延后，待子会话完工唤醒 `S` 汇总后再由 `S` 决定是否交卷给人类。
+   - 当开启 `Stop` 确认的 Supervisor `S` 名下仍有 `working` 状态的被监督子会话时，`S` 自己的 `Stop` 确认卡默认静默抑制：若抵达 `Stop` 时收件箱已有未决项则零等待续轮；若收件箱为空且 `S` 具备可用空闲唤醒通道（Tier 1/2：`antigravityLs` / `antigravityApp` / `codexCli` / `codexDesktop` / `piControl` / `dshHost` / `cursorDesktop` / `rexTerminal`），则立即放行 `Stop` 回到干净 `idle`（`quiescence` 仍保持 `waitingChildren`，不阻塞人类 `steer`/续聊），待子会话上报或完工时由 `AgentMessenger` 异步唤醒；仅当宿主确实没有任何可用空闲唤醒通道时，才兜底挂起 `Stop` hook 等待。（Grok 不走 `stop_confirmation` 流程，其 `Stop` 生命周期直接结束回合，后续由 `grokRpc` / `rexTerminal` 异步唤醒。）
 5. **OS 权限红线**：
    - 被监督会话触发宿主原生 `PermissionRequest`（越界文件/危险 Shell 等操作系统权限）**始终归人类审批**，Supervisor Agent 不得替人类批 OS 权限。
 
@@ -207,7 +207,7 @@ AskHuman agents close <target> [--force] [--json]
 
 #### 2）投递与指针格式（按主 Agent 当前状态自动分流，免二次授权）
 - **主 `working`**：经 `AgentMessenger` 走原生 steer 或无损 Hook（`PostToolUse` / `PreInvocation`）投递指针；
-- **主 `idle` / `Stop` 挂起**：被监督子 Agent 上报自动豁免唤醒审批门禁，`Stop` 门禁 0-Token 续轮，已 `idle` 则走 `AgentMessenger` 唤醒；
+- **主 `idle` / `Stop` 静默放行**：被监督子 Agent 上报自动豁免唤醒审批门禁；参与 `stop_confirmation` 的宿主在 `Stop` 抵达时若收件箱非空则零等待续轮，若收件箱为空且具备可用空闲唤醒通道则直接静默放行回 `idle` 并由 `AgentMessenger` 异步唤醒，仅在无空闲唤醒通道时兜底挂起 `Stop` 等待；不走 `stop_confirmation` 的宿主（如 Grok）直接回 `idle` 并由 `AgentMessenger` 异步唤醒；
 - **主也在 `WaitingHuman`**：入队并在人类答完主 Agent 的返回末尾附 1 行 `[AskHuman Inbox: N pending — run agents inbox]`；
 - **指针样例（仅 2–4 行）**：
   ```text
@@ -286,7 +286,7 @@ AskHuman agents close <target> [--force] [--json]
   - Desktop `Sidebar.vue` 实现可折叠父子会话树与角标，iOS 同步展示血缘标签。
 - **Phase 3 · 动态监督托管（`supervisorSessionId`）+ 收件箱指针与 `inbox / reply / detach / adopt` + 无缝切回人类**：
   - `Coordinator` 接入 `supervised_by` 动态回答面：被监督会话的 `AskHuman ask / --whats-next` 登记入监督收件箱，通过 `AgentMessenger` 向 Supervisor 发送可合并的轻量摘要指针；开放 `agents inbox` / `agents reply`（CLI & MCP）并在 `agents list / read / wait` 全链路透出 `waitingSupervisor` 与 `pendingRequest`；
-  - 实现 `agents detach` / `agents adopt`（含控制台一键「解绑」与「交由监督 Agent 托管」按钮）、Supervisor 死亡自动无缝交还人类（含在途请求）、`TurnEnd` 自动汇报父级、Supervisor `Stop` 延后门禁与 3 轮打回 / 2 次无进展自动升级人类熔断。
+  - 实现 `agents detach` / `agents adopt`（含控制台一键「解绑」与「交由监督 Agent 托管」按钮）、Supervisor 死亡自动无缝交还人类（含在途请求）、`TurnEnd` 自动汇报父级、Supervisor `Stop` 延后门禁与 3 轮打回 / 5 次无进展自动升级人类熔断。
 - **Phase 4 · 全量验证、架构文档同步与隔离多 Agent 真机冒烟**：
   - 更新 `docs/architecture-invariants.md` 与 `docs/specs/agent-collaboration-api.md`；
   - 执行 `pnpm run typecheck && pnpm test`、`cargo test`、`cargo clippy --all-targets -- -D warnings`、`swift test`、`./scripts/install.sh`；

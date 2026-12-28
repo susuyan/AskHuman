@@ -61,6 +61,7 @@ import com.naituw.humaninloop.webview.HtmlPageLook
 import com.naituw.humaninloop.webview.HtmlSandboxViewer
 import com.naituw.humaninloop.webview.PdfViewerComposable
 import com.naituw.humaninloop.webview.PdfViewerController
+import com.naituw.humaninloop.webview.SourceNote
 import com.naituw.humaninloop.webview.SourceTextKind
 import com.naituw.humaninloop.webview.SourceTextViewer
 import com.naituw.humaninloop.webview.WebFindController
@@ -459,16 +460,23 @@ fun HistoryAttachmentViewerDialog(
                                     -> SourceTextKind.Code
                                     else -> SourceTextKind.Plain
                                 }
+                                val sourceNotes = remember(state.text, fileNotes) {
+                                    SourceNote.fromEntries(state.text, fileNotes)
+                                }
                                 SourceTextViewer(
                                     text = state.text,
+                                    filename = asset.name,
                                     kind = sourceKind,
-                                    language = state.language,
+                                    language = when (state.kind) {
+                                        HistoryAttachmentKind.DIFF -> "diff"
+                                        HistoryAttachmentKind.MARKDOWN -> "markdown"
+                                        HistoryAttachmentKind.HTML -> "html"
+                                        else -> state.language
+                                    },
+                                    wrap = true,
                                     darkTheme = colors.isDark,
                                     highlightedLines = highlightedLines,
-                                    annotatedRanges = fileNotes.mapNotNull { note ->
-                                        val start = note.lineStart?.takeIf { it > 0 } ?: return@mapNotNull null
-                                        WebLineRange(start, (note.lineEnd ?: start).coerceAtLeast(start))
-                                    },
+                                    notes = sourceNotes,
                                     degradationNotice = if (isDegraded) degradedNotice else null,
                                     findController = webFindController,
                                     modifier = Modifier.fillMaxSize(),

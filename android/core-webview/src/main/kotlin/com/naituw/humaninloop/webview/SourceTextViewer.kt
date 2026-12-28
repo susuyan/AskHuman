@@ -26,10 +26,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -38,21 +37,147 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.webkit.WebViewAssetLoader
-import com.naituw.humaninloop.design.R as DesignR
+import com.naituw.humaninloop.protocol.TextAttachmentEntry
+import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
-import java.util.UUID
 
 /**
- * Pure Kotlin HTML document builder for [SourceTextViewer], producing a line-numbered monospaced
- * view with diff tinting, optional syntax highlighting via bundled `codeHighlight.js`, line-range
- * highlights, interactive line-range selection, and Find-in-Page (`htmlFindScript.js` + `find.js`).
+ * Character-precise source selection reported by `source.js` when `annotatable = true`.
+ */
+data class SourceSelection(
+    val start: Int,
+    val end: Int,
+    val quote: String,
+    val lineStart: Int,
+    val lineEnd: Int,
+    val overlapId: Int? = null,
+) {
+    companion object {
+        fun parse(payload: JSONObject?): SourceSelection? {
+            if (payload == null) return null
+            val quote = payload.optStringOrNull("quote") ?: return null
+            val start = payload.optIntOrNull("start") ?: return null
+            val end = payload.optIntOrNull("end") ?: return null
+            if (quote.isBlank() || start < 0 || end <= start) return null
+            val lineStart = payload.optIntOrNull("lineStart") ?: return null
+            val lineEnd = payload.optIntOrNull("lineEnd") ?: return null
+            if (lineStart < 1 || lineEnd < lineStart) return null
+            return SourceSelection(
+                start = start,
+                end = end,
+                quote = quote,
+                lineStart = lineStart,
+                lineEnd = lineEnd,
+                overlapId = payload.optIntOrNull("overlapId"),
+            )
+        }
+    }
+}
+
+/**
+ * Placed source annotation marker consumed by `AHSource.render` / `AHSource.setNotes`.
+ */
+data class SourceNote(
+    val id: Int,
+    val start: Int,
+    val end: Int,
+    val quote: String,
+) {
+    companion object {
+        private fun lineOffsetBounds(text: String): Pair<IntArray, IntArray> {
+            val starts = ArrayList<Int>()
+            val ends = ArrayList<Int>()
+            var pos = 0
+            starts.add(0)
+            while (pos < text.length) {
+                val ch = text[pos]
+                if (ch == '\r') {
+                    ends.add(pos)
+                    pos += if (pos + 1 < text.length && text[pos + 1] == '\n') 2 else 1
+                    starts.add(pos)
+                } else if (ch == '\n') {
+                    ends.add(pos)
+                    pos += 1
+                    starts.add(pos)
+                } else {
+                    pos += 1
+                }
+            }
+            ends.add(text.length)
+            return starts.toIntArray() to ends.toIntArray()
+        }
+
+        fun fromLineRanges(text: String, ranges: List<LineRange>): List<SourceNote> {
+            if (text.isEmpty() || ranges.isEmpty()) return emptyList()
+            val (starts, ends) = lineOffsetBounds(text)
+            if (starts.isEmpty()) return emptyList()
+            val out = ArrayList<SourceNote>(ranges.size)
+            ranges.forEachIndexed { index, range ->
+                val sLine = (range.start - 1).coerceIn(0, starts.lastIndex)
+                val eLine = (range.end - 1).coerceIn(sLine, ends.lastIndex)
+                val start = starts[sLine]
+                val end = ends[eLine]
+                if (end > start) {
+                    out.add(SourceNote(id = index + 1, start = start, end = end, quote = text.substring(start, end)))
+                }
+            }
+            return out
+        }
+
+        fun fromEntries(text: String, entries: List<TextAttachmentEntry>): List<SourceNote> {
+            if (text.isEmpty() || entries.isEmpty()) return emptyList()
+            var cachedBounds: Pair<IntArray, IntArray>? = null
+            fun bounds(): Pair<IntArray, IntArray> {
+                val existing = cachedBounds
+                if (existing != null) return existing
+                return lineOffsetBounds(text).also { cachedBounds = it }
+            }
+
+            val out = ArrayList<SourceNote>(entries.size)
+            entries.forEachIndexed { index, entry ->
+                val directStart = entry.start
+                val directEnd = entry.end
+                if (directStart != null && directEnd != null && directStart >= 0 && directEnd > directStart) {
+                    out.add(
+                        SourceNote(
+                            id = index + 1,
+                            start = directStart.coerceAtMost(text.length),
+                            end = directEnd.coerceAtMost(text.length),
+                            quote = entry.quote,
+                        ),
+                    )
+                    return@forEachIndexed
+                }
+                val lineStart = entry.lineStart?.takeIf { it >= 1 } ?: return@forEachIndexed
+                val lineEnd = (entry.lineEnd ?: lineStart).coerceAtLeast(lineStart)
+                val (starts, ends) = bounds()
+                if (starts.isEmpty()) return@forEachIndexed
+                val sIdx = (lineStart - 1).coerceIn(0, starts.lastIndex)
+                val eIdx = (lineEnd - 1).coerceIn(sIdx, ends.lastIndex)
+                val start = starts[sIdx]
+                val end = ends[eIdx]
+                if (end > start) {
+                    out.add(
+                        SourceNote(
+                            id = index + 1,
+                            start = start,
+                            end = end,
+                            quote = entry.quote.ifBlank { text.substring(start, end) },
+                        ),
+                    )
+                }
+            }
+            return out
+        }
+    }
+}
+
+/**
+ * Pure Kotlin HTML document builder helper retained for line extraction and standalone HTML rendering tests.
  */
 object SourceTextHtmlBuilder {
     const val SOURCE_HOST: String = "appassets.androidplatform.net"
@@ -319,47 +444,97 @@ object SourceTextHtmlBuilder {
 }
 
 /**
- * Monospace line-numbered source viewer for code, unified diffs, plain text, and large-file
- * fallback attachments (mirroring iOS `SourceTextView.swift` with enhanced line numbers, diff
- * tinting, bundled syntax highlighting, annotation line selection, and Find-in-Page highlight).
+ * Chunk-virtualized, syntax-highlighted monospace source viewer backed by shared
+ * `WebMarkdown/source.html` + `source.js` + `codeHighlight.js` (mirroring iOS `SourceTextView.swift`
+ * and Desktop `AttachmentSourcePreview.vue`).
  */
 @Composable
 fun SourceTextViewer(
     text: String,
     modifier: Modifier = Modifier,
+    filename: String = "",
     kind: SourceTextKind = SourceTextKind.Plain,
     language: String? = null,
+    wrap: Boolean = false,
     darkTheme: Boolean = isSystemInDarkTheme(),
     highlightedLines: LineRange? = null,
     annotatedRanges: List<LineRange> = emptyList(),
+    notes: List<SourceNote>? = null,
+    pendingSelection: SourceSelection? = null,
+    jumpNoteId: Int? = null,
+    annotationCount: Int? = null,
     degradationNotice: String? = null,
     findController: WebFindController? = null,
+    onSelectSource: ((SourceSelection) -> Unit)? = null,
+    onTapNote: ((Int) -> Unit)? = null,
     onSelectLineRange: ((range: LineRange, snippet: String) -> Unit)? = null,
     onRenderProcessFallback: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val fontScale = LocalDensity.current.fontScale
-    val selectionEnabled = onSelectLineRange != null
-    var selectedRange by remember(text, selectionEnabled) { mutableStateOf<LineRange?>(null) }
+    val annotatable = onSelectSource != null || onSelectLineRange != null
+    val resolvedLanguage = remember(kind, language) {
+        when {
+            kind == SourceTextKind.Diff -> "diff"
+            !language.isNullOrBlank() -> language
+            else -> null
+        }
+    }
+    val resolvedNotes = remember(text, notes, annotatedRanges) {
+        notes ?: SourceNote.fromLineRanges(text, annotatedRanges)
+    }
+    val latestOnSelectSource by rememberUpdatedState(onSelectSource)
+    val latestOnSelectLineRange by rememberUpdatedState(onSelectLineRange)
+    val latestOnTapNote by rememberUpdatedState(onTapNote)
     val latestOnFallback by rememberUpdatedState(onRenderProcessFallback)
 
     var webViewFailed by remember(text) { mutableStateOf(false) }
 
-    val host = remember(context, text, selectionEnabled, findController) {
-        SourceTextWebHost(
+    val host = remember(context) {
+        SourceVirtualWebHost(
             context = context.applicationContext,
-            findController = findController,
-            onLineRangeSelected = { selectedRange = it },
-            onProcessTerminated = {
+            onAddAnnotation = { sel ->
+                val srcHandler = latestOnSelectSource
+                if (srcHandler != null) {
+                    srcHandler(sel)
+                } else {
+                    latestOnSelectLineRange?.invoke(LineRange(sel.lineStart, sel.lineEnd), sel.quote)
+                }
+            },
+            onTapNote = { id -> latestOnTapNote?.invoke(id) },
+            onFailure = {
                 webViewFailed = true
                 latestOnFallback?.invoke()
             },
         )
     }
 
-    fun resetSelection() {
-        selectedRange = null
-        host.clearSelection()
+    val input = remember(
+        text,
+        filename,
+        resolvedLanguage,
+        highlightedLines,
+        annotatable,
+        wrap,
+        fontScale,
+        resolvedNotes,
+        pendingSelection,
+        jumpNoteId,
+    ) {
+        SourceRenderInput(
+            document = SourceRenderDocument(
+                text = text,
+                filename = filename,
+                language = resolvedLanguage,
+                lines = highlightedLines,
+                annotatable = annotatable,
+            ),
+            wrap = wrap,
+            fontSizePx = (14f * fontScale).coerceIn(11f, 28f),
+            notes = resolvedNotes,
+            pending = pendingSelection,
+            jumpNoteId = jumpNoteId,
+        )
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -404,19 +579,6 @@ fun SourceTextViewer(
                 )
             }
         } else {
-            selectedRange?.let { range ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(range.formatLabel(), modifier = Modifier.weight(1f))
-                    TextButton(onClick = ::resetSelection) { Text(stringResource(DesignR.string.cancel)) }
-                    TextButton(onClick = {
-                        resetSelection()
-                        onSelectLineRange?.invoke(range, SourceTextHtmlBuilder.extractLines(text, range))
-                    }) { Text(stringResource(DesignR.string.html_annotate_uselabel)) }
-                }
-            }
             key(host) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -424,15 +586,10 @@ fun SourceTextViewer(
                     update = { view ->
                         host.update(
                             view = view,
-                            text = text,
-                            kind = kind,
-                            language = language,
+                            next = input,
                             darkTheme = darkTheme,
-                            fontSizePx = 13f * fontScale.coerceIn(0.6f, 2.5f),
-                            highlightedLines = highlightedLines,
-                            annotatedRanges = annotatedRanges,
-                            lineSelectionEnabled = onSelectLineRange != null,
-                            enableFind = findController != null,
+                            annotationCount = annotationCount ?: resolvedNotes.size,
+                            findController = findController,
                         )
                     },
                     onRelease = { view -> host.releaseWebView(view) },
@@ -442,38 +599,90 @@ fun SourceTextViewer(
     }
 }
 
-private class SourceTextWebHost(
-    private val context: Context,
-    private val findController: WebFindController?,
-    private val onLineRangeSelected: (LineRange) -> Unit,
-    private val onProcessTerminated: () -> Unit,
+private data class SourceRenderDocument(
+    val text: String,
+    val filename: String,
+    val language: String?,
+    val lines: LineRange?,
+    val annotatable: Boolean,
+)
+
+private data class SourceRenderInput(
+    val document: SourceRenderDocument,
+    val wrap: Boolean,
+    val fontSizePx: Float,
+    val notes: List<SourceNote>,
+    val pending: SourceSelection?,
+    val jumpNoteId: Int?,
+) {
+    fun notesJson(): String {
+        val arr = JSONArray()
+        for (note in notes) {
+            arr.put(
+                JSONObject()
+                    .put("id", note.id)
+                    .put("start", note.start)
+                    .put("end", note.end)
+                    .put("quote", note.quote),
+            )
+        }
+        return arr.toString()
+    }
+
+    fun pendingJson(): String =
+        pending?.let {
+            JSONObject()
+                .put("start", it.start)
+                .put("end", it.end)
+                .toString()
+        } ?: "null"
+
+    fun renderScript(): String {
+        val opts = JSONObject()
+            .put("filename", document.filename)
+            .put("language", document.language ?: JSONObject.NULL)
+            .put(
+                "lines",
+                document.lines?.let { range ->
+                    JSONObject().put("start", range.start).put("end", range.end)
+                } ?: JSONObject.NULL,
+            )
+            .put("wrap", wrap)
+            .put("fontSize", fontSizePx.toDouble())
+            .put("annotatable", document.annotatable)
+            .put("notes", JSONArray(notesJson()))
+            .put("pending", pending?.let { JSONObject().put("start", it.start).put("end", it.end) } ?: JSONObject.NULL)
+        return "window.AHSource && typeof window.AHSource.render === 'function' ? window.AHSource.render(${WebJson.jsString(document.text)}, $opts) : 0"
+    }
+
+    fun updateScript(old: SourceRenderInput): String = buildString {
+        if (old.wrap != wrap) append("window.AHSource&&window.AHSource.setWrap($wrap);")
+        if (old.fontSizePx != fontSizePx) append("window.AHSource&&window.AHSource.setFontSize($fontSizePx);")
+        if (old.notes != notes) append("window.AHSource&&window.AHSource.setNotes(${notesJson()});")
+        if (old.pending != pending) append("window.AHSource&&window.AHSource.setPending(${pendingJson()});")
+    }
+}
+
+private class SourceVirtualWebHost(
+    context: Context,
+    private val onAddAnnotation: (SourceSelection) -> Unit,
+    private val onTapNote: (Int) -> Unit,
+    private val onFailure: () -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val assetLoader = WebViewAssetLoader.Builder()
-        .setDomain(SourceTextHtmlBuilder.SOURCE_HOST)
-        .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
-        .build()
+    private val assetHandler = WebMarkdownAssetHandler(context.applicationContext, HtmlSandboxRegistry())
 
-    private var webView: WebView? = null
-    private var currentDocToken: String = ""
-    private var currentDocBytes: ByteArray = ByteArray(0)
-    private var lastRenderKey: String? = null
-    private var lastTextRef: String? = null
-    private var scrollToHighlightPending: Boolean = false
-    private var annotations: List<LineRange> = emptyList()
-    private var pageReady = false
+    private var webView: AnnotatingAndroidWebView? = null
+    private var pageReady: Boolean = false
+    private var appliedDark: Boolean? = null
+    private var input: SourceRenderInput? = null
+    private var drawn: SourceRenderInput? = null
+    private var finder: WebFindController? = null
+    private var currentSelection: SourceSelection? = null
+    private var totalAnnotations: Int = 0
 
-    fun clearSelection() {
-        webView?.evaluateJavascript("window.ahResetLineSelection?.()", null)
-    }
-
-    private fun updateMarkers(view: WebView) {
-        val ranges = annotations.joinToString(prefix = "[", postfix = "]") { "[${it.start},${it.end}]" }
-        view.evaluateJavascript("window.ahSetSourceAnnotations($ranges)", null)
-    }
-
-    fun createWebView(ctx: Context): WebView {
-        val view = WebView(ctx).apply {
+    fun createWebView(ctx: Context): AnnotatingAndroidWebView {
+        val view = AnnotatingAndroidWebView(ctx).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -483,58 +692,110 @@ private class SourceTextWebHost(
                 javaScriptEnabled = true,
                 transparentBackground = true,
             )
-            addJavascriptInterface(SourceBridge(this), "AHSourceBridge")
+            annotationMenuOffer = { currentMenuOffer() }
+            onAnnotationMenuChosen = { offer ->
+                when (offer) {
+                    is AnnotationMenuOffer.Add -> currentSelection?.let(onAddAnnotation)
+                    is AnnotationMenuOffer.Edit -> onTapNote(offer.noteId)
+                    is AnnotationMenuOffer.LimitReached -> Unit
+                    AnnotationMenuOffer.InlineHtml -> Unit
+                }
+                evaluateJavascript("window.getSelection&&window.getSelection().removeAllRanges();", null)
+                currentSelection = null
+            }
+            addJavascriptInterface(SourceBridge(this), "AHAndroidBridge")
             webViewClient = createClient()
         }
         webView = view
-        findController?.attach(view, ready = false)
+        pageReady = false
+        appliedDark = null
+        drawn = null
+        view.loadUrl(WebMarkdownAssetHandler.SOURCE_URL)
         return view
     }
 
-    fun update(
-        view: WebView,
-        text: String,
-        kind: SourceTextKind,
-        language: String?,
-        darkTheme: Boolean,
-        fontSizePx: Float,
-        highlightedLines: LineRange?,
-        annotatedRanges: List<LineRange>,
-        lineSelectionEnabled: Boolean,
-        enableFind: Boolean,
-    ) {
-        if (view !== webView) return
-        val key = "$kind|$language|$darkTheme|$fontSizePx|$highlightedLines|$lineSelectionEnabled|$enableFind"
-        val markersChanged = annotations != annotatedRanges
-        annotations = annotatedRanges.toList()
-        if (lastRenderKey == key && lastTextRef == text) {
-            if (markersChanged && pageReady) updateMarkers(view)
-            return
-        }
-        pageReady = false
-        lastRenderKey = key
-        lastTextRef = text
-        scrollToHighlightPending = highlightedLines != null
-
-        val html = SourceTextHtmlBuilder.buildDocument(
-            text = text,
-            kind = kind,
-            language = language,
-            darkTheme = darkTheme,
-            fontSizePx = fontSizePx,
-            highlightedLines = highlightedLines,
-            lineSelectionEnabled = lineSelectionEnabled,
-            enableFind = enableFind,
+    private fun currentMenuOffer(): AnnotationMenuOffer? {
+        val doc = input?.document ?: return null
+        val sel = currentSelection ?: return null
+        val webSel = WebNoteSelection(
+            quote = sel.quote,
+            start = sel.start,
+            end = sel.end,
+            overlapId = sel.overlapId,
         )
-        currentDocToken = UUID.randomUUID().toString().replace("-", "")
-        currentDocBytes = html.toByteArray(Charsets.UTF_8)
-        view.loadUrl("https://${SourceTextHtmlBuilder.SOURCE_HOST}/source/$currentDocToken")
+        val noteIds = input?.notes?.mapTo(HashSet()) { it.id }.orEmpty()
+        return NotesBridgeParser.menuOfferFor(
+            selection = webSel,
+            annotatable = doc.annotatable,
+            existingNoteIds = noteIds,
+            annotationCount = totalAnnotations,
+        )
     }
 
-    fun releaseWebView(view: WebView) {
+    fun update(
+        view: AnnotatingAndroidWebView,
+        next: SourceRenderInput,
+        darkTheme: Boolean,
+        annotationCount: Int,
+        findController: WebFindController?,
+    ) {
+        if (view !== webView) return
+        totalAnnotations = annotationCount
+        if (finder !== findController) {
+            finder?.detach(view)
+            if (pageReady) view.evaluateJavascript("window.AHFind&&window.AHFind.stop();", null)
+            finder = findController
+            finder?.attach(view, ready = pageReady)
+        }
+        input = next
+        if (pageReady && appliedDark != darkTheme) {
+            appliedDark = darkTheme
+            view.evaluateJavascript("window.__ahAndroidConfigure&&window.__ahAndroidConfigure($darkTheme, 1.0);", null)
+        }
+        drawIfNeeded(view, darkTheme)
+    }
+
+    private fun drawIfNeeded(view: AnnotatingAndroidWebView, darkTheme: Boolean) {
+        val next = input ?: return
+        if (!pageReady) return
+        if (appliedDark != darkTheme) {
+            appliedDark = darkTheme
+            view.evaluateJavascript("window.__ahAndroidConfigure&&window.__ahAndroidConfigure($darkTheme, 1.0);", null)
+        }
+        val old = drawn
+        drawn = next
+        if (old == null || old.document != next.document) {
+            currentSelection = null
+            finder?.detach(view)
+            val targetDoc = next.document
+            view.evaluateJavascript(next.renderScript()) { result ->
+                if (result != "1" && drawn?.document == targetDoc) {
+                    onFailure()
+                }
+            }
+            finder?.attach(view, ready = true)
+        } else {
+            val script = next.updateScript(old)
+            if (script.isNotEmpty()) view.evaluateJavascript(script, null)
+        }
+        val jumpId = next.jumpNoteId
+        if (jumpId != null && jumpId != old?.jumpNoteId && next.notes.any { it.id == jumpId }) {
+            view.evaluateJavascript("window.AHSource&&window.AHSource.scrollToNote($jumpId);", null)
+        }
+    }
+
+    fun releaseWebView(view: AnnotatingAndroidWebView) {
         if (webView === view) webView = null
-        findController?.detach(view)
-        view.removeJavascriptInterface("AHSourceBridge")
+        finder?.detach(view)
+        finder = null
+        drawn = null
+        input = null
+        currentSelection = null
+        if (pageReady) {
+            view.evaluateJavascript("window.AHSource&&window.AHSource.reset();", null)
+        }
+        pageReady = false
+        view.removeJavascriptInterface("AHAndroidBridge")
         view.webViewClient = WebViewClient()
         view.stopLoading()
         view.destroy()
@@ -544,79 +805,48 @@ private class SourceTextWebHost(
         override fun shouldInterceptRequest(
             view: WebView,
             request: WebResourceRequest,
-        ): WebResourceResponse {
-            val uri = request.url
-            if (uri.scheme == "https" && uri.host == SourceTextHtmlBuilder.SOURCE_HOST) {
-                val path = uri.path.orEmpty()
-                if (path == "/source/$currentDocToken") {
-                    val bytes = currentDocBytes
-                    return WebResourceResponse(
-                        "text/html",
-                        "utf-8",
-                        200,
-                        "OK",
-                        mapOf(
-                            "Content-Type" to "text/html; charset=utf-8",
-                            "Content-Length" to bytes.size.toString(),
-                            "Content-Security-Policy" to SourceTextHtmlBuilder.SOURCE_CSP,
-                            "Cache-Control" to "no-store",
-                        ),
-                        ByteArrayInputStream(bytes),
-                    )
-                }
-                if (path.startsWith("/assets/")) {
-                    return assetLoader.shouldInterceptRequest(uri)
-                        ?: WebMarkdownAssetHandler.emptyResponse(404, "Not Found")
-                }
-            }
-            return WebMarkdownAssetHandler.emptyResponse(403, "Forbidden")
-        }
+        ): WebResourceResponse = assetHandler.shouldInterceptRequest(request.url)
 
         override fun shouldOverrideUrlLoading(
             view: WebView,
             request: WebResourceRequest,
         ): Boolean = true
 
-        override fun onPageFinished(view: WebView, url: String?) {
-            if (view !== webView || url?.endsWith("/$currentDocToken") != true) return
-            pageReady = true
-            if (annotations.isNotEmpty()) updateMarkers(view)
-            if (scrollToHighlightPending) {
-                scrollToHighlightPending = false
-                view.evaluateJavascript(
-                    "var m=document.querySelector('mark');if(m&&m.scrollIntoView)m.scrollIntoView({block:'center',inline:'start'});",
-                    null,
-                )
-            }
-            findController?.markReady()
-        }
-
         override fun onRenderProcessGone(
             view: WebView,
             detail: RenderProcessGoneDetail,
         ): Boolean {
             if (view === webView) {
-                onProcessTerminated()
+                onFailure()
             }
             return true
         }
     }
 
-    private inner class SourceBridge(private val ownerView: WebView) {
+    private inner class SourceBridge(private val ownerView: AnnotatingAndroidWebView) {
         @JavascriptInterface
         fun postMessage(name: String, payloadJson: String) {
             mainHandler.post {
                 if (ownerView !== webView) return@post
                 when (name) {
-                    "find" -> findController?.handleBridgeMessage(payloadJson)
-                    "lineSelect" -> {
+                    "source" -> {
                         val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return@post
-                        val s = obj.optIntOrNull("start") ?: return@post
-                        val e = obj.optIntOrNull("end") ?: return@post
-                        if (s >= 1 && e >= s) {
-                            onLineRangeSelected(LineRange(s, e))
+                        when (obj.optStringOrNull("type")) {
+                            "ready" -> {
+                                pageReady = true
+                                val dark = appliedDark ?: false
+                                drawIfNeeded(ownerView, dark)
+                                finder?.attach(ownerView, ready = true)
+                            }
+                            "selection" -> {
+                                currentSelection = SourceSelection.parse(obj)
+                            }
+                            "noteTap" -> {
+                                obj.optIntOrNull("id")?.let(onTapNote)
+                            }
                         }
                     }
+                    "find" -> finder?.handleBridgeMessage(payloadJson)
                 }
             }
         }

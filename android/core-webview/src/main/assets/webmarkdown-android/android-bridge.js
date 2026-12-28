@@ -87,7 +87,7 @@
     [
       'ready', 'height', 'rendered', 'copy', 'expand', 'openLink',
       'openInlineAsset', 'loadInlineImage', 'registerHtml', 'htmlSelection',
-      'failed', 'log', 'selection', 'noteTap', 'notes', 'find',
+      'failed', 'log', 'selection', 'noteTap', 'notes', 'find', 'source',
       'drawDiagram', 'documentThumbnail', 'ahHtmlAnnotate'
     ].forEach(function (name) {
       handlerCache[name] = createHandler(name);
@@ -238,7 +238,7 @@
       '  --mono: ui-monospace, "Roboto Mono", Menlo, monospace;',
       '  ' + themeVars,
       '}',
-      'body {',
+      'body:not(.ah-source-page) {',
       '  font-family: var(--ah-font-sans);',
       '  font-size: var(--ah-body-size);',
       '  line-height: 1.43;',

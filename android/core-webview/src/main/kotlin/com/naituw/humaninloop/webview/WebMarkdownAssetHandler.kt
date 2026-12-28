@@ -73,6 +73,9 @@ class WebMarkdownAssetHandler(
             if (path == INDEX_ASSET_PATH) {
                 return servePatchedIndexHtml()
             }
+            if (path == SOURCE_ASSET_PATH) {
+                return servePatchedSourceHtml()
+            }
             val loaded = assetLoader.shouldInterceptRequest(uri) ?: return emptyResponse(404, "Not Found")
             return normalizeAssetResponse(loaded)
         }
@@ -102,10 +105,33 @@ class WebMarkdownAssetHandler(
         )
     }
 
+    private fun servePatchedSourceHtml(): WebResourceResponse {
+        val raw = runCatching {
+            context.assets.open("webmarkdown/source.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull() ?: return emptyResponse(404, "Not Found")
+
+        val patched = patchSourceHtmlForAndroid(raw)
+        val bytes = patched.toByteArray(Charsets.UTF_8)
+        return WebResourceResponse(
+            "text/html",
+            "utf-8",
+            200,
+            "OK",
+            mapOf(
+                "Content-Type" to "text/html; charset=utf-8",
+                "Content-Length" to bytes.size.toString(),
+                "Cache-Control" to "no-store",
+            ),
+            ByteArrayInputStream(bytes),
+        )
+    }
+
     companion object {
         const val APP_ASSETS_DOMAIN: String = WebViewAssetLoader.DEFAULT_DOMAIN
         const val INDEX_ASSET_PATH: String = "/assets/webmarkdown/index.html"
         const val INDEX_URL: String = "https://$APP_ASSETS_DOMAIN$INDEX_ASSET_PATH"
+        const val SOURCE_ASSET_PATH: String = "/assets/webmarkdown/source.html"
+        const val SOURCE_URL: String = "https://$APP_ASSETS_DOMAIN$SOURCE_ASSET_PATH"
         const val DIAGRAM_URL: String = "https://$APP_ASSETS_DOMAIN/assets/webmarkdown/diagram.html"
         const val ANDROID_BRIDGE_PATH: String = "/assets/webmarkdown-android/android-bridge.js"
         const val INLINE_IMAGE_SCHEME: String = "ah-inline"
@@ -154,6 +180,26 @@ class WebMarkdownAssetHandler(
             }
 
             return html
+        }
+
+        /**
+         * Injects `android-bridge.js` into the shared `source.html` in memory so `window.webkit`
+         * message handlers and explicit Compose light/dark theme tokens work without forking
+         * `ios/AskHuman/Resources/WebMarkdown/source.html`.
+         */
+        fun patchSourceHtmlForAndroid(rawSourceHtml: String): String {
+            val bridgeScriptTag = "<script src=\"$ANDROID_BRIDGE_PATH\"></script>"
+            val styleMarker = "<link rel=\"stylesheet\" href=\"style.css\">"
+            return if (rawSourceHtml.contains(styleMarker)) {
+                rawSourceHtml.replace(styleMarker, "$bridgeScriptTag\n$styleMarker")
+            } else {
+                val headEnd = HtmlOpenTag.endIndexOf("head", rawSourceHtml)
+                if (headEnd != null) {
+                    rawSourceHtml.substring(0, headEnd) + "\n$bridgeScriptTag\n" + rawSourceHtml.substring(headEnd)
+                } else {
+                    "$bridgeScriptTag\n$rawSourceHtml"
+                }
+            }
         }
 
         internal fun extractSandboxToken(path: String): String? {

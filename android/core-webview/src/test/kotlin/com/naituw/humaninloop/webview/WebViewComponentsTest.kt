@@ -63,6 +63,9 @@ class WebViewComponentsTest {
             "webmarkdown/htmlFindScript.js",
             "webmarkdown/diagram.html",
             "webmarkdown/diagram.js",
+            "webmarkdown/source.html",
+            "webmarkdown/source.js",
+            "webmarkdown/codeHighlight.js",
             "webmarkdown/annotator.js",
             "webmarkdown-android/android-bridge.js",
         )
@@ -118,6 +121,52 @@ class WebViewComponentsTest {
         // 5. External network fetch is hard-blocked with 403
         val extResp = handler.shouldInterceptRequest(Uri.parse("https://example.com/tracker.png"))
         assertEquals(403, extResp.statusCode)
+
+        // 6. source.html is served with injected android-bridge.js preceding codeHighlight.js and source.js
+        val sourceResp = handler.shouldInterceptRequest(Uri.parse(WebMarkdownAssetHandler.SOURCE_URL))
+        assertEquals(200, sourceResp.statusCode)
+        val sourceHtml = sourceResp.data.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val srcBridgeIdx = sourceHtml.indexOf("/assets/webmarkdown-android/android-bridge.js")
+        val srcHlIdx = sourceHtml.indexOf("codeHighlight.js")
+        val srcJsIdx = sourceHtml.indexOf("source.js")
+        assertTrue("android-bridge.js must be injected into source.html", srcBridgeIdx > 0)
+        assertTrue("android-bridge.js must precede codeHighlight.js", srcBridgeIdx < srcHlIdx)
+        assertTrue("codeHighlight.js must precede source.js", srcHlIdx < srcJsIdx)
+    }
+
+    @Test
+    fun `SourceSelection parses valid selections and SourceNote maps character and line entries`() {
+        fun selection(start: Int, end: Int, quote: String) = SourceSelection.parse(
+            JSONObject()
+                .put("start", start)
+                .put("end", end)
+                .put("quote", quote)
+                .put("lineStart", 2)
+                .put("lineEnd", 4)
+                .put("overlapId", 7),
+        )
+        assertEquals(SourceSelection(3, 12, "a b", 2, 4, 7), selection(3, 12, "a b"))
+        assertNull(SourceSelection.parse(JSONObject().put("quote", JSONObject.NULL)))
+        assertNull(selection(0, 1, " "))
+        assertNull(selection(-1, 1, "a"))
+        assertNull(selection(1, 1, "a"))
+        assertNull(selection(2, 1, "a"))
+
+        val text = "first\nsecond\nthird"
+        val notes = SourceNote.fromEntries(
+            text,
+            listOf(
+                com.naituw.humaninloop.protocol.TextAttachmentEntry(quote = "sec", note = "n1", start = 6, end = 9, lineStart = 2, lineEnd = 2),
+                com.naituw.humaninloop.protocol.TextAttachmentEntry(quote = "third", note = "n2", lineStart = 3, lineEnd = 3),
+            ),
+        )
+        assertEquals(
+            listOf(
+                SourceNote(1, 6, 9, "sec"),
+                SourceNote(2, 13, 18, "third"),
+            ),
+            notes,
+        )
     }
 
     @Test
