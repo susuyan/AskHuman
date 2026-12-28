@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
@@ -43,6 +44,8 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
@@ -327,11 +330,11 @@ internal fun requestPrimaryPillButtonColors(
  */
 /**
  * Docked Grok Build–style morphing composer for single-question freeform Ask requests:
- * - Collapsed: sleek `56dp` floating capsule pill (`[+] [💬]  Answer…  [↑]`) — tapping an option
- *   above lights up `[↑]` for one-tap send without ever opening the keyboard; tapping the pill
- *   smoothly morphs into the `28dp` floating writing card with 3-stage grabber.
- * - Expanded: integrates staged attachments, inline Away/Mute directive panel, annotation badge,
- *   and semantic send button inside one cohesive floating surface.
+ * - Collapsed: sleek `56dp` floating capsule pill (`[+]  Answer…  [↑]`) — tapping an option above
+ *   lights up `[↑]` for one-tap send without opening the keyboard; tapping the pill smoothly morphs
+ *   into the `28dp` floating writing card with live drag-to-expand grabber.
+ * - Single unified `[+]` button opens a sectioned Grok Build–style menu grouping Quick Replies,
+ *   Away/Mute directives, and Attachments (Photos / Camera / Files) under clear headers.
  */
 @Composable
 internal fun DockedRequestComposer(
@@ -364,9 +367,9 @@ internal fun DockedRequestComposer(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     var inputFocused by remember { mutableStateOf(false) }
-    var directiveMenuOpen by remember { mutableStateOf(false) }
+    var plusMenuOpen by remember { mutableStateOf(false) }
     fun setMenu(open: Boolean) {
-        directiveMenuOpen = open
+        plusMenuOpen = open
         onMenuChanged(open)
     }
 
@@ -381,7 +384,128 @@ internal fun DockedRequestComposer(
         AnswerDirectiveChoice.Kind.MUTE -> stringResource(DesignR.string.send_and_stop)
         null -> stringResource(DesignR.string.send)
     }
-    val showDirectiveButton = !isEnded && (quickReplies.isNotEmpty() || supportsAwayDirective)
+
+    val latestActions by rememberUpdatedState(actions)
+    val latestOnQuickReply by rememberUpdatedState(onQuickReply)
+    val latestOnSelectDirective by rememberUpdatedState(onSelectDirective)
+    val latestDirective by rememberUpdatedState(directive)
+
+    val quickRepliesHeader = stringResource(DesignR.string.quick_replies)
+    val addHeader = stringResource(DesignR.string.add)
+    val awayModeLabel = stringResource(DesignR.string.away_mode)
+    val stopLabel = stringResource(DesignR.string.stop_using_askhuman)
+    val photosLabel = stringResource(DesignR.string.photo_library)
+    val cameraLabel = stringResource(DesignR.string.take_photo)
+    val filesLabel = stringResource(DesignR.string.choose_file)
+
+    val attachmentsEnabled = actions.enabled && actions.canAdd
+    val showQuickReplies = !isEnded && quickReplies.isNotEmpty()
+    val showDirectives = !isEnded && supportsAwayDirective
+    val directiveKind = directive?.kind
+    val unifiedMenuItems = remember(
+        quickReplies,
+        showQuickReplies,
+        showDirectives,
+        canUseMenu,
+        directiveKind,
+        attachmentsEnabled,
+        quickRepliesHeader,
+        addHeader,
+        awayModeLabel,
+        stopLabel,
+        photosLabel,
+        cameraLabel,
+        filesLabel,
+        colors,
+    ) {
+        buildList {
+            if (showQuickReplies) {
+                quickReplies.forEachIndexed { idx, reply ->
+                    add(
+                        AHComposerMenuItem(
+                            label = reply,
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            iconTint = colors.secondaryForeground,
+                            sectionHeader = if (idx == 0) quickRepliesHeader else null,
+                            enabled = canUseMenu,
+                            onClick = { latestOnQuickReply(reply) },
+                        ),
+                    )
+                }
+            }
+            if (showDirectives) {
+                val awaySelected = directiveKind == AnswerDirectiveChoice.Kind.AWAY
+                val muteSelected = directiveKind == AnswerDirectiveChoice.Kind.MUTE
+                add(
+                    AHComposerMenuItem(
+                        label = awayModeLabel,
+                        icon = Icons.Rounded.DarkMode,
+                        iconTint = colors.awayTint,
+                        labelColor = if (awaySelected) colors.awayTint else null,
+                        selected = awaySelected,
+                        dividerBefore = isNotEmpty(),
+                        onClick = {
+                            val next = if (latestDirective?.kind == AnswerDirectiveChoice.Kind.AWAY) {
+                                null
+                            } else {
+                                AnswerDirectiveChoice.Away
+                            }
+                            latestOnSelectDirective(next)
+                        },
+                    ),
+                )
+                add(
+                    AHComposerMenuItem(
+                        label = stopLabel,
+                        icon = Icons.Rounded.NotificationsOff,
+                        iconTint = colors.danger,
+                        labelColor = if (muteSelected) colors.danger else null,
+                        selected = muteSelected,
+                        onClick = {
+                            val next = if (latestDirective?.kind == AnswerDirectiveChoice.Kind.MUTE) {
+                                null
+                            } else {
+                                AnswerDirectiveChoice.Mute
+                            }
+                            latestOnSelectDirective(next)
+                        },
+                    ),
+                )
+            }
+            val addSectionHeader = if (isNotEmpty()) addHeader else null
+            add(
+                AHComposerMenuItem(
+                    label = photosLabel,
+                    icon = Icons.Rounded.PhotoLibrary,
+                    sectionHeader = addSectionHeader,
+                    enabled = attachmentsEnabled,
+                    onClick = { latestActions.onPhotos() },
+                ),
+            )
+            add(
+                AHComposerMenuItem(
+                    label = cameraLabel,
+                    icon = Icons.Rounded.PhotoCamera,
+                    enabled = attachmentsEnabled,
+                    onClick = { latestActions.onCamera() },
+                ),
+            )
+            add(
+                AHComposerMenuItem(
+                    label = filesLabel,
+                    icon = Icons.Rounded.AttachFile,
+                    enabled = attachmentsEnabled,
+                    onClick = { latestActions.onFiles() },
+                ),
+            )
+        }
+    }
+    val plusEnabled = !isSending && !isEnded && (attachmentsEnabled || showQuickReplies || showDirectives)
+    val plusActiveTint = when (directive?.kind) {
+        AnswerDirectiveChoice.Kind.AWAY -> colors.awayTint
+        AnswerDirectiveChoice.Kind.MUTE -> colors.danger
+        null -> colors.accent
+    }
 
     AHComposerDock(modifier = modifier) {
         RequestStatusBanners(
@@ -417,31 +541,20 @@ internal fun DockedRequestComposer(
                 null
             },
             leadingAction = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                AHAnchoredComposerMenu(
+                    expanded = plusMenuOpen && plusEnabled,
+                    onDismiss = { setMenu(false) },
+                    items = unifiedMenuItems,
                 ) {
-                    CompactAttachmentMenuButton(
-                        enabled = actions.enabled && actions.canAdd,
-                        attachmentCount = item.attachments.size,
-                        onTakePhoto = actions.onCamera,
-                        onPickPhotos = actions.onPhotos,
-                        onPickFiles = actions.onFiles,
+                    AHComposerPlusButton(
+                        onClick = { setMenu(!plusMenuOpen) },
+                        contentDescription = stringResource(DesignR.string.attachments),
+                        enabled = plusEnabled,
+                        active = plusMenuOpen || directive != null,
+                        activeTint = plusActiveTint,
+                        badgeCount = item.attachments.size,
+                        modifier = Modifier.semantics { testTag = "directive-menu-button" },
                     )
-                    if (showDirectiveButton) {
-                        DirectiveMenuButton(
-                            expanded = directiveMenuOpen && (canUseMenu || supportsAwayDirective),
-                            enabled = !isSending && !isEnded && (canUseMenu || supportsAwayDirective),
-                            canSendQuickReply = canUseMenu,
-                            quickReplies = quickReplies,
-                            directive = directive,
-                            supportsAwayDirective = supportsAwayDirective,
-                            onToggle = { setMenu(!directiveMenuOpen) },
-                            onDismiss = { setMenu(false) },
-                            onQuickReply = onQuickReply,
-                            onSelectDirective = onSelectDirective,
-                        )
-                    }
                 }
             },
             middleActions = if (annotationCount > 0) {
@@ -859,6 +972,7 @@ private fun DirectiveMenuButton(
         AnswerDirectiveChoice.Kind.MUTE -> colors.danger
         null -> colors.accent
     }
+    val quickRepliesHeader = stringResource(DesignR.string.quick_replies)
     val awayModeLabel = stringResource(DesignR.string.away_mode)
     val stopLabel = stringResource(DesignR.string.stop_using_askhuman)
     val directiveKind = directive?.kind
@@ -867,17 +981,19 @@ private fun DirectiveMenuButton(
         canSendQuickReply,
         supportsAwayDirective,
         directiveKind,
+        quickRepliesHeader,
         awayModeLabel,
         stopLabel,
         colors,
     ) {
         buildList {
-            quickReplies.forEach { reply ->
+            quickReplies.forEachIndexed { idx, reply ->
                 add(
                     AHComposerMenuItem(
                         label = reply,
                         icon = Icons.Rounded.ChatBubbleOutline,
                         iconTint = colors.secondaryForeground,
+                        sectionHeader = if (idx == 0 && supportsAwayDirective) quickRepliesHeader else null,
                         enabled = canSendQuickReply,
                         onClick = { latestOnQuickReply(reply) },
                     ),

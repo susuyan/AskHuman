@@ -741,6 +741,8 @@ data class AHComposerMenuItem(
     val iconTint: Color? = null,
     val labelColor: Color? = null,
     val subtitle: String? = null,
+    val trailingBadge: String? = null,
+    val sectionHeader: String? = null,
     val enabled: Boolean = true,
     val selected: Boolean = false,
     val dividerBefore: Boolean = false,
@@ -840,8 +842,8 @@ fun AHAnchoredComposerMenu(
             val edgePx = with(density) { 12.dp.roundToPx() }
             val topSafePx = with(density) { 48.dp.roundToPx() }
             val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
-            val maxMenuHeight = (configuration.screenHeightDp.dp - imeBottomDp - 140.dp)
-                .coerceIn(180.dp, 320.dp)
+            val maxMenuHeight = (configuration.screenHeightDp.dp - imeBottomDp - 96.dp)
+                .coerceIn(220.dp, 400.dp)
 
             val positionProvider = remember(gapPx, edgePx, topSafePx) {
                 object : PopupPositionProvider {
@@ -903,26 +905,42 @@ fun AHAnchoredComposerMenu(
                             scaleY = animScale
                             transformOrigin = TransformOrigin(0.15f, 1f)
                         }
-                        .widthIn(min = 204.dp, max = 276.dp)
+                        .widthIn(min = 220.dp, max = 288.dp)
                         .heightIn(max = maxMenuHeight)
                         .border(0.75.dp, menuBorder, menuShape),
                 ) {
                     Column(
                         modifier = Modifier
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 5.dp),
                     ) {
                         items.forEachIndexed { idx, item ->
-                            if (item.dividerBefore && idx > 0) {
+                            val showDivider = idx > 0 && (item.dividerBefore || item.sectionHeader != null)
+                            if (showDivider) {
                                 HorizontalDivider(
                                     color = colors.hairline,
-                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (!item.sectionHeader.isNullOrBlank()) {
+                                Text(
+                                    text = item.sectionHeader,
+                                    color = colors.secondaryForeground.copy(alpha = 0.76f),
+                                    style = AskHumanTextStyles.caption2.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = if (idx == 0) 4.dp else 2.dp,
+                                        bottom = 2.dp,
+                                    ),
                                 )
                             }
                             val itemAlpha = if (item.enabled) 1f else 0.42f
                             val itemMod = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 46.dp)
+                                .defaultMinSize(minHeight = 42.dp)
                                 .clickable(
                                     enabled = item.enabled,
                                     role = Role.Button,
@@ -932,7 +950,7 @@ fun AHAnchoredComposerMenu(
                                         item.onClick()
                                     },
                                 )
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
                                 .then(
                                     if (item.testTag != null) {
                                         Modifier.semantics { testTag = item.testTag }
@@ -971,6 +989,17 @@ fun AHAnchoredComposerMenu(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                }
+                                if (!item.trailingBadge.isNullOrBlank()) {
+                                    Text(
+                                        text = item.trailingBadge,
+                                        color = colors.secondaryForeground.copy(alpha = itemAlpha * 0.9f),
+                                        style = AskHumanTextStyles.caption2.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        maxLines = 1,
+                                    )
                                 }
                                 if (item.selected) {
                                     Icon(

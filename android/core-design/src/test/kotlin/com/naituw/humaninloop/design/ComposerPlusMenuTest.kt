@@ -195,4 +195,54 @@ class ComposerPlusMenuTest {
         compose.waitForIdle()
         compose.onNodeWithText("Away mode").assertIsDisplayed()
     }
+
+    @Test
+    fun sectionedAnchoredMenuDisplaysHeadersAndTrailingBadges() {
+        compose.setContent {
+            AskHumanTheme(darkTheme = true, reduceMotion = true) {
+                var expanded by remember { mutableStateOf(false) }
+                Box(Modifier.fillMaxSize()) {
+                    AHComposerCard(
+                        focused = true,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(12.dp),
+                        bottomActions = {
+                            AHAnchoredComposerMenu(
+                                expanded = expanded,
+                                onDismiss = { expanded = false },
+                                items = listOf(
+                                    AHComposerMenuItem(
+                                        label = "Add skill",
+                                        sectionHeader = "Context",
+                                        trailingBadge = "2",
+                                        onClick = {},
+                                    ),
+                                    AHComposerMenuItem(
+                                        label = "Photo Library",
+                                        sectionHeader = "Add",
+                                        onClick = {},
+                                    ),
+                                ),
+                            ) {
+                                AHComposerPlusButton(
+                                    onClick = { expanded = !expanded },
+                                    contentDescription = "Attachments",
+                                    active = expanded,
+                                )
+                            }
+                        },
+                    ) {}
+                }
+            }
+        }
+
+        compose.onNodeWithContentDescription("Attachments").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Context").assertIsDisplayed()
+        compose.onNodeWithText("Add skill").assertIsDisplayed()
+        compose.onNodeWithText("2").assertIsDisplayed()
+        compose.onNodeWithText("Add").assertIsDisplayed()
+        compose.onNodeWithText("Photo Library").assertIsDisplayed()
+    }
 }

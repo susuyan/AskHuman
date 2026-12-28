@@ -956,6 +956,8 @@ private fun NewTaskFormContent(
                     keyboard?.show()
                 }
             }
+            val contextHeader = stringResource(DesignR.string.context)
+            val addHeader = stringResource(DesignR.string.add)
             val photosLabel = stringResource(DesignR.string.photo_library)
             val cameraLabel = stringResource(DesignR.string.take_photo)
             val filesLabel = stringResource(DesignR.string.choose_file)
@@ -966,17 +968,67 @@ private fun NewTaskFormContent(
             val supportsSkills = selectedMac?.caps?.taskSkills == true
             val hasTodos = workspaceTodos.isNotEmpty() || selectedTodoId != null
             val supportsAtts = opts?.attachmentsSupported == true
+            val selectedSkillCount = selectedSkills.size
+            val hasTodoSelected = selectedTodoId != null
+            val hasMarkSelected = presetMark != null
 
             val plusMenuItems = remember(
-                photosLabel, cameraLabel, filesLabel, addSkillLabel, todoLabel, markLabel,
+                contextHeader, addHeader, photosLabel, cameraLabel, filesLabel, addSkillLabel, todoLabel, markLabel,
                 supportsAtts, supportsSkills, hasTodos, showMark, picker.enabled, submitting,
+                selectedSkillCount, hasTodoSelected, hasMarkSelected,
             ) {
                 buildList {
+                    val hasContextSection = supportsSkills || hasTodos || showMark
+                    var wroteContextHeader = false
+                    fun nextContextHeader(): String? = if (!wroteContextHeader && supportsAtts) {
+                        wroteContextHeader = true
+                        contextHeader
+                    } else {
+                        null
+                    }
+                    if (supportsSkills) {
+                        add(
+                            AHComposerMenuItem(
+                                label = addSkillLabel,
+                                icon = Icons.Rounded.AutoAwesome,
+                                sectionHeader = nextContextHeader(),
+                                trailingBadge = selectedSkillCount.takeIf { it > 0 }?.toString(),
+                                enabled = !submitting,
+                                onClick = { showSkillPicker = true },
+                            ),
+                        )
+                    }
+                    if (hasTodos) {
+                        add(
+                            AHComposerMenuItem(
+                                label = todoLabel,
+                                icon = Icons.Rounded.Checklist,
+                                sectionHeader = nextContextHeader(),
+                                selected = hasTodoSelected,
+                                enabled = !submitting,
+                                onClick = { showTodoPickerSheet = true },
+                            ),
+                        )
+                    }
+                    if (showMark) {
+                        add(
+                            AHComposerMenuItem(
+                                label = markLabel,
+                                icon = Icons.Rounded.Tag,
+                                sectionHeader = nextContextHeader(),
+                                selected = hasMarkSelected,
+                                enabled = !submitting,
+                                onClick = { showMarkPresetPicker = true },
+                            ),
+                        )
+                    }
                     if (supportsAtts) {
+                        val addSectionHeader = if (hasContextSection) addHeader else null
                         add(
                             AHComposerMenuItem(
                                 label = photosLabel,
                                 icon = Icons.Rounded.PhotoLibrary,
+                                sectionHeader = addSectionHeader,
                                 enabled = picker.enabled,
                                 onClick = { latestPicker.photo() },
                             ),
@@ -995,38 +1047,6 @@ private fun NewTaskFormContent(
                                 icon = Icons.Rounded.AttachFile,
                                 enabled = picker.enabled,
                                 onClick = { latestPicker.file() },
-                            ),
-                        )
-                    }
-                    if (supportsSkills) {
-                        add(
-                            AHComposerMenuItem(
-                                label = addSkillLabel,
-                                icon = Icons.Rounded.AutoAwesome,
-                                dividerBefore = isNotEmpty(),
-                                enabled = !submitting,
-                                onClick = { showSkillPicker = true },
-                            ),
-                        )
-                    }
-                    if (hasTodos) {
-                        add(
-                            AHComposerMenuItem(
-                                label = todoLabel,
-                                icon = Icons.Rounded.Checklist,
-                                dividerBefore = !supportsSkills && isNotEmpty(),
-                                enabled = !submitting,
-                                onClick = { showTodoPickerSheet = true },
-                            ),
-                        )
-                    }
-                    if (showMark) {
-                        add(
-                            AHComposerMenuItem(
-                                label = markLabel,
-                                icon = Icons.Rounded.Tag,
-                                enabled = !submitting,
-                                onClick = { showMarkPresetPicker = true },
                             ),
                         )
                     }
