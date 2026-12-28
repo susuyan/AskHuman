@@ -2,15 +2,26 @@
 
 [简体中文](./ios-setup.md) | English
 
-Your Agent asks on the Mac, you answer on your iPhone or Android phone. Several Macs can pair with one phone, and all their questions land in one inbox. For what you can do once it is set up, see [Using the mobile app](./ios-usage.en.md).
+Your Agent asks on the computer, and you answer on your iPhone or Android phone. Pair several computers with the same phone to see all their questions in one inbox. See [Using the mobile app](./ios-usage.en.md) for what you can do after setup.
 
-**What you need**:
+**What you need**
 
-- a Mac with AskHuman installed, and either an iPhone running iOS 17 or later, or an Android phone/tablet running Android 8.0 (API 26) or later;
-- an MQTT broker you bring yourself: the free tier of a hosted service or one you run (EMQX Cloud Serverless, flespi, Cloudflare Workers, or self-hosted Mosquitto — the same broker works for iOS, Android, and linked Macs), see [Brokers: requirements, options and verification](./ios-broker.en.md);
-- no Apple developer account or Google Play / FCM setup: iOS pushes go through the public push relay by default, while Android delivers real-time end-to-end encrypted alerts directly over MQTT via a foreground keepalive service.
+- AskHuman on a computer running macOS, Windows or Linux, and either an iPhone running iOS 17 or later, or an Android phone or tablet running Android 8.0 (API 26) or later.
+- **Direct mode** for iOS and [Android](./android-setup.en.md) on the same Wi-Fi or a reachable private network, or an [MQTT broker](./ios-broker.en.md) for access from other networks. [Linked computers](./ios-usage.en.md#link-another-computer) require a broker.
+- The public push relay works by default with either connection method. You don’t need an Apple developer account.
 
-In AskHuman Settings → **Remote control** → **Multi-Device**, click "Start setup". The page walks you through three steps: connect a broker, install the mobile app (iOS or Android) and pair a phone. You can also click "Set up with an Agent" and send the text it copies to your Agent. The steps below are the same.
+Open Settings → **Remote control** → **Multi-Device** and click **Start setup**. You can also click **Set up with an Agent** and send the copied instructions to your Agent. In a terminal or over SSH, `AskHuman channel ios --agent-guide` shows the steps for your system. `AskHuman channel mobile` is an alias for `AskHuman channel ios`.
+
+For iOS or Android without a broker, select **Direct mode** in Settings and click **Check readiness**. From a terminal or over SSH, you can select Direct mode, enable the channel and check the listening port.
+
+```sh
+AskHuman config set channels.ios.mode direct
+AskHuman channel enable ios
+AskHuman channel test ios
+AskHuman channel ios status
+```
+
+Then skip to step 2. To switch back, select a broker or run `AskHuman config set channels.ios.mode broker`. Pair your phones again after switching connection methods. Aliases, icons and history are preserved.
 
 ## 1. Connect a broker
 
@@ -20,15 +31,14 @@ In AskHuman Settings → **Remote control** → **Multi-Device**, click "Start s
    - **access control**: the account may only read and write `ah/<username>/#`. It is required when several people share one broker; the broker guide has the exact steps for each service.
 2. In step 1 pick your broker service, fill in the above and click **Test connection**. It connects to the broker and sends itself a message (reporting whether TLS or WSS was used and the round-trip time), asks the push relay for its health (iOS APNs only; a relay warning never blocks Android or linked Macs), and checks whether this account can read or write topics outside its own. If it can, you get a warning (it never blocks saving or pairing); limit the account to `ah/<username>/#` in the broker's access rules.
 
-The same from the command line:
+From the command line, replace the placeholders and pass the password through standard input. Keep it out of shell history and chat.
 
 ```bash
-AskHuman channel set ios --enable --host <host> --username <username> \
-  --password-stdin                              # the password is read from stdin
+AskHuman channel set ios --enable --host <host> --username <username> --password-stdin
 AskHuman channel test ios
 ```
 
-"More settings" also holds the push relay (default "Use the public relay"; applies to iOS APNs background push only — Android and linked Macs communicate directly over the MQTT broker) and the name this Mac shows on the phone (empty uses the computer name). You rarely need to change either.
+Under **More settings**, you can change the push relay and the name shown on the phone. The default is the computer’s name. To choose a different name on the command line, add `--computer-name <name>` to `channel set ios`.
 
 ## 2. Install the mobile app
 
@@ -36,7 +46,8 @@ In Settings step 2, switch the platform toggle between **iOS** and **Android** t
 
 ### iOS (TestFlight)
 
-Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) on the iPhone, then open the [join page](https://naituw.github.io/AskHuman/) that the QR code or link in step 2 points to: join the beta, install AskHuman and allow notifications on first launch.
+Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) on the iPhone, then open the [join page](https://naituw.github.io/AskHuman/) linked in step 2. Join the beta, install AskHuman and allow notifications on first launch.
+If you chose Direct mode, allow local network access when prompted.
 
 ### Android (Android 8.0+ / API 26+)
 
@@ -52,52 +63,63 @@ Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) on the i
 
 ## 3. Pair the phone
 
-Wait for the Mac to connect to the broker, then choose one method. Each pairing code is **valid for 5 minutes and for one use**. Starting another pairing cancels the current ticket.
+1. Click **Pair a new phone** in step 3 or run `AskHuman channel mobile pair` in your own interactive terminal, including over SSH. Keep the QR code and pairing code private. They are **valid for 5 minutes and one use**.
+2. On the iPhone, open **Computers** → **Add a computer** → **Scan QR code**. You can also paste the pairing code.
+3. Compare the **6-digit check codes** shown on the phone and computer. Only if they match, click **Allow** or answer `y` in the terminal. The phone receives all open requests from this computer.
 
-- **Scan a QR code from Mac Settings.** In step 3, click **Pair a new phone**. On the phone, open AskHuman and tap **Pair a Mac** → **Scan QR code**. Compare the **6-digit check codes** (SAS). Click **Allow** in Mac Settings only if they match. Otherwise click **Deny**.
-- **Paste a code from Terminal.** Run `AskHuman channel ios pair`. On the phone, open **Pair a Mac**, paste the `ahpair1.` code from Terminal and tap **Pair**. Approve in Terminal only if the check codes match. The pairing code contains the broker password. Transfer it only between your own devices. Do not click "Pair a new phone" in Settings during this process.
-
-**After pairing on Android**, allow notifications when prompted. In **Macs → Background & Notifications**, check that **Background keepalive service** is enabled. If the manufacturer limits background activity, set the battery policy for AskHuman to **Unrestricted** and allow auto-start and background activity to keep MQTT connected.
-
-To undo it: click **Revoke** next to the phone in the Mac settings (`AskHuman channel ios revoke <name>`); on the phone use "Unpair this Mac" in the Mac's details, or "Forget all pairings" / "Forget All Macs & Data" at the bottom of the Macs tab. On iOS, reinstalling the app asks whether to keep pairings left in the Keychain; on Android, keys are stored in Android Keystore (`allowBackup="false"`), so uninstalling removes them and you pair again after reinstalling.
+To revoke access, click **Revoke** next to the phone in Settings or run `AskHuman channel mobile revoke <name>`. On the phone, choose **Unpair this computer** in the computer’s details or **Forget all pairings** at the bottom of the Computers tab. After reinstalling the app, you can keep the pairings saved in the iOS Keychain.
 
 ## 4. Send a test question
 
-When setup is complete the page shows "Ready". Click **Send test question** and answer it on the phone. This sends an immediate alert without a model call. To test background alerts, put AskHuman in the background on your phone and send the question again.
+When the page shows **Ready**, click **Send test question** or run `AskHuman channel mobile test-question`. Tap **Received** on the phone within 120 seconds. This test sends a push immediately without calling a model. To test notifications, put the app in the background and send another test.
 
-On **iOS**, other questions are pushed over APNs only after your Mac has been idle for 15 minutes by default; **Push timing** on the page changes it to 5 minutes or "Immediately". On **Android**, notifications arrive immediately over the live `remoteMessaging` foreground MQTT connection whenever **Background keepalive service** is active (no APNs relay or idle-push wait). On both platforms, the phone's inbox never waits: a question shows up as soon as it is asked.
+For other questions, the default is to send a notification after 15 minutes of inactivity on this computer. Under **Push timing**, choose 5 minutes or **Immediately** to hear sooner. If idle time is unavailable, as on a headless Linux server, notifications go out immediately. A connected phone’s inbox always updates right away.
 
-## Several Macs
+**After pairing on Android**, allow notifications when prompted. In **Macs → Background & Notifications**, check that **Background keepalive service** is enabled. If the manufacturer limits background activity, set the battery policy for AskHuman to **Unrestricted** and allow auto-start and background activity to keep MQTT connected. On Android, keys are stored in Android Keystore (`allowBackup="false"`), so uninstalling removes them and you pair again after reinstalling.
 
-Use the same broker account on the second Mac. On the first Mac, open "Connection" and click **Copy connection string**. It contains the broker password, so pass it only between your own devices. On the second Mac, pick a broker service in step 1, click "Import from another Mac…", paste the string and click Import. In the **Macs** tab on your phone, tap **Add a Mac** on iOS or **Pair a Mac** on Android and follow step 3. The equivalent commands for the connection string are `AskHuman channel ios export` and `AskHuman channel ios import -`.
+## Pair several computers
 
-## Keeping the Mac visible on the phone
+A phone uses one broker account at a time. On the configured computer, open **Connection** → **Copy connection string**. On the second computer, choose a broker in step 1, click **Import from another computer…**, paste the string and click **Import**. The string contains the broker password. Transfer it privately and clear the clipboard afterward.
 
-The Mac's background service runs while your Agents work. When the service stops, the phone shows the Mac as offline. To keep the Mac visible, turn on "Keep this Mac reachable" or set "Background service" to "Always running" in Settings → General → Menu bar & background. Turning on "Allow creating Agent tasks from phone or IM" keeps the service running.
+Over SSH, run this on the configured computer, replacing `HOST` with the second computer.
+
+```sh
+AskHuman channel ios export | ssh HOST 'AskHuman channel ios import -'
+```
+
+Import selects Broker mode. Run `AskHuman channel enable ios` on the second computer, then pair the phone with it as in step 3. To share requests between computers, see [Link another computer](./ios-usage.en.md#link-another-computer).
+
+## Keep this computer reachable
+
+The phone shows a computer as offline when its background service stops. Turn on **Keep this computer reachable** to run the service between Agent sessions. This is the same as choosing **Always running** under Settings → General → Menu bar & background → Background service. **Allow creating Agent tasks from phone or IM** keeps it on.
+
+On Linux, `AskHuman doctor` reports whether the service is installed, enabled and supervised. With `systemd --user`, it can start at login. To start at boot and keep it running after logout, you can enable lingering yourself with `loginctl enable-linger`. Without a user service manager, AskHuman uses graphical login autostart where available. If neither is available, run `AskHuman daemon start` after logging in. The service can stay running, but won’t start automatically.
 
 ## How it works, and who can see what
 
 ```
-Agent ─► AskHuman on the Mac ──MQTT (TLS/WSS)──► your broker ──► iOS / Android AskHuman
-                 └── (iOS only) push relay (cloud function) ──► APNs ──► iPhone notification
+Agent ─► AskHuman on the computer ─┬─ MQTT (TLS/WSS) ─► broker ─► iPhone
+                                  ├─ Direct (Wi-Fi or private network) ─► iPhone
+                                  └─ push relay ─► APNs ─► iPhone notification
 ```
 
-- **End-to-end encrypted.** Every pairing creates a pair of keys (X25519 + HKDF-SHA256 + ChaCha20-Poly1305) only that Mac and that phone know. The broker and the push relay see ciphertext and metadata such as "who is online", never your questions or answers. On iOS, the question summary on the lock screen is encrypted too: the notification extension on the phone decrypts it, and if that fails you only see a generic line.
-- **The public push relay only forwards iOS pushes and stores nothing.** It sees the device token and the app's bundle ID when an iPhone registers for pushes, the encrypted envelope and the handle when a push is sent, and the network address of each request (used only in memory to limit abuse, never written to a log; Tencent Cloud's own access logs are separate). The Apple push key lives only in the relay's cloud function; the Mac holds no Apple key. See the [privacy policy](https://naituw.github.io/AskHuman/privacy/).
-- **Android needs no push relay or Google FCM.** The Android client maintains a direct, end-to-end encrypted MQTT connection (TLS 8883 or WSS 443/8084) via an Android `remoteMessaging` foreground service and decrypts notifications locally on the device. While in the background it closes live session watches to keep broker traffic low.
+- **End-to-end encrypted.** Every pairing creates a pair of keys only that computer and that phone know. The broker and the push relay see ciphertext and metadata such as "who is online", never your questions or answers. The question summary on the lock screen is encrypted too: the notification extension on the phone decrypts it, and if that fails you only see a generic line.
+- **The public push relay only forwards pushes and stores nothing.** It sees the device token and the app's bundle ID when the phone registers for pushes, the encrypted envelope and the handle when a push is sent, and the network address of each request (used only in memory to limit abuse, never written to a log; Tencent Cloud's own access logs are separate). The Apple push key lives only in the relay's cloud function; the computer holds no Apple key. See the [privacy policy](https://naituw.github.io/AskHuman/privacy/).
+- **This fork’s Android client** keeps a foreground MQTT connection for live alerts, and can use ServerChan as an optional offline fallback. See [android/README.md](../../android/README.md).
 
 ## Troubleshooting
 
 | Symptom | What to do |
 |---|---|
-| Settings say "Broker not connected" | Click "Test connection" for the reason. When the office network blocks 8883 it falls back to WSS 8084 by itself; an authentication failure is usually a wrong password or access control |
-| **iOS only** · Questions arrive while the app is open, but no APNs alerts | Check notification permission and look for "push is no longer valid" under the phone in Mac Settings. If you use the public relay, `https://askhuman-relay.maipo.me/v1/health` should return `"apns":true` |
-| Android stops receiving alerts in the background | Confirm notification permission is granted and **Background keepalive service** is enabled (**Active**) under **Macs → Background & Notifications**. On OEM ROMs (HyperOS/MIUI, ColorOS, OriginOS, MagicOS, OneUI), set AskHuman's battery policy to **Unrestricted** and allow background activity / auto-start |
-| **iOS only** · A regular question has not triggered an alert | Alerts wait for the Mac's keyboard and mouse to be idle for the "Push timing" interval (15 minutes by default). Check that "The Mac has been idle for …" keeps growing or set the interval to "Immediately". Open the app to see pending questions |
-| **iOS only** · Alerts show only generic text | The notification extension could not decrypt the message. Make sure both devices share the same pairing. After reinstalling the app, pair again or keep the old pairings |
-| "This phone's clock differs too much from a Mac's" | Messages allow a clock difference of ±5 minutes. Correct the date and time on both devices |
-| That Mac shows offline on the phone | Its background service is not running (it exits when idle without Agent activity). Have an Agent ask once, or turn on "Keep this Mac reachable" on the page |
-| You want a Mac gone from the phone | Unpair it in the phone's Mac details and revoke the phone on the Mac |
+| Direct mode cannot connect | Check local network permission on iOS and the port shown by `AskHuman channel ios status`. Allow that port through the computer’s firewall on your private network. If discovery fails, enter a reachable hostname or IP in Direct mode settings and scan a fresh QR code |
+| Settings say "Broker not connected" | Click **Test connection**. If TLS is blocked, check the WSS port for your broker. For an authentication failure, check the password and access rules |
+| **iOS only** · Questions arrive while the app is open, but no APNs pushes | Check the system notification permission; look for "push is no longer valid" under the phone in AskHuman Settings on the computer; open `https://askhuman-relay.maipo.me/v1/health`, which should return `"apns":true` |
+| **iOS only** · A notification is late | Regular questions wait until the computer’s keyboard and mouse have been idle for the **Push timing** interval (15 minutes by default). Check whether “This computer has been idle for …” is increasing, or set **Push timing** to **Immediately**. Open the app to see all pending questions |
+| **iOS only** · Pushes arrive with a generic text only | The notification extension could not decrypt: make sure both sides share the same pairing; after reinstalling the app pair again or keep the old pairings |
+| The phone reports a clock mismatch | Messages allow a clock difference of ±5 minutes. Check the date and time on the phone and computer |
+| The computer appears offline | Check that it is awake, connected and running the background service. See [Keep this computer reachable](#keep-this-computer-reachable) |
+| You want to remove a computer | Unpair it on the phone and revoke the phone on that computer |
+| Android stops receiving alerts in the background | Confirm notification permission is granted and **Background keepalive service** is enabled under **Macs → Background & Notifications**. On OEM ROMs, set AskHuman’s battery policy to **Unrestricted** and allow background activity / auto-start |
 
 ## Advanced
 

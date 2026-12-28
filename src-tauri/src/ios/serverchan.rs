@@ -433,6 +433,7 @@ mod tests {
     #[test]
     fn message_formats_title_short_and_markdown_body() {
         let plain = PushPlain {
+            eid: None,
             k: "ask".into(),
             rid: Some("req-1".into()),
             mac: "MyMac".into(),

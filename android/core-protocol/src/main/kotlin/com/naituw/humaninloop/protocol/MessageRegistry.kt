@@ -27,6 +27,11 @@ object MessageRegistry {
         Unpaired.TYPE to Unpaired.serializer(),
         PushRegister.TYPE to PushRegister.serializer(),
         PushState.TYPE to PushState.serializer(),
+        PushDeliver.TYPE to PushDeliver.serializer(),
+        PushAck.TYPE to PushAck.serializer(),
+        PushUnregister.TYPE to PushUnregister.serializer(),
+        PushProbe.TYPE to PushProbe.serializer(),
+        PushProbeAck.TYPE to PushProbeAck.serializer(),
         InboxSnapshot.TYPE to InboxSnapshot.serializer(),
         RequestNew.TYPE to RequestNew.serializer(),
         RequestGet.TYPE to RequestGet.serializer(),
@@ -36,6 +41,8 @@ object MessageRegistry {
         RequestResolved.TYPE to RequestResolved.serializer(),
         AnswerSubmit.TYPE to AnswerSubmit.serializer(),
         AnswerAck.TYPE to AnswerAck.serializer(),
+        NoteAckBatch.TYPE to NoteAckBatch.serializer(),
+        NoteAckBatchAck.TYPE to NoteAckBatchAck.serializer(),
         ConfirmDecide.TYPE to ConfirmDecide.serializer(),
         ConfirmAck.TYPE to ConfirmAck.serializer(),
         AgentsSnapshot.TYPE to AgentsSnapshot.serializer(),
@@ -102,6 +109,12 @@ object MessageRegistry {
         UploadChunk.TYPE to UploadChunk.serializer(),
         UploadAck.TYPE to UploadAck.serializer(),
         UploadCancel.TYPE to UploadCancel.serializer(),
+        DirectRequest.TYPE to DirectRequest.serializer(),
+        DirectOffer.TYPE to DirectOffer.serializer(),
+        PreviewStart.TYPE to PreviewStart.serializer(),
+        PreviewReady.TYPE to PreviewReady.serializer(),
+        PreviewData.TYPE to PreviewData.serializer(),
+        PreviewEnd.TYPE to PreviewEnd.serializer(),
     ) as Map<String, KSerializer<WireMessage>>
 
     /**

@@ -1605,7 +1605,7 @@ pub struct TodosInit {
     lang: String,
     /// 与弹窗一致的提交快捷键：`cmdEnter`（⌘/Ctrl+Enter）或 `enter`（裸 Enter）。
     popup_submit_key: String,
-    /// Whether a supported platform terminal is available for creating Agent tasks.
+    /// Whether this computer can start a task for a local todo.
     new_task_supported: bool,
     /// Perf instrumentation is on for this process (`ASKHUMAN_PERF_ID` present); the frontend
     /// reports its milestones only then.
@@ -1632,7 +1632,9 @@ pub async fn todos_init() -> TodosInit {
                 .code()
                 .to_string(),
             popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-            new_task_supported: crate::integrations::agent_launch::terminal_available(),
+            new_task_supported: crate::integrations::agent_start::has_launcher(
+                config.agent_tasks.effective_terminal(),
+            ),
             perf: !crate::perf::effective_id().is_empty(),
             home: crate::paths::home().to_string_lossy().to_string(),
             thread_text_max: crate::todos::MAX_TEXT_CHARS,
@@ -2385,13 +2387,22 @@ pub async fn local_image_prepare(
     path: String,
     request_id: Option<String>,
     project: Option<String>,
+    thumbnail: Option<bool>,
 ) -> Result<crate::local_image::Prepared, String> {
     crate::app::attachment_owner::allow_local_files(
         tauri::Manager::app_handle(&window),
         window.label(),
         request_id.as_deref(),
     )?;
-    crate::local_image::prepare_for_window(window, registry, scope, path, project).await
+    crate::local_image::prepare_for_window(
+        window,
+        registry,
+        scope,
+        path,
+        project,
+        thumbnail.unwrap_or(false),
+    )
+    .await
 }
 
 /// 用系统默认程序打开文件（macOS open / Windows start / Linux xdg-open）。
@@ -3084,20 +3095,22 @@ pub async fn popup_preview_thumbnail(
     index: usize,
 ) -> Result<Option<String>, String> {
     if crate::app::attachment_owner::is_remote(&window, &request_id) {
-        if crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id).is_some() {
-            return Ok(None);
-        }
         let inbox = window
             .app_handle()
             .try_state::<crate::app::popup_inbox::Inbox>()
             .ok_or("popup inbox is unavailable")?;
-        return inbox.remote_thumbnail(&request_id, index);
+        if let Some((parent_id, asset_id)) =
+            crate::app::attachment_owner::parse_popup_remote_history_owner(&request_id)
+        {
+            if index != 0 {
+                return Err("invalid attachment index".into());
+            }
+            return inbox.remote_history_thumbnail(parent_id, asset_id).await;
+        }
+        return inbox.remote_thumbnail(&request_id, index).await;
     }
     let path = crate::app::attachment_owner::file(&window, &request_id, index, false)?.path;
-    let image =
-        tauri::async_runtime::spawn_blocking(move || crate::attachment_preview::thumbnail(&path))
-            .await
-            .map_err(|e| e.to_string())?;
+    let image = crate::attachment_preview::thumbnail_async(path).await?;
     crate::app::attachment_owner::file(&window, &request_id, index, false)?;
     Ok(image)
 }
@@ -3233,9 +3246,16 @@ pub async fn popup_remote_cached_image(
     registry: tauri::State<'_, crate::local_image::Registry>,
     request_id: String,
     index: usize,
+    thumbnail: Option<bool>,
 ) -> Result<Option<crate::local_image::Prepared>, String> {
     active_remote_inbox(&window, &request_id)?
-        .remote_cached_image(registry.inner(), window.label(), &request_id, index)
+        .remote_cached_image(
+            registry.inner(),
+            window.label(),
+            &request_id,
+            index,
+            thumbnail.unwrap_or(false),
+        )
         .await
 }
 
@@ -4031,7 +4051,7 @@ pub struct AgentsInit {
     lang: String,
     /// 与弹窗一致的提交快捷键（控制台输入框 ⌘↵ 发送）。
     popup_submit_key: String,
-    /// Whether a supported platform terminal is available for creating Agent tasks.
+    /// Local launchers only. Linked computers report their own capabilities in the console.
     new_task_supported: bool,
     /// Whether the Labs Agent-collaboration master switch is currently enabled.
     agent_collaboration_enabled: bool,
@@ -4047,7 +4067,7 @@ pub async fn agents_init() -> Result<AgentsInit, String> {
                 .code()
                 .to_string(),
             popup_submit_key: config.general.popup_submit_key.as_str().to_string(),
-            new_task_supported: crate::integrations::agent_launch::terminal_available_for(
+            new_task_supported: crate::integrations::agent_start::has_launcher(
                 config.agent_tasks.effective_terminal(),
             ),
             agent_collaboration_enabled: config.agent_collaboration.enabled,
@@ -5056,9 +5076,7 @@ fn save_settings_sync(
 ) -> Result<(crate::config::GeneralConfig, bool), String> {
     if config.agent_tasks.enabled {
         config.general.daemon_lifecycle = crate::config::DaemonLifecycleMode::KeepAlive;
-        if !crate::dev_instance::is_dev_instance_context() {
-            crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
-        }
+        crate::integrations::login_item::sync_daemon(true).map_err(|e| e.to_string())?;
     }
     let cursor_bg_changed = {
         let _lock = crate::file_lock::FileLock::exclusive(
@@ -5286,17 +5304,21 @@ pub async fn agent_launch_command_test(
 #[serde(rename_all = "camelCase")]
 pub struct AgentTaskTerminalStatus {
     pub rex_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_service: Option<crate::integrations::login_item::DaemonServiceStatus>,
 }
 
 #[tauri::command]
 pub async fn agent_task_terminal_status() -> AgentTaskTerminalStatus {
     tokio::task::spawn_blocking(|| AgentTaskTerminalStatus {
         rex_available: crate::integrations::rex::is_available(),
+        daemon_service: crate::integrations::login_item::daemon_service_status(),
     })
     .await
     .inspect_err(|e| eprintln!("[askhuman] agent_task_terminal_status worker failed: {e}"))
     .unwrap_or(AgentTaskTerminalStatus {
         rex_available: false,
+        daemon_service: None,
     })
 }
 
@@ -7318,6 +7340,22 @@ pub async fn collab_detach_session(
 }
 
 #[tauri::command]
+pub async fn collab_close_session(
+    agent: crate::agents::AgentKind,
+    session_id: String,
+    force: Option<bool>,
+    expected_process_gen: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    crate::client::session_edit(crate::agents::session_edit::Op::CloseSession {
+        agent,
+        session_id,
+        force: force.unwrap_or(false),
+        expected_process_gen,
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn collab_adopt_session(
     target_agent: crate::agents::AgentKind,
     target_session_id: String,
@@ -7617,9 +7655,15 @@ pub async fn ios_op(op: crate::ipc::IosOp) -> Result<crate::ipc::IosResult, Stri
     crate::client::ios_op(op).await
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct IosTestArgs {
+    #[serde(default)]
+    pub mode: crate::config::IosTransportMode,
+    #[serde(default)]
+    pub direct_host: String,
+    #[serde(default)]
+    pub direct_port: u16,
     pub host: String,
     pub port: u16,
     pub ws_port: u16,
@@ -7645,6 +7689,10 @@ pub fn ios_default_relay_url() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IosTestResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apns: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fcm: Option<bool>,
     pub message: String,
     pub warnings: Vec<String>,
     /// Non-blocking warning when the broker succeeded but the iOS APNs push relay failed or lacks
@@ -7665,11 +7713,16 @@ fn with_warning_lines(lang: crate::i18n::Lang, message: &str, warnings: &[String
 
 impl IosTestResult {
     pub fn to_plain_text(&self, lang: crate::i18n::Lang) -> String {
+        let mut message = self.message.clone();
+        if let (Some(apns), Some(fcm)) = (self.apns, self.fcm) {
+            let status = |enabled| if enabled { "✓" } else { "–" };
+            message.push_str(&format!(" (APNs {} · FCM {})", status(apns), status(fcm)));
+        }
         let mut all_warnings = self.warnings.clone();
         if let Some(relay_warning) = &self.relay_warning {
             all_warnings.push(relay_warning.clone());
         }
-        with_warning_lines(lang, &self.message, &all_warnings)
+        with_warning_lines(lang, &message, &all_warnings)
     }
 }
 
@@ -7683,11 +7736,15 @@ fn ios_test_result_from_relay(
 ) -> IosTestResult {
     match relay {
         None => IosTestResult {
+            apns: None,
+            fcm: None,
             message: format!("{broker} {}", crate::i18n::tr(lang, "cmd.iosRelayNone")),
             warnings,
             relay_warning: None,
         },
         Some(Ok(health)) if health.apns => IosTestResult {
+            apns: Some(health.apns),
+            fcm: Some(health.fcm),
             message: format!(
                 "{broker} {}",
                 crate::i18n::tr(lang, "cmd.iosRelayOk")
@@ -7697,6 +7754,8 @@ fn ios_test_result_from_relay(
             relay_warning: None,
         },
         Some(Ok(health)) => IosTestResult {
+            apns: Some(health.apns),
+            fcm: Some(health.fcm),
             message: broker,
             warnings,
             relay_warning: Some(
@@ -7705,6 +7764,8 @@ fn ios_test_result_from_relay(
             ),
         },
         Some(Err(error)) => IosTestResult {
+            apns: None,
+            fcm: None,
             message: broker,
             warnings,
             relay_warning: Some(
@@ -7741,6 +7802,11 @@ impl IosTestError {
     pub fn to_plain_text(&self, lang: crate::i18n::Lang) -> String {
         with_warning_lines(lang, &self.message, &self.warnings)
     }
+
+    fn with_warnings(mut self, warnings: Vec<String>) -> Self {
+        self.warnings = warnings;
+        self
+    }
 }
 
 fn describe_probe_error(
@@ -7771,12 +7837,13 @@ fn describe_probe_error(
     }
 }
 
-/// Tests the settings of the form (not yet saved): connects to the broker, subscribes and sends a
-/// message to itself through it, checks the account stays inside its own namespace; then asks the
-/// relay in effect for its health.
+/// Checks the selected transport and push relay before saving the form.
 #[tauri::command]
 pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> {
     let lang = crate::i18n::Lang::current();
+    if args.mode.is_direct() {
+        return test_direct(args, lang).await;
+    }
     if args.host.trim().is_empty()
         || args.username.trim().is_empty()
         || (args.port == 0 && args.ws_port == 0)
@@ -7827,6 +7894,7 @@ pub async fn ios_test(args: IosTestArgs) -> Result<IosTestResult, IosTestError> 
     } else {
         Some(crate::ios::push::check_health(&relay_url).await)
     };
+    // Relay problems never fail the connection test: Android and Mac-to-Mac use MQTT directly.
     Ok(ios_test_result_from_relay(lang, broker, warnings, relay))
 }
 
@@ -7841,6 +7909,194 @@ pub async fn ios_serverchan_test(sendkey: String) -> Result<String, String> {
     let mac_name = AppConfig::load_without_secrets().channels.ios.mac_name;
     let ms = crate::ios::serverchan::send_test(&key, &mac_name, lang).await?;
     Ok(crate::i18n::tr(lang, "cmd.iosServerchanTestOk").replace("{ms}", &ms.to_string()))
+}
+
+async fn probe_relay(
+    lang: crate::i18n::Lang,
+    url: &str,
+    mode: crate::config::IosTransportMode,
+    message: String,
+    warnings: Vec<String>,
+) -> Result<IosTestResult, IosTestError> {
+    let tr = |key| crate::i18n::tr(lang, key);
+    let mut result = IosTestResult {
+        apns: None,
+        fcm: None,
+        message,
+        warnings,
+        relay_warning: None,
+    };
+    let relay_url = crate::config::effective_relay_url(url);
+    if relay_url.is_empty() {
+        result
+            .message
+            .push_str(&format!(" {}", tr("cmd.iosRelayNone")));
+        return Ok(result);
+    }
+    match crate::ios::push::check_health(&relay_url).await {
+        Ok(health) => {
+            result.apns = Some(health.apns);
+            result.fcm = Some(health.fcm);
+            let ms = health.elapsed_ms.to_string();
+            if mode.is_direct() && !health.apns {
+                result
+                    .warnings
+                    .push(tr("cmd.iosDirectNoApns").replace("{ms}", &ms));
+            } else {
+                let relay = if health.apns || health.fcm {
+                    tr("cmd.iosRelayOk").replace("{ms}", &ms)
+                } else {
+                    format!("MQTT ✓ · HTTP {ms} ms")
+                };
+                result.message.push_str(&format!(" {relay}"));
+            }
+        }
+        Err(error) if mode.is_direct() => {
+            result
+                .warnings
+                .push(tr("cmd.iosDirectRelayFailed").replace("{error}", &error));
+        }
+        Err(error) => {
+            return Err(IosTestError::new(
+                "relay",
+                tr("cmd.iosRelayFailed").replace("{error}", &error),
+            )
+            .with_warnings(result.warnings));
+        }
+    }
+    Ok(result)
+}
+
+#[test]
+fn ios_direct_host_accepts_only_bare_endpoints() {
+    for host in [
+        "",
+        "mac.example",
+        "vpn-1.example",
+        "192.0.2.1",
+        "2001:db8::1",
+        "fd00::1",
+    ] {
+        assert!(valid_direct_host(host, false));
+    }
+    for host in ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"] {
+        assert!(!valid_direct_host(host, false));
+        assert!(valid_direct_host(host, true));
+    }
+    for host in [
+        "0.0.0.0",
+        "224.0.0.1",
+        "239.255.255.255",
+        "::",
+        "ff00::1",
+        "::ffff:224.0.0.1",
+    ] {
+        assert!(!valid_direct_host(host, false));
+        assert!(!valid_direct_host(host, true));
+    }
+    for host in [
+        " mac",
+        "mac host",
+        "https://mac",
+        "mac/path",
+        "mac:123",
+        "mac?",
+        "bad..host",
+        "127.1",
+        "999.0.0.1",
+        "127.0.0.1.",
+    ] {
+        assert!(!valid_direct_host(host, false));
+    }
+}
+
+fn valid_direct_host(host: &str, insecure_local: bool) -> bool {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let ip = ip.to_canonical();
+        return !ip.is_unspecified() && !ip.is_multicast() && (insecure_local || !ip.is_loopback());
+    }
+    host.is_empty()
+        || (host.len() <= 253
+            && host.bytes().any(|b| b.is_ascii_alphabetic())
+            && host
+                .strip_suffix('.')
+                .unwrap_or(host)
+                .split('.')
+                .all(|label| {
+                    (1..=63).contains(&label.len())
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                }))
+}
+
+async fn test_direct(
+    args: IosTestArgs,
+    lang: crate::i18n::Lang,
+) -> Result<IosTestResult, IosTestError> {
+    use crate::ios::gateway::local_transfer::{addresses, bind_direct_port};
+    use crate::ipc::{IosOp, IosResult};
+    let tr = |key| crate::i18n::tr(lang, key);
+    if !valid_direct_host(&args.direct_host, args.insecure_local) {
+        return Err(IosTestError::new("input", tr("cmd.iosDirectInvalid")));
+    }
+    let target = crate::config::IosChannelConfig {
+        direct_port: args.direct_port,
+        ..Default::default()
+    }
+    .effective_direct_port();
+    let live = match crate::client::ios_op_if_running(IosOp::State).await {
+        Ok(Some(IosResult::State { state: Some(state) })) => state
+            .direct_port
+            .filter(|&port| {
+                port == target
+                    || AppConfig::load_without_secrets()
+                        .channels
+                        .ios
+                        .effective_direct_port()
+                        == target
+            })
+            .map(|port| (port, state.direct_hosts, state.bonjour)),
+        _ => None,
+    };
+    let (port, mut hosts, bonjour) = if let Some(live) = live {
+        live
+    } else {
+        let bind_error = |e: std::io::Error| {
+            IosTestError::new(
+                "other",
+                tr("cmd.iosDirectFailed").replace("{error}", &e.to_string()),
+            )
+        };
+        let listener = bind_direct_port(target).await.map_err(bind_error)?;
+        let addr = listener.local_addr().map_err(bind_error)?;
+        let bonjour =
+            crate::ios::bonjour::BonjourGuard::register(&crate::ios::crypto::new_id(), addr.port())
+                .is_some();
+        (addr.port(), addresses(addr.is_ipv6()), bonjour)
+    };
+    if !args.direct_host.is_empty() {
+        hosts.insert(0, args.direct_host);
+    }
+    let mut warnings = Vec::new();
+    if hosts.is_empty() {
+        warnings.push(tr("cmd.iosDirectNoHosts").into());
+    }
+    let message = tr("cmd.iosDirectOk")
+        .replace("{target}", &target.to_string())
+        .replace("{port}", &port.to_string())
+        .replace("{hosts}", &hosts.join(", "))
+        .replace(
+            "{bonjour}",
+            tr(if bonjour {
+                "cmd.iosDirectAvailable"
+            } else {
+                "cmd.iosDirectUnavailable"
+            }),
+        );
+    probe_relay(lang, &args.relay_url, args.mode, message, warnings).await
 }
 
 /// Broker settings as pasteable `ahconn1.` text (includes the broker password).
@@ -8592,6 +8848,7 @@ mod agent_event_tests {
                 daemon_version: "test".into(),
                 status: HelloStatus::Ok,
                 agent_lifecycle_version,
+                supports_collab_close: true,
                 reason: None,
             }),
         )
@@ -8788,6 +9045,7 @@ mod tests {
         disk.channels.slack.bot_token = "fixture-slack-bot".into();
         disk.channels.slack.app_token = "fixture-slack-app".into();
         disk.channels.ios.password = "fixture-ios".into();
+        disk.channels.ios.serverchan_sendkey = "fixture-serverchan".into();
         disk.save_to(&crate::paths::config_file()).unwrap();
 
         let mut fast = get_settings_fast().await.unwrap();
@@ -8817,7 +9075,7 @@ mod tests {
         let flags = get_settings_secret_presence().await.unwrap();
         assert!(flags == full.secrets_present);
         let flags = serde_json::to_value(flags).unwrap();
-        assert_eq!(flags.as_object().unwrap().len(), 6);
+        assert_eq!(flags.as_object().unwrap().len(), 7);
         assert!(flags
             .as_object()
             .unwrap()
@@ -9345,12 +9603,15 @@ mod tests {
         }
         testutil::throwaway_home();
         let mut initial = AppConfig::default();
+        assert_eq!(initial.agent_collaboration.max_children_per_parent, 24);
+        assert_eq!(initial.agent_collaboration.auto_close_grace_secs, 600);
         initial.channels.telegram.bot_token = "test-fallback".into();
         initial.save_to(&crate::paths::config_file()).unwrap();
         let saved = save_agent_collaboration_settings_sync(
             AgentCollaborationConfig {
                 max_depth: 0,
                 max_children_per_parent: 100,
+                auto_close_grace_secs: 86_401,
                 targets: [("unknown".into(), CollabPolicy::Allow)].into(),
                 pairs: [
                     ("claude->codex".into(), CollabPolicy::Deny),
@@ -9364,6 +9625,7 @@ mod tests {
         .unwrap();
         assert_eq!(saved.max_depth, 1);
         assert_eq!(saved.max_children_per_parent, 64);
+        assert_eq!(saved.auto_close_grace_secs, 86_400);
         assert!(saved.targets.is_empty());
         assert_eq!(saved.pairs.len(), 1);
         assert_eq!(saved.pairs["claude->codex"], CollabPolicy::Deny);
@@ -10592,6 +10854,7 @@ mod open_and_image_security_tests {
             Vec::new(),
             Some(Ok(RelayHealth {
                 apns: true,
+                fcm: false,
                 elapsed_ms: 42,
             })),
         );
@@ -10605,6 +10868,7 @@ mod open_and_image_security_tests {
             vec!["Isolation warning".into()],
             Some(Ok(RelayHealth {
                 apns: false,
+                fcm: false,
                 elapsed_ms: 55,
             })),
         );

@@ -193,9 +193,9 @@ fun TodoRefPresenterSheet(
                         )
                     }
                     is TodoRefResolution.NotFound -> {
-                        val macLabel = state.macName ?: stringResource(R.string.your_mac)
+                        val macLabel = state.macName ?: stringResource(R.string.your_computer)
                         EmptyStateView(
-                            title = stringResource(R.string.not_on_this_mac),
+                            title = stringResource(R.string.not_on_this_computer),
                             description = stringResource(
                                 R.string.it_was_removed_or_it_has_not_reached_arg_yet,
                                 macLabel,
@@ -209,9 +209,9 @@ fun TodoRefPresenterSheet(
                         )
                     }
                     is TodoRefResolution.Offline -> {
-                        val macLabel = state.macName ?: stringResource(R.string.your_mac)
+                        val macLabel = state.macName ?: stringResource(R.string.your_computer)
                         EmptyStateView(
-                            title = stringResource(R.string.mac_not_reachable),
+                            title = stringResource(R.string.computer_not_reachable),
                             description = stringResource(
                                 R.string.arg_is_not_reachable_its_todos_show_up_here_when_it_df69de,
                                 macLabel,

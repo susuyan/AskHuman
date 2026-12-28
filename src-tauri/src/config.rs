@@ -497,12 +497,40 @@ pub struct SlackChannelConfig {
     pub user_id: String,
 }
 
+pub const IOS_DIRECT_DEFAULT_PORT: u16 = 48791;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IosTransportMode {
+    #[default]
+    Broker,
+    Direct,
+}
+impl IosTransportMode {
+    pub fn is_broker(&self) -> bool {
+        matches!(self, Self::Broker)
+    }
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
+}
+
+pub(crate) fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
 /// iOS 渠道配置（docs/specs/ios-channel.md）。
 /// Shape: a bring-your-own MQTT broker (requirements: docs/wiki/ios-broker.md) plus a push relay; the phone and the
 /// Mac encrypt end to end, so the broker only sees ciphertext.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IosChannelConfig {
+    #[serde(default, skip_serializing_if = "IosTransportMode::is_broker")]
+    pub mode: IosTransportMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub direct_host: String,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub direct_port: u16,
     pub enabled: bool,
     /// Broker host name.
     pub host: String,
@@ -561,6 +589,19 @@ fn effective_relay_url_with(configured: &str, built_in: &str) -> String {
 }
 
 impl IosChannelConfig {
+    pub fn effective_direct_port(&self) -> u16 {
+        if self.direct_port == 0 {
+            IOS_DIRECT_DEFAULT_PORT
+        } else {
+            self.direct_port
+        }
+    }
+
+    pub fn fixed_host(&self) -> Option<String> {
+        let host = self.direct_host.trim();
+        (!host.is_empty()).then(|| host.to_owned())
+    }
+
     /// The push timing D in effect, clamped to `0..=IOS_ALERT_AFTER_SECS_MAX`; the file keeps
     /// whatever was written.
     pub fn effective_alert_after_secs(&self) -> u64 {
@@ -586,6 +627,9 @@ impl Default for IosChannelConfig {
         Self {
             enabled: false,
             host: String::new(),
+            mode: IosTransportMode::Broker,
+            direct_host: String::new(),
+            direct_port: 0,
             port: 8883,
             ws_port: 8084,
             username: String::new(),
@@ -1029,7 +1073,11 @@ fn default_collab_max_depth() -> u8 {
 }
 
 fn default_collab_max_children() -> u8 {
-    16
+    24
+}
+
+fn default_collab_auto_close_grace_secs() -> u64 {
+    600
 }
 
 /// Agent Collaboration API configuration (docs/specs/agent-collaboration-api.md D6/D7/D9/D11).
@@ -1054,9 +1102,12 @@ pub struct AgentCollaborationConfig {
     /// Maximum spawn nesting depth (default 4, clamped 1..=16).
     #[serde(default = "default_collab_max_depth")]
     pub max_depth: u8,
-    /// Maximum concurrent active children per parent (default 16, clamped 1..=64).
+    /// Maximum concurrent active children per parent (default 24, clamped 1..=64).
     #[serde(default = "default_collab_max_children")]
     pub max_children_per_parent: u8,
+    /// Grace period before automatic close, in seconds (default 600, clamped 0..=86_400).
+    #[serde(default = "default_collab_auto_close_grace_secs")]
+    pub auto_close_grace_secs: u64,
     /// Whether non-YOLO parents may spawn YOLO children without privilege match (default false).
     #[serde(default)]
     pub allow_yolo_spawn: bool,
@@ -1075,6 +1126,7 @@ impl Default for AgentCollaborationConfig {
             adopt_policy: CollabPolicy::Ask,
             max_depth: default_collab_max_depth(),
             max_children_per_parent: default_collab_max_children(),
+            auto_close_grace_secs: default_collab_auto_close_grace_secs(),
             allow_yolo_spawn: false,
             rex_placement: RexPlacementMode::Auto,
         }
@@ -1082,8 +1134,24 @@ impl Default for AgentCollaborationConfig {
 }
 
 impl AgentCollaborationConfig {
-    /// Apply only the rule edits made in Settings to the latest remembered policies.
+    /// Apply only the changes made in Settings to the latest configuration on disk.
     pub fn apply_settings(&mut self, previous: &Self, mut next: Self) {
+        macro_rules! preserve_unchanged {
+            ($field:ident) => {
+                if previous.$field == next.$field {
+                    next.$field = self.$field;
+                }
+            };
+        }
+        preserve_unchanged!(enabled);
+        preserve_unchanged!(default_policy);
+        preserve_unchanged!(adopt_policy);
+        preserve_unchanged!(max_depth);
+        preserve_unchanged!(max_children_per_parent);
+        preserve_unchanged!(auto_close_grace_secs);
+        preserve_unchanged!(allow_yolo_spawn);
+        preserve_unchanged!(rex_placement);
+
         for (disk, before, edited) in [
             (&mut self.pairs, &previous.pairs, &mut next.pairs),
             (&mut self.targets, &previous.targets, &mut next.targets),
@@ -1100,6 +1168,7 @@ impl AgentCollaborationConfig {
     pub fn sanitize(mut self) -> Self {
         self.max_depth = self.max_depth.clamp(1, 16);
         self.max_children_per_parent = self.max_children_per_parent.clamp(1, 64);
+        self.auto_close_grace_secs = self.auto_close_grace_secs.clamp(0, 86_400);
         self.targets = self
             .targets
             .into_iter()
@@ -1190,7 +1259,9 @@ impl AppConfig {
     /// while falling back to defaults on malformed JSON.
     pub fn try_load_from(path: &Path) -> std::io::Result<Self> {
         let text = std::fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&text).unwrap_or_default())
+        let mut config: Self = serde_json::from_str(&text).unwrap_or_default();
+        config.agent_collaboration = config.agent_collaboration.sanitize();
+        Ok(config)
     }
 
     /// 从指定路径读取；文件缺失或损坏时返回默认配置（容错）。
@@ -1627,6 +1698,31 @@ mod tests {
         let json = serde_json::to_value(&partial).unwrap();
         assert!(json["channels"]["ios"].get("insecureLocal").is_none());
         assert_eq!(json["channels"]["ios"]["relayUrl"], "");
+    }
+
+    #[test]
+    fn ios_direct_config_is_additive_and_needs_no_broker() {
+        let mut config = AppConfig::default();
+        config.channels.ios.enabled = true;
+        let broker = serde_json::to_value(&config.channels.ios).unwrap();
+        for key in ["mode", "directHost", "directPort"] {
+            assert!(broker.get(key).is_none());
+        }
+        assert!(!crate::app::is_ios_active(&config));
+        config.channels.ios.mode = IosTransportMode::Direct;
+        assert!(crate::app::is_ios_active(&config));
+        assert_eq!(config.channels.ios.effective_direct_port(), 48791);
+        config.channels.ios.enabled = false;
+        assert!(!crate::app::is_ios_active(&config));
+        let mut direct = broker;
+        direct["mode"] = "direct".into();
+        direct["enabled"] = false.into();
+        direct["directHost"] = "mac.example".into();
+        direct["directPort"] = 1234.into();
+        let cfg: IosChannelConfig = serde_json::from_value(direct.clone()).unwrap();
+        assert_eq!(cfg.effective_direct_port(), 1234);
+        assert_eq!(cfg.mode, IosTransportMode::Direct);
+        assert_eq!(serde_json::to_value(cfg).unwrap(), direct);
     }
 
     #[test]
@@ -2081,6 +2177,72 @@ mod tests {
         let explicit_on: AppConfig =
             serde_json::from_str(r#"{"agentCollaboration":{"enabled":true}}"#).unwrap();
         assert!(explicit_on.agent_collaboration.enabled);
+    }
+
+    #[test]
+    fn collaboration_limits_default_only_when_missing() {
+        let defaults = AgentCollaborationConfig::default();
+        assert_eq!(defaults.max_children_per_parent, 24);
+        assert_eq!(defaults.auto_close_grace_secs, 600);
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"agentCollaboration":{}}"#).unwrap();
+        assert_eq!(AppConfig::load_from(&path).agent_collaboration, defaults);
+        std::fs::write(
+            &path,
+            r#"{"agentCollaboration":{"maxChildrenPerParent":16}}"#,
+        )
+        .unwrap();
+        let saved = AppConfig::load_from(&path).agent_collaboration;
+        assert_eq!(saved.max_children_per_parent, 16);
+        assert_eq!(saved.auto_close_grace_secs, 600);
+    }
+
+    #[test]
+    fn collaboration_grace_is_clamped_on_sanitize_and_disk_load() {
+        let config = AgentCollaborationConfig {
+            auto_close_grace_secs: 86_401,
+            ..Default::default()
+        };
+        assert_eq!(config.sanitize().auto_close_grace_secs, 86_400);
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"agentCollaboration":{"autoCloseGraceSecs":90000}}"#,
+        )
+        .unwrap();
+        let saved = AppConfig::try_load_from(&path).unwrap().agent_collaboration;
+        assert_eq!(saved.auto_close_grace_secs, 86_400);
+    }
+
+    #[test]
+    fn stale_collaboration_settings_only_replace_edited_fields() {
+        let previous = AgentCollaborationConfig::default();
+        let mut disk = AgentCollaborationConfig {
+            default_policy: CollabPolicy::Deny,
+            adopt_policy: CollabPolicy::Allow,
+            max_depth: 2,
+            max_children_per_parent: 16,
+            auto_close_grace_secs: 120,
+            allow_yolo_spawn: true,
+            rex_placement: RexPlacementMode::Tab,
+            ..Default::default()
+        };
+        let mut expected = disk.clone();
+        let mut next = previous.clone();
+        next.enabled = true;
+        disk.apply_settings(&previous, next);
+        expected.enabled = true;
+        assert_eq!(disk, expected);
+
+        let mut next = previous.clone();
+        next.auto_close_grace_secs = 0;
+        disk.apply_settings(&previous, next);
+        expected.auto_close_grace_secs = 0;
+        assert_eq!(disk, expected);
     }
 
     #[cfg(unix)]

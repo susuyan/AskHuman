@@ -28,7 +28,7 @@ AskHuman is a human-in-the-loop interface for your Agents. When an Agent needs a
 
 The same request is delivered to every channel you have turned on: the AskHuman mobile apps (iOS 17+ and Android 8.0+ / API 26+, native Kotlin + Jetpack Compose), Telegram, Slack, DingTalk and Feishu. Channels run in parallel and the first answer wins.
 
-Besides answering, the mobile apps and the chat apps show what your Agents are doing and let you message a running session or start a new task. Several Macs can be linked so that questions from all of them arrive in one inbox, and everything sent between your Macs and mobile apps is end-to-end encrypted.
+Besides answering, the mobile apps and the chat apps show what your Agents are doing and let you message a running session or start a new task. **Multi-Device Interconnect** brings questions from your macOS, Windows and Linux computers into one inbox. Paired devices exchange end-to-end encrypted messages. Use an MQTT broker to link computers. Phones can also connect in **Direct mode** over Wi-Fi or a private network without a broker.
 
 <p align="center">
   <img src="assets/overview.webp" alt="AskHuman connects Agents and people: a command call from the Agent reaches the AskHuman window and chat apps" width="900">
@@ -48,14 +48,15 @@ AskHuman "Is it working?" -o! "Yes" -o "No"   # try it
 
 `AskHuman setup` connects your Agents, optionally sets up answering from your phone (iOS / Android) or a chat app, and lists the files it will change before it changes them. Run it again whenever you want to add an Agent or a channel, and restart Agent sessions that were already open.
 
-AskHuman runs on macOS, Windows (x64) and Linux (x64). If you prefer a plain download, take the archive for your platform from [GitHub Releases](https://github.com/Naituw/AskHuman/releases) and put `AskHuman` on your `PATH`. On Linux the window needs WebKitGTK (for example `libwebkit2gtk-4.1`).
+AskHuman runs on macOS, Windows (x64) and Linux (x64). If you prefer a plain download, take the archive for your platform from [GitHub Releases](https://github.com/Naituw/AskHuman/releases) and put `AskHuman` on your `PATH`. On Linux the window needs WebKitGTK (for example `libwebkit2gtk-4.1`). For a headless Linux server or WSL without a desktop, run `AskHuman setup --text` and install `tmux` to launch interactive Agent tasks remotely.
 
 On Nix (`x86_64-linux` and `aarch64-darwin`), run `nix run 'git+https://github.com/Naituw/AskHuman.git?lfs=1' -- setup` or install with `nix profile install 'git+https://github.com/Naituw/AskHuman.git?lfs=1'`. See the [Nix guide](packaging/nix/README.md) for flakes, overlays, Home Manager, and dev shells.
 
 ## Documentation
 
 - [Settings](docs/wiki/settings.en.md) · [Environment variables](docs/wiki/environment-variables.en.md)
-- Mobile apps (iOS & Android): [Setup](docs/wiki/ios-setup.en.md) · [Using the app](docs/wiki/ios-usage.en.md) · [Broker options](docs/wiki/ios-broker.en.md) · [iOS download](https://naituw.github.io/AskHuman/) · [Android APK](https://github.com/Naituw/AskHuman/releases/latest) · [Android client guide](android/README.md)
+- Mobile apps (iOS & Android): [Setup](docs/wiki/ios-setup.en.md) · [Using the app](docs/wiki/ios-usage.en.md) · [Broker options](docs/wiki/ios-broker.en.md) · [iOS download](https://naituw.github.io/AskHuman/) · [Android APK](https://github.com/susuyan/AskHuman/releases/latest) · [Android client guide](android/README.md)
+- [Android app setup](docs/wiki/android-setup.en.md)
 - Chat apps: [Telegram](docs/wiki/telegram-setup.en.md) · [Slack](docs/wiki/slack-setup.en.md) · [DingTalk](docs/wiki/dingtalk-setup.en.md) · [Feishu / Lark](docs/wiki/feishu-setup.en.md)
 - Agents: [Antigravity](docs/wiki/antigravity-setup.en.md) · [DeepSeek Harness](docs/wiki/deepseek-harness-setup.en.md)
 

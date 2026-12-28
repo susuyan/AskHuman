@@ -139,10 +139,10 @@ fun HistoryAttachmentViewerDialog(
     val pdfMatches by pdfController.searchMatches.collectAsState()
     val pdfActiveIdx by pdfController.activeMatchIndex.collectAsState()
 
-    val goneTitle = stringResource(DesignR.string.no_longer_on_the_mac)
-    val goneMessage = stringResource(DesignR.string.the_file_was_deleted_from_the_mac_often_because_the_03a8e4)
+    val goneTitle = stringResource(DesignR.string.no_longer_on_the_computer)
+    val goneMessage = stringResource(DesignR.string.the_file_was_deleted_from_the_computer_often_26e370)
     val tooLargeMessage = stringResource(DesignR.string.that_file_is_too_large_limit_10_mb)
-    val macOfflineMsg = stringResource(DesignR.string.the_mac_is_offline_try_again_when_it_is_back)
+    val macOfflineMsg = stringResource(DesignR.string.the_computer_is_offline_try_again_when_it_is_back)
     val couldNotOpenTitle = stringResource(DesignR.string.could_not_open_the_file)
     val degradedNotice = stringResource(DesignR.string.too_large_to_render_the_complete_source_is_shown)
 
@@ -379,7 +379,7 @@ fun HistoryAttachmentViewerDialog(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(28.dp))
                             Text(
-                                text = stringResource(DesignR.string.downloading_from_your_mac),
+                                text = stringResource(DesignR.string.downloading_from_your_computer),
                                 color = colors.secondaryForeground,
                                 style = MaterialTheme.typography.bodyMedium,
                             )

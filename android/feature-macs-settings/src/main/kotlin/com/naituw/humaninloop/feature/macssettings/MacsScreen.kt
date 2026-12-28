@@ -250,7 +250,7 @@ fun MacsScreen(
                 onBack = { setTarget(null) },
             )
             null -> EmptyStateView(
-                title = stringResource(DesignR.string.select_a_mac),
+                title = stringResource(DesignR.string.select_a_computer),
                 description = stringResource(DesignR.string.pick_one_from_the_list_to_see_how_it_is_doing_and_82370c),
                 icon = Icons.Rounded.Computer,
                 modifier = Modifier.fillMaxSize(),
@@ -307,7 +307,7 @@ private fun MacsAndSettingsList(
         snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = bottomInset)) },
         topBar = {
             AHRootTopHeader(
-                title = stringResource(DesignR.string.macs),
+                title = stringResource(DesignR.string.computers),
                 isScrolled = isScrolled,
             )
         },
@@ -332,7 +332,7 @@ private fun MacsAndSettingsList(
                 item(key = MacsTabSection.PAIRED_MACS.key) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SectionHeader(
-                            title = stringResource(DesignR.string.paired_macs),
+                            title = stringResource(DesignR.string.paired_computers),
                             icon = Icons.Rounded.Computer,
                         )
                         AHCard(padding = 0.dp) {
@@ -401,7 +401,7 @@ private fun MacsAndSettingsList(
                                     )
                                 }
                                 Text(
-                                    text = stringResource(DesignR.string.pair_a_mac),
+                                    text = stringResource(DesignR.string.add_a_computer),
                                     color = colors.accent,
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                     maxLines = 1,
@@ -413,7 +413,7 @@ private fun MacsAndSettingsList(
 
                         if (engine.macs.isEmpty()) {
                             Text(
-                                text = stringResource(DesignR.string.no_mac_is_paired_yet),
+                                text = stringResource(DesignR.string.no_computer_is_paired_yet),
                                 color = colors.secondaryForeground,
                                 style = AskHumanTextStyles.footnote,
                                 modifier = Modifier.padding(horizontal = 4.dp),

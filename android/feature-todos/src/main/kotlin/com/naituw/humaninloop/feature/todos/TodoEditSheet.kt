@@ -504,7 +504,7 @@ fun TodoEditSheet(
             if (!canWrite) {
                 AHInsetDivider(startIndent = 0.dp)
                 Text(
-                    text = stringResource(R.string.todos_can_be_changed_when_the_mac_is_reachable),
+                    text = stringResource(R.string.todos_can_be_changed_when_the_computer_is_reachable),
                     color = colors.secondaryForeground,
                     style = AskHumanTextStyles.footnote,
                 )

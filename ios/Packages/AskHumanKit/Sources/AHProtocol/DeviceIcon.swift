@@ -13,6 +13,7 @@ public enum DeviceIcon: String, Codable, CaseIterable, Sendable, Identifiable {
     case iphone = "iphone"
     case ipad = "ipad"
     case android = "android"
+    case androidPhone = "android-phone"
     case androidTablet = "android-tablet"
 
     public var id: String { rawValue }
@@ -26,8 +27,10 @@ public enum DeviceIcon: String, Codable, CaseIterable, Sendable, Identifiable {
         self = icon
     }
 
+    public static let defaultComputer: DeviceIcon = .pc
+
     /// Resolves the displayed icon: local override > peer/detected icon > fallback.
-    public static func effective(override: String?, reported: String?, fallback: DeviceIcon = .imac) -> DeviceIcon {
+    public static func effective(override: String?, reported: String?, fallback: DeviceIcon = .defaultComputer) -> DeviceIcon {
         DeviceIcon(wireValue: override) ?? DeviceIcon(wireValue: reported) ?? fallback
     }
 
@@ -45,6 +48,7 @@ public enum DeviceIcon: String, Codable, CaseIterable, Sendable, Identifiable {
         case .iphone: return "iphone"
         case .ipad: return "ipad"
         case .android: return "apps.iphone"
+        case .androidPhone: return "rectangle.portrait"
         case .androidTablet: return "apps.ipad"
         }
     }
@@ -63,6 +67,7 @@ public enum DeviceIcon: String, Codable, CaseIterable, Sendable, Identifiable {
         case .iphone: return "iPhone"
         case .ipad: return "iPad"
         case .android: return "Android"
+        case .androidPhone: return "Android phone"
         case .androidTablet: return "Android Tablet"
         }
     }

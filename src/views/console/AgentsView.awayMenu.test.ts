@@ -106,7 +106,7 @@ describe("console mute and away controls", () => {
     mocks.emitTauri("agents-updated", []);
     await flushPromises();
     const banner = wrapper.get('[data-testid="mute-banner"]');
-    expect(banner.text()).toContain("AskHuman is muted on this Mac");
+    expect(banner.text()).toContain("AskHuman is muted on this computer");
     expect(banner.text()).not.toContain("Codex");
     expect(wrapper.find('[data-testid="away-banner"]').exists()).toBe(false);
     expect(banner.get("button").text()).toBe("Resume takeover");
@@ -175,7 +175,7 @@ describe("console mute and away controls", () => {
     await flushPromises();
     expect(mocks.invoke).toHaveBeenCalledWith("away_apply", { op: { op: "setGlobal", mode: "mute" } });
     expect(wrapper.find('[data-testid="mute-blocked"]').exists()).toBe(false);
-    expect(wrapper.get('[data-testid="mute-banner"]').text()).toContain("AskHuman is muted on this Mac");
+    expect(wrapper.get('[data-testid="mute-banner"]').text()).toContain("AskHuman is muted on this computer");
   });
 
   it("shows a restoration notice without a count or a jump to a stale request", async () => {

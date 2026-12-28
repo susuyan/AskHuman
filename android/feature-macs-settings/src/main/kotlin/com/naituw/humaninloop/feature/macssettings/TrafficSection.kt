@@ -138,7 +138,7 @@ class TrafficRefreshState(initialLedger: TrafficLedger? = null) {
 private fun TrafficFeedback(result: TrafficResult) {
     val label = when (result) {
         TrafficResult.IDLE, TrafficResult.REFRESHING -> return
-        TrafficResult.WAITING -> DesignR.string.waiting_for_mac_usage
+        TrafficResult.WAITING -> DesignR.string.waiting_for_usage_from_computers
         TrafficResult.RECEIVED -> R.string.ms_traffic_received
         TrafficResult.THROTTLED -> R.string.ms_traffic_throttled
         TrafficResult.OFFLINE -> R.string.ms_traffic_offline
@@ -425,7 +425,7 @@ fun TrafficDetailScreen(
                                 AHInsetDivider(startIndent = 0.dp)
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = stringResource(DesignR.string.this_phone),
+                                    text = stringResource(DesignR.string.this_device),
                                     color = colors.secondaryForeground,
                                     style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
                                 )

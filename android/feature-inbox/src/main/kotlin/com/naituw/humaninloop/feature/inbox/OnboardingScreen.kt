@@ -93,7 +93,7 @@ fun OnboardingScreen(
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = stringResource(DesignR.string.pair_this_phone_with_askhuman_on_your_mac_questions_a0a8ca),
+                        text = stringResource(DesignR.string.pair_this_device_with_askhuman_on_your_computer_8e70d7),
                         color = colors.secondaryForeground,
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
@@ -104,7 +104,7 @@ fun OnboardingScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         OnboardingStepRow(
                             number = 1,
-                            text = stringResource(DesignR.string.on_the_mac_open_askhuman_settings_remote_control_70c1f5),
+                            text = stringResource(DesignR.string.on_the_computer_open_askhuman_settings_remote_52f23d),
                         )
                         OnboardingStepRow(
                             number = 2,
@@ -135,7 +135,7 @@ fun OnboardingScreen(
                             .semantics { testTag = "pair-a-mac" },
                     ) {
                         Text(
-                            text = stringResource(DesignR.string.pair_a_mac),
+                            text = stringResource(DesignR.string.add_a_computer),
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }

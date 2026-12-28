@@ -172,7 +172,7 @@ class DesignSystemTest {
         assertTrue(AHStrings.notificationByIosKey.size >= 16)
         assertEquals(AHStrings.totalPluralCount, AHStrings.pluralByIosKey.size)
         assertEquals(
-            AHStrings.mainByIosKey.size + AHStrings.notificationByIosKey.size + 3,
+            AHStrings.mainByIosKey.size + AHStrings.notificationByIosKey.size + 4,
             AHStrings.totalStringCount,
         )
 

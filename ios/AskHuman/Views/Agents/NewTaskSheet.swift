@@ -68,7 +68,7 @@ private struct NewTaskForm: View {
         Form {
             if store.taskMacs.count > 1 {
                 Section {
-                    Picker("Mac", selection: Binding(get: { composer.macId }, set: { store.selectTaskMac($0) })) {
+                    Picker("Target computer", selection: Binding(get: { composer.macId }, set: { store.selectTaskMac($0) })) {
                         ForEach(store.taskMacs) { mac in Text(verbatim: mac.name).tag(mac.id) }
                     }
                     .accessibilityIdentifier("task-mac")
@@ -223,7 +223,7 @@ private struct NewTaskForm: View {
                             .accessibilityIdentifier("task-fast-reset")
                     }
                 } else {
-                    Text("Update AskHuman and Codex on your Mac to choose a task speed.")
+                    Text("Update AskHuman and Codex on your computer to choose a task speed.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .accessibilityIdentifier("task-speed-unavailable")
                 }
@@ -321,7 +321,7 @@ private struct NewTaskForm: View {
                         .foregroundStyle(composer.overLimit ? Color.red : Color.secondary)
                         .monospacedDigit()
                 } else {
-                    Text("The Agent starts on your Mac.")
+                    Text("The Agent starts on your computer.")
                 }
             }
         }
@@ -420,7 +420,7 @@ private struct NewTaskForm: View {
                         .buttonStyle(.borderless)
                         .disabled(!composer.canAttachMore || sending)
                 } else {
-                    Text("Update AskHuman on this Mac to start tasks with attachments.")
+                    Text("Update AskHuman on this computer to start tasks with attachments.")
                         .font(.footnote).foregroundStyle(.secondary)
                         .accessibilityIdentifier("task-attachments-unavailable")
                 }
@@ -547,7 +547,7 @@ private struct NewTaskForm: View {
                     .accessibilityIdentifier("task-max-blocked")
             }
         } footer: {
-            Text("On the old request-based plan, Max is billed at API rates. It starts off for each new task, and your Mac keeps Max off unless you allow it.")
+            Text("On the old request-based plan, Max is billed at API rates. Your computer keeps Max off for each new task unless you allow it.")
         }
     }
 
@@ -556,7 +556,7 @@ private struct NewTaskForm: View {
         Section {
             switch options.permissionMode {
             case "yolo":
-                Label("Your Mac lets new tasks skip permission prompts.", systemImage: "exclamationmark.shield")
+                Label("Your computer lets new tasks skip permission prompts.", systemImage: "exclamationmark.shield")
                     .foregroundStyle(.orange)
             case "agentDefault":
                 Label("The Agent asks before it acts, as its own settings say.", systemImage: "hand.raised")
@@ -618,7 +618,7 @@ private struct NewTaskForm: View {
             defer { sending = false }
             // Starting an Agent on a Mac is the one thing here that asks who is holding the phone.
             if !launch.mock {
-                let allowed = await BiometricGate.confirm(reason: String(localized: "Confirm that it is you before an Agent is started on your Mac."))
+                let allowed = await BiometricGate.confirm(reason: String(localized: "Confirm that it is you before an Agent is started on your computer."))
                 guard allowed else { return }
             }
             do {

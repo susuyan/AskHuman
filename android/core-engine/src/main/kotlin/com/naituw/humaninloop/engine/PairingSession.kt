@@ -37,6 +37,11 @@ class PairingSession private constructor(
         private set
     var requestSent: Boolean = false
         private set
+
+    fun markRequestUnsent() {
+        requestSent = false
+        if (stage == PairingStage.WaitingForMac) stage = PairingStage.Connecting
+    }
     var accepted: PairAccept? = null
         private set
 
@@ -61,6 +66,7 @@ class PairingSession private constructor(
             ek = Bytes.b64u(keyPair.publicKey),
             appVer = appVersion,
             proto = Wire.PROTO,
+            platform = "android",
         )
         val plain = Plain.of(PairRequest.serializer(), body, nowMs = nowMs)
         return plain.sealed(
@@ -228,9 +234,15 @@ class PairingSession private constructor(
             if (code.v != Wire.PROTO ||
                 !Bytes.isValidId(code.m) ||
                 !Bytes.isValidId(code.t) ||
-                !Wire.isValidBrokerUser(code.u) ||
-                code.h.isEmpty()
+                !Wire.isValidBrokerUser(code.u)
             ) {
+                return StartResult.Failed(PairingFailure.InvalidCode, "")
+            }
+            if (code.isDirect) {
+                if (code.u != Wire.DIRECT_USER || code.dp !in 1..65535) {
+                    return StartResult.Failed(PairingFailure.InvalidCode, code.mn)
+                }
+            } else if (code.h.isEmpty()) {
                 return StartResult.Failed(PairingFailure.InvalidCode, "")
             }
             val secret = Bytes.b64uDecode(code.ts)
@@ -254,7 +266,7 @@ class PairingSession private constructor(
                 lastTransport = existingBroker?.takeIf { sameAccount(it, code) }?.lastTransport,
                 allowPlainLoopback = allowPlainLoopback,
             )
-            if (existingBroker != null && hasExistingMacs && !sameAccount(existingBroker, code)) {
+            if (!code.isDirect && existingBroker != null && hasExistingMacs && !sameAccount(existingBroker, code)) {
                 return StartResult.Failed(PairingFailure.DifferentBroker, code.mn)
             }
 

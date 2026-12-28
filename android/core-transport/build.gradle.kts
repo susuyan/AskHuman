@@ -3,6 +3,8 @@ plugins {
 }
 
 dependencies {
+    api(project(":core-crypto"))
+    api(project(":core-protocol"))
     api(libs.kotlinx.coroutines.core)
     implementation(libs.hivemq.mqtt.client)
     implementation(libs.hivemq.mqtt.client) {

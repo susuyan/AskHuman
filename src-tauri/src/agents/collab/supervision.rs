@@ -1,9 +1,10 @@
 //! Session-local supervision state. Pending questions live only in RequestRegistry.
 use super::{timeline::ActivityTimelineStore, ActivityKind, AgentKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 pub type Session = (AgentKind, String);
@@ -18,10 +19,16 @@ struct Child {
     stall_asks: u8,
     last_ask_timeline_seq: u64,
     total_asks: u8,
-    approved: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+impl Child {
+    fn reset_rework(&mut self) {
+        self.rework_rounds = 0;
+        self.rework.clear();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoticeKind {
     TurnEnd,
@@ -30,7 +37,7 @@ pub enum NoticeKind {
     ChildExitedError,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildNotice {
     pub id: String,
@@ -40,6 +47,14 @@ pub struct ChildNotice {
     pub child_title: Option<String>,
     pub kind: NoticeKind,
     pub summary: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupervisorNoticesCheckpoint {
+    pub kind: AgentKind,
+    pub session_id: String,
+    pub notices: Vec<ChildNotice>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -59,16 +74,96 @@ struct Closed {
     reasons: HashMap<String, ClosedReason>,
 }
 
+pub(crate) struct WakeRetry {
+    pub attempts: u32,
+    pub next_at: Instant,
+    pub waiting_control: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Routing {
+    pub in_flight: HashSet<Session>,
+    pub retries: HashMap<Session, WakeRetry>,
+    pub wakes_frozen: bool,
+    pub defer_restore_pointers: bool,
+    pub seq: u64,
+    enqueued_gen: HashMap<Session, u64>,
+    consumed_gen: HashMap<Session, u64>,
+}
+
+impl Routing {
+    pub fn enqueued(&mut self, sup: &Session) {
+        self.seq += 1;
+        self.enqueued_gen.insert(sup.clone(), self.seq);
+    }
+
+    pub fn consumed(&mut self, sup: &Session) {
+        self.seq += 1;
+        self.consumed_gen.insert(sup.clone(), self.seq);
+        self.retries.remove(sup);
+    }
+
+    pub fn consumed_since(&self, sup: &Session, removed_gen: u64) -> bool {
+        self.consumed_gen.get(sup).is_some_and(|&consumed| {
+            consumed > removed_gen && self.enqueued_gen.get(sup).is_none_or(|&g| g <= consumed)
+        })
+    }
+
+    pub fn forget(&mut self, sup: &Session) {
+        self.retries.remove(sup);
+        self.enqueued_gen.remove(sup);
+        self.consumed_gen.remove(sup);
+    }
+
+    pub fn clear_pointers(&mut self) {
+        self.retries.clear();
+        self.enqueued_gen.clear();
+        self.consumed_gen.clear();
+    }
+
+    pub fn retry(&mut self, sup: &Session, waiting_control: bool) -> Duration {
+        let now = Instant::now();
+        let retry = self.retries.entry(sup.clone()).or_insert(WakeRetry {
+            attempts: 0,
+            next_at: now,
+            waiting_control,
+        });
+        let delay = if waiting_control {
+            // The other operation may have finished just before we recorded the rejection.
+            Duration::from_secs(5)
+        } else {
+            let delay = Duration::from_secs(15 << retry.attempts.min(2));
+            retry.attempts += 1;
+            delay
+        };
+        retry.waiting_control = waiting_control;
+        retry.next_at = now + delay;
+        delay
+    }
+}
+
 #[derive(Default)]
 pub struct SupervisionStore {
     /// Serialize ownership changes with submission and pointer updates. Never held across await.
-    pub routing: Mutex<()>,
+    pub(crate) routing: Mutex<Routing>,
     children: Mutex<HashMap<Session, Child>>,
+    request_gens: Mutex<HashMap<String, (u64, u64)>>,
     notices: Mutex<HashMap<Session, Vec<ChildNotice>>>,
     closed: Mutex<Closed>,
 }
 
 impl SupervisionStore {
+    pub fn record_request_gen(&self, request_id: &str, process_gen: u64, turn_gen: u64) {
+        self.request_gens
+            .lock()
+            .unwrap()
+            .insert(request_id.into(), (process_gen, turn_gen));
+    }
+
+    pub fn request_gen(&self, request_id: &str) -> Option<(u64, u64)> {
+        self.request_gens.lock().unwrap().get(request_id).copied()
+    }
+
     pub fn guard(
         &self,
         child: &Session,
@@ -77,7 +172,6 @@ impl SupervisionStore {
     ) -> Option<String> {
         let mut children = self.children.lock().unwrap();
         let c = children.entry(child.clone()).or_default();
-        c.approved = false;
         if next {
             return (c.rework_rounds >= MAX_REWORK_ROUNDS)
                 .then(|| with_instructions(c, REWORK_LIMIT));
@@ -140,7 +234,6 @@ impl SupervisionStore {
     pub fn rework(&self, child: &Session, instruction: &str) -> u8 {
         let mut children = self.children.lock().unwrap();
         let c = children.entry(child.clone()).or_default();
-        c.approved = false;
         c.rework_rounds += 1;
         c.rework.push(format!(
             "{}. {}",
@@ -150,34 +243,31 @@ impl SupervisionStore {
         c.rework_rounds
     }
 
+    /// Reset rework only. The registry owns end approval for the current turn.
     pub fn approve(&self, child: &Session) {
-        let mut children = self.children.lock().unwrap();
-        let c = children.entry(child.clone()).or_default();
-        c.rework_rounds = 0;
-        c.rework.clear();
-        c.approved = true;
+        if let Some(c) = self.children.lock().unwrap().get_mut(child) {
+            c.reset_rework();
+        }
     }
 
     pub fn human_resolved(&self, child: &Session) {
         if let Some(c) = self.children.lock().unwrap().get_mut(child) {
-            c.rework_rounds = 0;
-            c.rework.clear();
+            c.reset_rework();
             c.stall_asks = 0;
         }
     }
 
     pub fn turn_started(&self, child: &Session) {
-        if let Some(c) = self.children.lock().unwrap().get_mut(child) {
-            c.approved = false;
-        }
+        self.routing.lock().unwrap().retries.remove(child);
     }
 
-    pub fn forget(&self, child: &Session) -> bool {
-        self.children
-            .lock()
-            .unwrap()
-            .remove(child)
-            .is_some_and(|c| c.approved)
+    /// The request registry supplies the child's outstanding IDs under the routing lock.
+    pub fn forget<'a>(&self, child: &Session, request_ids: impl IntoIterator<Item = &'a str>) {
+        self.children.lock().unwrap().remove(child);
+        let mut gens = self.request_gens.lock().unwrap();
+        for id in request_ids {
+            gens.remove(id);
+        }
     }
 
     pub fn push_notice(&self, supervisor: &Session, notice: ChildNotice) {
@@ -198,6 +288,40 @@ impl SupervisionStore {
             .unwrap_or_default()
     }
 
+    pub fn checkpoint_notices(&self) -> Vec<SupervisorNoticesCheckpoint> {
+        self.notices
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, notices)| !notices.is_empty())
+            .map(
+                |((kind, session_id), notices)| SupervisorNoticesCheckpoint {
+                    kind: *kind,
+                    session_id: session_id.clone(),
+                    notices: notices.clone(),
+                },
+            )
+            .collect()
+    }
+
+    pub fn restore_notices(
+        &self,
+        saved: Vec<SupervisorNoticesCheckpoint>,
+        is_active: impl Fn(AgentKind, &str) -> bool,
+    ) {
+        let mut notices = self.notices.lock().unwrap();
+        for mut entry in saved {
+            if entry.notices.is_empty() || !is_active(entry.kind, &entry.session_id) {
+                continue;
+            }
+            let current = notices.entry((entry.kind, entry.session_id)).or_default();
+            entry.notices.append(current);
+            let mut seen = HashSet::new();
+            entry.notices.retain(|n| seen.insert(n.id.clone()));
+            *current = entry.notices;
+        }
+    }
+
     pub fn drain_notices(&self, kind: AgentKind, id: &str) -> Vec<ChildNotice> {
         self.notices
             .lock()
@@ -212,9 +336,28 @@ impl SupervisionStore {
         id: &str,
         keep_crash_error: Option<(&Session, ChildNotice)>,
     ) {
+        self.clear_child_notices_inner(kind, id, false, keep_crash_error);
+    }
+
+    /// An intentional close can precede the supervisor reading the completed turn.
+    pub fn clear_child_notices_preserving_turn_end(&self, kind: AgentKind, session_id: &str) {
+        self.clear_child_notices_inner(kind, session_id, true, None);
+    }
+
+    fn clear_child_notices_inner(
+        &self,
+        kind: AgentKind,
+        id: &str,
+        preserve_turn_end: bool,
+        keep_crash_error: Option<(&Session, ChildNotice)>,
+    ) {
         let mut notices = self.notices.lock().unwrap();
         notices.retain(|_, list| {
-            list.retain(|n| n.child_kind != kind || n.child_session_id != id);
+            list.retain(|n| {
+                n.child_kind != kind
+                    || n.child_session_id != id
+                    || (preserve_turn_end && n.kind == NoticeKind::TurnEnd)
+            });
             !list.is_empty()
         });
         if let Some((supervisor, error)) = keep_crash_error {
@@ -232,6 +375,7 @@ impl SupervisionStore {
     }
 
     pub fn close(&self, id: &str, reason: ClosedReason) {
+        self.request_gens.lock().unwrap().remove(id);
         let mut closed = self.closed.lock().unwrap();
         if closed.reasons.contains_key(id) {
             return;
@@ -316,6 +460,40 @@ mod tests {
     use crate::ipc::{ToolPhase, ToolReport};
 
     #[test]
+    fn restored_notices_precede_live_notices_once_for_active_supervisors() {
+        let previous = SupervisionStore::default();
+        let sup = (AgentKind::Claude, "parent".into());
+        let inactive = (AgentKind::Codex, "gone".into());
+        let notice = |id: &str, kind| ChildNotice {
+            id: id.into(),
+            at: 1,
+            child_kind: AgentKind::Pi,
+            child_session_id: "child".into(),
+            child_title: None,
+            kind,
+            summary: "Update".into(),
+        };
+        previous.push_notice(&sup, notice("first", NoticeKind::ChildNote));
+        previous.push_notice(&sup, notice("second", NoticeKind::TurnEnd));
+        previous.push_notice(&inactive, notice("other", NoticeKind::Failed));
+        let saved = previous.checkpoint_notices();
+        assert_eq!(saved.len(), 2);
+
+        let restored = SupervisionStore::default();
+        restored.push_notice(&sup, notice("new", NoticeKind::ChildExitedError));
+        restored.push_notice(&sup, notice("first", NoticeKind::ChildNote));
+        let active = |kind, id: &str| kind == sup.0 && id == sup.1;
+        restored.restore_notices(saved.clone(), active);
+        restored.restore_notices(saved, active);
+        assert!(restored.notices(&inactive).is_empty());
+        let notices = restored.notices(&sup);
+        assert_eq!(
+            notices.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            ["first", "second", "new"]
+        );
+    }
+
+    #[test]
     fn asks_require_real_tool_progress_and_have_an_absolute_limit() {
         let store = SupervisionStore::default();
         let timeline = ActivityTimelineStore::new(Default::default());
@@ -354,7 +532,7 @@ mod tests {
                 assert_eq!(result, None);
             }
         }
-        store.forget(&child);
+        store.forget(&child, []);
         assert_eq!(ask(), None);
     }
 
@@ -373,10 +551,65 @@ mod tests {
         }
         store.approve(&child);
         assert_eq!(store.rounds(&child), 0);
-        assert!(store.forget(&child));
-        store.rework(&child, "work");
-        assert!(!store.forget(&child));
+        assert_eq!(store.handoff_note(&child, "review"), "review");
+        assert_eq!(store.guard(&child, true, &timeline), None);
+        assert_eq!(store.rework(&child, "work"), 1);
+        store.forget(&child, []);
         assert_eq!(store.rounds(&child), 0);
+        assert_eq!(store.handoff_note(&child, "review"), "review");
+    }
+
+    #[test]
+    fn closing_or_forgetting_requests_only_drops_their_own_generations() {
+        let store = SupervisionStore::default();
+        let child = (AgentKind::Pi, "child".into());
+        store.record_request_gen("first", 1, 2);
+        store.record_request_gen("second", 3, 4);
+        store.forget(&child, ["first"]);
+        assert_eq!(store.request_gen("first"), None);
+        assert_eq!(store.request_gen("second"), Some((3, 4)));
+        store.close("second", ClosedReason::Replied);
+        assert_eq!(store.request_gen("second"), None);
+    }
+
+    #[test]
+    fn intentional_close_preserves_unread_turn_end_and_other_children() {
+        let store = SupervisionStore::default();
+        let supervisor = (AgentKind::Codex, "parent".into());
+        let notice = |child_kind, id: &str, kind| ChildNotice {
+            id: format!("{child_kind:?}-{id}-{kind:?}"),
+            at: 1,
+            child_kind,
+            child_session_id: id.into(),
+            child_title: None,
+            kind,
+            summary: "summary".into(),
+        };
+        for kind in [
+            NoticeKind::TurnEnd,
+            NoticeKind::ChildNote,
+            NoticeKind::Failed,
+        ] {
+            store.push_notice(&supervisor, notice(AgentKind::Pi, "child", kind));
+        }
+        store.push_notice(
+            &supervisor,
+            notice(AgentKind::Claude, "child", NoticeKind::Failed),
+        );
+        store.push_notice(
+            &supervisor,
+            notice(AgentKind::Pi, "other", NoticeKind::ChildNote),
+        );
+
+        store.clear_child_notices_preserving_turn_end(AgentKind::Pi, "child");
+        let pending = store.notices(&supervisor);
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending[0].kind, NoticeKind::TurnEnd);
+        assert_eq!(pending[1].child_kind, AgentKind::Claude);
+        assert_eq!(pending[2].child_session_id, "other");
+
+        store.clear_child_notices(AgentKind::Pi, "child", None);
+        assert_eq!(store.drain_notices(supervisor.0, &supervisor.1).len(), 2);
     }
 
     #[test]

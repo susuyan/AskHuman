@@ -13,6 +13,16 @@ import java.io.File
 /**
  * Persisted pairing record for one Mac, including its symmetric directional keys.
  */
+data class StoredPushRegistration(
+    val handle: String,
+    val env: String,
+    val expiresAtSec: Long,
+    val tokenDigest: String,
+    val provider: String? = null,
+    val p256dh: String? = null,
+    val auth: String? = null,
+)
+
 data class StoredPairing(
     val macId: String,
     val macName: String,
@@ -23,8 +33,13 @@ data class StoredPairing(
     val p2mKey: ByteArray,
     val caps: Caps,
     val pairedAtMs: Long,
+    val direct: Boolean = false,
+    val directHosts: List<String> = emptyList(),
+    val directPort: Int = 0,
+    val directFixedHost: String? = null,
 ) {
     val displayName: String get() = alias?.takeIf { it.isNotBlank() } ?: macName
+    val isDirect: Boolean get() = direct
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -37,7 +52,11 @@ data class StoredPairing(
             m2pKey.contentEquals(other.m2pKey) &&
             p2mKey.contentEquals(other.p2mKey) &&
             caps == other.caps &&
-            pairedAtMs == other.pairedAtMs
+            pairedAtMs == other.pairedAtMs &&
+            direct == other.direct &&
+            directHosts == other.directHosts &&
+            directPort == other.directPort &&
+            directFixedHost == other.directFixedHost
     }
 
     override fun hashCode(): Int {
@@ -50,6 +69,10 @@ data class StoredPairing(
         result = 31 * result + p2mKey.contentHashCode()
         result = 31 * result + caps.hashCode()
         result = 31 * result + pairedAtMs.hashCode()
+        result = 31 * result + direct.hashCode()
+        result = 31 * result + directHosts.hashCode()
+        result = 31 * result + directPort
+        result = 31 * result + (directFixedHost?.hashCode() ?: 0)
         return result
     }
 }
@@ -195,6 +218,9 @@ interface EngineStorage : HtmlBlockLookup {
     }
     fun classifyAsset(host: String, nowMs: Long, outbound: Boolean, payloadBytes: Long) = Unit
     fun persistTraffic(): Boolean = true
+    fun loadPushRegistration(): StoredPushRegistration? = null
+    fun savePushRegistration(registration: StoredPushRegistration?) = Unit
+
     fun mergeRemoteTraffic(records: List<TrafficRecord>)
     fun trafficRecordsForBroker(brokerHost: String, month: String): List<TrafficRecord>
     fun localPhoneTraffic(brokerHost: String, month: String): TrafficStats?
@@ -221,11 +247,16 @@ class InMemoryEngineStorage(
     private val assetFiles = HashMap<String, File>()
     private val htmlBlocksByMac = HashMap<String, LinkedHashMap<String, ByteArray>>()
     private val trafficByKey = LinkedHashMap<String, TrafficRecord>()
+    private var pushRegistration: StoredPushRegistration? = null
 
     override fun phoneId(): String = phoneIdValue
 
     override fun loadBroker(): StoredBrokerSettings? = synchronized(lock) { broker }
     override fun saveBroker(settings: StoredBrokerSettings?) = synchronized(lock) { broker = settings }
+    override fun loadPushRegistration(): StoredPushRegistration? = synchronized(lock) { pushRegistration }
+    override fun savePushRegistration(registration: StoredPushRegistration?) = synchronized(lock) {
+        pushRegistration = registration
+    }
 
     override fun loadCandidate() = synchronized(lock) { pending }
     override fun saveCandidate(candidate: PendingPairing?) = synchronized(lock) { pending = candidate }

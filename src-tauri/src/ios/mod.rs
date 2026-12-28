@@ -3,6 +3,7 @@
 //! The protocol-level pieces here (crypto, envelope, wire messages) are independent of the daemon so
 //! they can be tested against the cross-language fixtures in `ios/Fixtures/wire-v1/`.
 
+pub(crate) mod bonjour;
 pub mod connstr;
 pub mod crypto;
 pub mod device_icon;
@@ -20,6 +21,7 @@ pub mod todos_view;
 pub mod traffic;
 pub mod transport;
 pub mod views;
+pub mod webpush;
 pub mod wire;
 
 #[cfg(test)]

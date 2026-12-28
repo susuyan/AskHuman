@@ -11,8 +11,8 @@ import java.io.ByteArrayInputStream
  * (`https://appassets.androidplatform.net/assets/...`), avoiding `file://` origin leaks while
  * keeping `ios/AskHuman/Resources/WebMarkdown/` completely unforked.
  *
- * Also intercepts virtual sandboxed HTML frames (`https://ah-html.invalid/` and `ah-html://`) and
- * inline attachment images (`https://ah-inline.invalid/` and `ah-inline://`), and blocks all
+ * Also intercepts virtual sandboxed HTML frames (`https://sandbox.askhuman.invalid/` and `ah-html://`) and
+ * inline attachment images (`https://inline.askhuman.invalid/` and `ah-inline://`), and blocks all
  * external network subresource fetches.
  */
 class WebMarkdownAssetHandler(
@@ -30,7 +30,7 @@ class WebMarkdownAssetHandler(
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.path.orEmpty()
 
-        // 1. Virtual sandboxed HTML preview iframes (`https://ah-html.invalid/sandbox/<token>` or `ah-html://sandbox/<token>`).
+        // 1. Virtual sandboxed HTML preview iframes (`https://sandbox.askhuman.invalid/sandbox/<token>` or `ah-html://sandbox/<token>`).
         if ((scheme == "https" && host == HtmlSandboxRegistry.VIRTUAL_HOST) ||
             (scheme == HtmlSandboxRegistry.VIRTUAL_SCHEME && host == "sandbox")
         ) {
@@ -42,7 +42,7 @@ class WebMarkdownAssetHandler(
             }
         }
 
-        // 2. Inline decrypted attachment images (`ah-inline://img/<assetId>` or `https://ah-inline.invalid/img/<assetId>`).
+        // 2. Inline decrypted attachment images (`ah-inline://img/<assetId>` or `https://inline.askhuman.invalid/img/<assetId>`).
         if ((scheme == INLINE_IMAGE_SCHEME && host == "img") ||
             (scheme == "https" && host == INLINE_IMAGE_VIRTUAL_HOST && path.startsWith("/img/"))
         ) {
@@ -109,7 +109,7 @@ class WebMarkdownAssetHandler(
         const val DIAGRAM_URL: String = "https://$APP_ASSETS_DOMAIN/assets/webmarkdown/diagram.html"
         const val ANDROID_BRIDGE_PATH: String = "/assets/webmarkdown-android/android-bridge.js"
         const val INLINE_IMAGE_SCHEME: String = "ah-inline"
-        const val INLINE_IMAGE_VIRTUAL_HOST: String = "ah-inline.invalid"
+        const val INLINE_IMAGE_VIRTUAL_HOST: String = "inline.askhuman.invalid"
 
         /**
          * Injects the Android bridge shim (`android-bridge.js`) and `annotator.js` into the shared

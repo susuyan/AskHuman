@@ -49,12 +49,12 @@ fun todoNoticeMessage(notice: TodoNotice): String = when (notice) {
         "empty" -> stringResource(R.string.there_is_nothing_to_add)
         "tooLong" -> stringResource(R.string.that_todo_is_too_long)
         "unknownProject", "notFound" -> stringResource(R.string.this_project_is_no_longer_there)
-        else -> stringResource(R.string.the_mac_refused_it_arg, notice.reason)
+        else -> stringResource(R.string.the_computer_refused_it_arg, notice.reason)
     }
-    TodoNotice.NotSaved -> stringResource(R.string.the_mac_could_not_save_that)
-    TodoNotice.Offline -> stringResource(R.string.the_mac_is_offline_try_again_when_it_is_back)
+    TodoNotice.NotSaved -> stringResource(R.string.the_computer_could_not_save_that)
+    TodoNotice.Offline -> stringResource(R.string.the_computer_is_offline_try_again_when_it_is_back)
     TodoNotice.Unconfirmed ->
-        stringResource(R.string.the_mac_did_not_confirm_that_the_list_shows_what_it_0d3719)
+        stringResource(R.string.the_computer_did_not_confirm_that_the_list_shows_156b12)
 }
 
 fun todoSyncLineIcon(line: TodoSyncLine): ImageVector = when (line) {
@@ -152,7 +152,7 @@ fun todoSectionTitle(section: TodoSection, macName: String?): String = when (sec
     TodoSection.Kind.EMPTY -> stringResource(R.string.no_todos_yet)
     TodoSection.Kind.LOCAL_ONLY -> stringResource(
         R.string.only_on_arg,
-        macName ?: stringResource(R.string.this_mac),
+        macName ?: stringResource(R.string.this_computer),
     )
 }
 
@@ -182,29 +182,29 @@ data class TodoFailureDisplay(
 
 @Composable
 fun todoFailureDisplay(failure: TodoFailure, macName: String?): TodoFailureDisplay {
-    val who = macName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.your_mac)
+    val who = macName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.your_computer)
     return when (failure) {
         TodoFailure.NoMacs -> TodoFailureDisplay(
-            title = stringResource(R.string.no_mac_paired),
-            detail = stringResource(R.string.pair_a_mac_to_see_its_todos_here),
+            title = stringResource(R.string.no_computer_paired),
+            detail = stringResource(R.string.add_a_computer_to_see_its_todos_here),
             icon = Icons.Rounded.DesktopMac,
             canRetry = false,
         )
         TodoFailure.Offline -> TodoFailureDisplay(
-            title = stringResource(R.string.mac_not_reachable),
+            title = stringResource(R.string.computer_not_reachable),
             detail = stringResource(R.string.arg_is_not_reachable_its_todos_show_up_here_when_it_df69de, who),
             icon = Icons.Rounded.CloudOff,
             canRetry = false,
         )
         TodoFailure.TimedOut -> TodoFailureDisplay(
-            title = stringResource(R.string.the_mac_did_not_answer),
+            title = stringResource(R.string.the_computer_did_not_answer),
             detail = stringResource(R.string.pull_down_to_try_again),
             icon = Icons.Rounded.HourglassEmpty,
             canRetry = true,
         )
         TodoFailure.NeedsUpdate -> TodoFailureDisplay(
-            title = stringResource(R.string.this_mac_needs_an_update),
-            detail = stringResource(R.string.update_askhuman_on_arg_to_manage_its_todos_from_f0db0a, who),
+            title = stringResource(R.string.this_computer_needs_an_update),
+            detail = stringResource(R.string.update_askhuman_on_arg_to_manage_its_todos_from_c80f3a, who),
             icon = Icons.Rounded.SystemUpdateAlt,
             canRetry = false,
         )
@@ -212,12 +212,12 @@ fun todoFailureDisplay(failure: TodoFailure, macName: String?): TodoFailureDispl
             title = if (failure.anyOnline) {
                 stringResource(R.string.icloud_sync_is_off)
             } else {
-                stringResource(R.string.your_macs_are_not_reachable)
+                stringResource(R.string.your_computers_are_not_reachable)
             },
             detail = if (failure.anyOnline) {
-                stringResource(R.string.none_of_your_macs_that_are_online_syncs_its_todos_e37d5f)
+                stringResource(R.string.none_of_your_online_macs_sync_their_todos_through_9652fc)
             } else {
-                stringResource(R.string.icloud_todos_are_served_by_a_mac_that_has_sync_on_05be61)
+                stringResource(R.string.icloud_todos_are_served_by_a_mac_that_has_sync_on_a67e4c)
             },
             icon = Icons.Rounded.CloudOff,
             canRetry = false,

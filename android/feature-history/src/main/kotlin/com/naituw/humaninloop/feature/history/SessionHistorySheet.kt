@@ -208,7 +208,7 @@ fun SessionHistoryView(
     var activeWideBlock by remember { mutableStateOf<WideBlockItem?>(null) }
     var activeWideBlockExchange by remember { mutableStateOf<SessionExchange?>(null) }
 
-    val cantReachMsg = stringResource(DesignR.string.cant_reach_the_mac)
+    val cantReachMsg = stringResource(DesignR.string.cant_reach_the_computer)
 
     fun loadNextPage() {
         if (pageState.isLoading || pageState.reachedStart) return
@@ -1063,7 +1063,7 @@ internal fun SessionExchangeNoteChip(
 
 @Composable
 internal fun localizedChannelLabel(rawChannel: String, kind: SessionChannelKind): String = when (kind) {
-    SessionChannelKind.MAC_POPUP -> stringResource(DesignR.string.mac_popup)
+    SessionChannelKind.MAC_POPUP -> stringResource(DesignR.string.desktop_popup)
     SessionChannelKind.DINGTALK -> stringResource(DesignR.string.dingtalk)
     SessionChannelKind.FEISHU -> stringResource(DesignR.string.feishu)
     SessionChannelKind.TELEGRAM -> "Telegram"

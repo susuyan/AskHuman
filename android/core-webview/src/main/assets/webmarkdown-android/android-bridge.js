@@ -98,7 +98,7 @@
   window.webkit.messageHandlers = handlersProxy;
 
   // Rewrite `ah-html://sandbox/<token>` iframe assignments to the virtual HTTPS origin
-  // (`https://ah-html.invalid/sandbox/<token>`) so Chromium enforces full HTTP CSP headers
+  // (`https://sandbox.askhuman.invalid/sandbox/<token>`) so Chromium enforces full HTTP CSP headers
   // and `postMessage` consistently across every Android WebView version.
   var iframeSrcDesc = typeof HTMLIFrameElement !== 'undefined'
     ? Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src')
@@ -113,7 +113,7 @@
       set: function (value) {
         var str = String(value || '');
         if (str.indexOf('ah-html://sandbox/') === 0) {
-          str = 'https://ah-html.invalid/sandbox/' + str.slice('ah-html://sandbox/'.length);
+          str = 'https://sandbox.askhuman.invalid/sandbox/' + str.slice('ah-html://sandbox/'.length);
         }
         iframeSrcDesc.set.call(this, str);
       }

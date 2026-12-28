@@ -5,7 +5,7 @@ import java.io.ByteArrayInputStream
 
 /**
  * Bounded in-memory registry serving sandboxed HTML preview documents over the virtual origin
- * `https://ah-html.invalid/` (and `ah-html://`) with strict offline HTTP `Content-Security-Policy`
+ * `https://sandbox.askhuman.invalid/` (and `ah-html://`) with strict offline HTTP `Content-Security-Policy`
  * response headers.
  *
  * Mirrors iOS `HtmlSandboxSchemeHandler` in `WebPage.swift`: max 32 entries, max 512 KiB per
@@ -76,7 +76,7 @@ class HtmlSandboxRegistry(
     }
 
     companion object {
-        const val VIRTUAL_HOST: String = "ah-html.invalid"
+        const val VIRTUAL_HOST: String = "sandbox.askhuman.invalid"
         const val VIRTUAL_SCHEME: String = "ah-html"
         const val DEFAULT_MAX_ENTRIES: Int = 32
         const val DEFAULT_MAX_DOC_BYTES: Int = 512 * 1024

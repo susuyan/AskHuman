@@ -162,7 +162,7 @@ fun MacDetailScreen(
         containerColor = colors.groupedBackground,
         topBar = {
             AHDetailTopHeader(
-                title = mac?.name ?: stringResource(DesignR.string.mac),
+                title = mac?.name ?: stringResource(DesignR.string.computer),
                 isScrolled = isScrolled,
                 onBack = if (showBackButton) onBack else null,
                 backContentDescription = stringResource(R.string.ms_dev_back),
@@ -171,7 +171,7 @@ fun MacDetailScreen(
     ) { innerPadding ->
         if (mac == null) {
             EmptyStateView(
-                title = stringResource(DesignR.string.this_mac_is_no_longer_paired),
+                title = stringResource(DesignR.string.this_computer_is_no_longer_paired),
                 icon = Icons.Rounded.DesktopAccessDisabled,
                 modifier = Modifier
                     .fillMaxSize()
@@ -190,7 +190,11 @@ fun MacDetailScreen(
         }
         val canToggleAway = awayUnavailable == null && !awayBusy
         val awayReplies = mac.away?.global?.replies ?: 0
-        val transportLabel = resolveTransportLabel(engine.phase, protocolDetails?.transport)
+        val transportLabel = if (mac.isDirect) {
+            stringResource(if (mac.directConnected) R.string.ms_transport_direct else R.string.ms_transport_direct_offline)
+        } else {
+            resolveTransportLabel(engine.phase, protocolDetails?.transport)
+        }
 
         ReadableWidthContainer(
             modifier = Modifier
@@ -274,7 +278,7 @@ fun MacDetailScreen(
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
-                                    contentDescription = stringResource(DesignR.string.rename_mac),
+                                    contentDescription = stringResource(DesignR.string.rename_computer),
                                     tint = colors.accent,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -283,7 +287,7 @@ fun MacDetailScreen(
                             if (mac.alias != null) {
                                 AHInsetDivider(startIndent = 0.dp)
                                 DetailKeyValueRow(
-                                    label = stringResource(DesignR.string.macs_own_name),
+                                    label = stringResource(R.string.ms_computers_own_name),
                                     value = mac.macName,
                                 )
                             }
@@ -309,7 +313,7 @@ fun MacDetailScreen(
                             )
                         }
                         Text(
-                            text = stringResource(DesignR.string.the_name_and_icon_are_only_changed_on_this_phone),
+                            text = stringResource(DesignR.string.the_name_and_icon_are_only_changed_on_this_device),
                             color = colors.secondaryForeground,
                             style = AskHumanTextStyles.footnote,
                             modifier = Modifier.padding(horizontal = 4.dp),
@@ -430,7 +434,7 @@ fun MacDetailScreen(
                                     DetailKeyValueRow(
                                         label = stringResource(DesignR.string.questions_go_to),
                                         value = if (slot.active) {
-                                            stringResource(DesignR.string.this_phone)
+                                            stringResource(DesignR.string.this_device)
                                         } else {
                                             stringResource(DesignR.string.another_channel)
                                         },
@@ -466,7 +470,7 @@ fun MacDetailScreen(
                                                 )
                                             }
                                             Spacer(modifier = Modifier.size(8.dp))
-                                            Text(text = stringResource(DesignR.string.send_questions_to_this_phone))
+                                            Text(text = stringResource(DesignR.string.send_questions_to_this_device))
                                         }
                                     }
                                 } else {
@@ -482,7 +486,7 @@ fun MacDetailScreen(
                                             modifier = Modifier.size(18.dp),
                                         )
                                         Text(
-                                            text = stringResource(DesignR.string.every_question_is_sent_to_your_phone),
+                                            text = stringResource(DesignR.string.every_question_is_sent_to_this_device),
                                             color = colors.secondaryForeground,
                                             style = AskHumanTextStyles.footnote,
                                         )
@@ -615,7 +619,7 @@ fun MacDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.size(8.dp))
                                 Text(
-                                    text = stringResource(DesignR.string.unpair_this_mac),
+                                    text = stringResource(DesignR.string.unpair_this_computer),
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -635,11 +639,11 @@ fun MacDetailScreen(
         if (showRenameDialog) {
             AlertDialog(
                 onDismissRequest = { showRenameDialog = false },
-                title = { Text(stringResource(DesignR.string.rename_mac)) },
+                title = { Text(stringResource(DesignR.string.rename_computer)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = stringResource(DesignR.string.leave_it_empty_to_use_the_name_the_mac_gives_itself),
+                            text = stringResource(DesignR.string.leave_it_empty_to_use_the_computers_own_name),
                             color = colors.secondaryForeground,
                             style = AskHumanTextStyles.footnote,
                         )
@@ -773,9 +777,9 @@ fun MacDetailScreen(
 private data class MacActionFailure(val title: Int, val message: Int)
 
 private fun macFailureLabel(error: Exception): Int = when (error) {
-    is BackendException.MacOffline -> DesignR.string.the_mac_is_offline_try_again_when_it_is_back
-    is BackendException.UnknownMac -> DesignR.string.this_mac_is_no_longer_paired
-    is BackendException.TimedOut -> DesignR.string.the_mac_did_not_answer_in_time_check_that_it_is_7124fd
+    is BackendException.MacOffline -> DesignR.string.the_computer_is_offline_try_again_when_it_is_back
+    is BackendException.UnknownMac -> DesignR.string.this_computer_is_no_longer_paired
+    is BackendException.TimedOut -> DesignR.string.the_computer_did_not_answer_in_time_check_that_it_2c3cfb
     is BackendException.Cancelled -> DesignR.string.cancelled
     is BackendException.Rejected -> R.string.ms_action_rejected
     is BackendException.Unavailable -> R.string.ms_action_unavailable
@@ -837,7 +841,7 @@ fun MacStatusPill(
         MacStatusPillKind.UPDATING -> stringResource(DesignR.string.updating) to colors.secondaryForeground
         MacStatusPillKind.UPDATE_PENDING -> stringResource(DesignR.string.update_pending) to colors.warningInk
         MacStatusPillKind.SLOT_TAKEN -> stringResource(R.string.ms_slot_taken) to colors.warningInk
-        MacStatusPillKind.OFFLINE -> stringResource(DesignR.string.mac_offline) to colors.foreground
+        MacStatusPillKind.OFFLINE -> stringResource(DesignR.string.computer_offline) to colors.foreground
         MacStatusPillKind.BROKER_REFUSED -> stringResource(R.string.ms_broker_refused) to colors.dangerInk
         MacStatusPillKind.BROKER_UNREACHABLE -> stringResource(DesignR.string.broker_unreachable) to colors.dangerInk
     }

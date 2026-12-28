@@ -70,6 +70,8 @@ fn permission_mode(config: &AppConfig) -> &'static str {
 
 /// Stable id of a workspace on the wire: the phone never sees (or sends) a path.
 fn workspace_id(path: &str) -> String {
+    #[cfg(windows)]
+    let path = crate::path_identity::key(path);
     Sha256::digest(path.as_bytes())
         .iter()
         .take(8)
@@ -88,15 +90,16 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// `~/code/app` for a workspace inside the home directory.
-fn parent_label(path: &str) -> String {
-    let parent = Path::new(path)
-        .parent()
-        .map(|parent| parent.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let home = crate::paths::home().to_string_lossy().to_string();
-    match parent.strip_prefix(&home) {
-        Some(rest) => format!("~{rest}"),
-        None => parent,
+fn parent_label(path: &str, home: &Path) -> String {
+    #[cfg(windows)]
+    let path = &crate::path_identity::windows_path(path);
+    let Some(parent) = Path::new(path).parent() else {
+        return String::new();
+    };
+    match parent.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => parent.display().to_string(),
     }
 }
 
@@ -117,12 +120,6 @@ fn probe_agents() -> AgentProbes {
         readiness,
         statuses,
     }
-}
-
-/// Whether a task can be started on this Agent right now: the one rule every surface shares
-/// (`agent_start`), judged here from the probes already taken.
-fn is_ready(item: &AgentReadiness, probes: &AgentProbes) -> bool {
-    agent_start::startable(item, &probes.statuses)
 }
 
 /// Only ask for catalogs along routes that can start a task.
@@ -281,7 +278,8 @@ fn agent_options(
             let cursor_desktop = item.kind == AgentKind::Cursor
                 && (probes.statuses.cursor.target == Some(LaunchTarget::Desktop)
                     || probes.statuses.cursor.preference == LaunchTarget::Desktop);
-            let ready = is_ready(item, probes);
+            let route = agent_start::route(item, &probes.statuses);
+            let ready = route.is_some();
             let subtitle = if is_codex {
                 probes.statuses.codex.description(lang)
             } else if is_antigravity {
@@ -331,9 +329,7 @@ fn agent_options(
                 models,
                 default_model,
                 // The Mac finds a session again by the id of its launch, which only a terminal task has.
-                mark_preset: (ready
-                    && agent_start::route(item, &probes.statuses) == Some(LaunchTarget::Terminal))
-                .then_some(true),
+                mark_preset: (route == Some(LaunchTarget::Terminal)).then_some(true),
             }
         })
         .collect()
@@ -380,7 +376,7 @@ pub(super) async fn choices_with(
 ) -> TaskChoices {
     let config = state.config_snapshot();
     let mode = permission_mode(&config);
-    if let Err(block) = task_gate_now(&config) {
+    if let Err(block) = task_gate_now(&config).await {
         return TaskChoices::blocked(mode, block_reason(block));
     }
     // The workspace scan and the Agent probes (login-shell lookups that can take seconds on a slow
@@ -452,14 +448,16 @@ pub(super) async fn choices_with(
     }
 }
 
+type SplitWorkspaceOptions = (
+    Vec<WorkspaceOption>,
+    HashMap<String, String>,
+    Vec<WorkspaceOption>,
+    HashMap<String, String>,
+);
+
 fn split_workspace_options(
     items: Vec<crate::agents::workspaces::Workspace>,
-) -> (
-    Vec<WorkspaceOption>,
-    HashMap<String, String>,
-    Vec<WorkspaceOption>,
-    HashMap<String, String>,
-) {
+) -> SplitWorkspaceOptions {
     let mut visible = Vec::new();
     let mut visible_ids = HashMap::new();
     let mut hidden = Vec::new();
@@ -468,7 +466,7 @@ fn split_workspace_options(
         let id = workspace_id(&workspace.path);
         let option = WorkspaceOption {
             id: id.clone(),
-            subtitle: parent_label(&workspace.path),
+            subtitle: parent_label(&workspace.path, &crate::paths::home()),
             label: workspace.label,
             pinned: workspace.pinned,
             last_used_at: workspace.last_used_at as i64 * 1000,
@@ -655,7 +653,7 @@ fn browse_workspaces_with(
                 })
             })
             .collect();
-        entries.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+        entries.sort_by_key(|a| a.label.to_lowercase());
         let truncated = entries.len() > MAX_BROWSE_ENTRIES;
         entries.truncate(MAX_BROWSE_ENTRIES);
         return TaskWorkspaceBrowseOutcome {
@@ -729,7 +727,7 @@ fn browse_workspaces_with(
             already_added: known_visible_keys.contains(&child_key),
         });
     }
-    entries.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    entries.sort_by_key(|a| a.label.to_lowercase());
     let truncated = entries.len() > MAX_BROWSE_ENTRIES;
     entries.truncate(MAX_BROWSE_ENTRIES);
     TaskWorkspaceBrowseOutcome {
@@ -808,7 +806,7 @@ pub(super) async fn add_workspace(path: &str, add: &TaskWorkspaceAdd) -> TaskWor
             .cloned()
             .unwrap_or(WorkspaceOption {
                 id: added_id,
-                subtitle: parent_label(&added.path),
+                subtitle: parent_label(&added.path, &crate::paths::home()),
                 label: added.label,
                 pinned: added.pinned || pin,
                 last_used_at: added.last_used_at as i64 * 1000,
@@ -1035,7 +1033,9 @@ async fn resolve_pick_with(
 /// Starts a validated `task.create`. `Err` is a short reason for the phone.
 pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Result<(), String> {
     let config = state.config_snapshot();
-    task_gate_now(&config).map_err(|block| block_reason(block).to_string())?;
+    task_gate_now(&config)
+        .await
+        .map_err(|block| block_reason(block).to_string())?;
     let kind = AgentKind::parse(&launch.agent_kind).ok_or("invalid")?;
     if !Path::new(&launch.workspace).is_dir() {
         return Err("workspaceGone".into());
@@ -1049,19 +1049,11 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
     let want_source = !wanted.is_default();
     let (route, source) = tokio::task::spawn_blocking(move || {
         let readiness = agent_launch::readiness(kind);
-        if !readiness.launch_supported
-            || (!matches!(
-                kind,
-                AgentKind::Codex | AgentKind::Cursor | AgentKind::Antigravity | AgentKind::Dsh
-            ) && !readiness.ready)
-        {
-            return Err("agentNotReady");
-        }
-        let route = codex_desktop::resolve_launch(kind, None, None).map_err(|_| "agentNotReady")?;
+        let route = agent_start::route_now(&readiness, true).ok_or("agentNotReady")?;
         let source = want_source
             .then(|| source::for_route(kind, route))
             .flatten();
-        Ok((route, source))
+        Ok::<_, &str>((route, source))
     })
     .await
     .map_err(|_| "agentNotReady")??;
@@ -1313,6 +1305,25 @@ mod tests {
         assert_eq!(workspace_id("/a/b"), workspace_id("/a/b"));
         assert_ne!(workspace_id("/a/b"), workspace_id("/a/c"));
         assert_eq!(workspace_id("/a/b").len(), 16);
+    }
+
+    #[test]
+    fn parent_labels_abbreviate_only_whole_home_components() {
+        let home = Path::new("/work/me");
+        assert_eq!(parent_label("/work/me/repo", home), "~");
+        assert_eq!(parent_label("/work/me/Work/repo", home), "~/Work");
+        assert_eq!(parent_label("/work/member/repo", home), "/work/member");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_workspace_paths_match_their_ordinary_spelling() {
+        let workspace = r"\\?\C:\Users\me\Work\Repo";
+        assert_eq!(
+            workspace_id(workspace),
+            workspace_id("c:/users/me/work/repo")
+        );
+        assert_eq!(parent_label(workspace, Path::new(r"C:\Users\me")), "~/Work");
     }
 
     #[test]

@@ -285,6 +285,9 @@ class AppContainer(
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(connection)
         if (_reinstallLeftoverCount.value == 0) attachAndStartSession(_activeSession.value)
+        if (_preferences.value.unifiedPushEnabled) {
+            appScope.launch { com.naituw.humaninloop.app.push.UnifiedPushTransport(appContext).enable() }
+        }
         maybeAutoCheckForUpdates()
     }
 
@@ -445,6 +448,14 @@ class AppContainer(
         reconcileBackgroundService(retry = enabled)
     }
 
+    fun setUnifiedPushEnabled(enabled: Boolean) {
+        updateLocalPreferences { it.copy(unifiedPushEnabled = enabled) }
+        appScope.launch {
+            val transport = com.naituw.humaninloop.app.push.UnifiedPushTransport(appContext)
+            if (enabled) transport.enable() else transport.disable()
+        }
+    }
+
     fun setTrafficReminderStep(step: TrafficReminderStep) {
         updateLocalPreferences { it.copy(trafficReminderStepGb = step.gigabytes) }
     }
@@ -514,6 +525,8 @@ class AppContainer(
             language = AppLocaleController.currentOption(appContext, prefs.language).toFeatureLanguageOption(),
             autoAdvance = autoAdvanceValue,
             backgroundServiceEnabled = prefs.backgroundServiceEnabled,
+            unifiedPushEnabled = prefs.unifiedPushEnabled,
+            unifiedPushAvailable = com.naituw.humaninloop.app.push.UnifiedPushTransport(appContext).isAvailable(),
             keepaliveState = connectionLifecycle.value.service,
             notificationPermission = notifPerm,
             requestsEnabled = requestsEnabled.value,

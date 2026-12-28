@@ -601,7 +601,7 @@ fun InboxConnectionNotices(
             when (notice) {
                 InboxNotice.BrokerRefused -> NoticeBanner(
                     id = notice.id,
-                    text = stringResource(DesignR.string.the_broker_refused_the_connection_its_settings_may_cd8e33),
+                    text = stringResource(DesignR.string.the_broker_refused_the_connection_its_settings_may_636610),
                     icon = Icons.Rounded.Error,
                     tint = colors.danger,
                     modifier = Modifier.clickable(onClick = onOpenMacs),
@@ -639,7 +639,7 @@ fun InboxConnectionNotices(
                 )
                 InboxNotice.ClockSkew -> NoticeBanner(
                     id = notice.id,
-                    text = stringResource(DesignR.string.this_phones_clock_differs_too_much_from_a_macs_so_0ece56),
+                    text = stringResource(DesignR.string.the_clocks_on_this_device_and_a_paired_computer_835b95),
                     icon = Icons.Rounded.Schedule,
                     tint = colors.warning,
                 )
@@ -852,14 +852,14 @@ private fun InboxEmptyState(
     ) {
         when {
             readiness == ListReadiness.LOADING && loadingTooLong -> EmptyStateView(
-                title = stringResource(DesignR.string.waiting_for_your_mac),
+                title = stringResource(DesignR.string.waiting_for_your_computer),
                 description = stringResource(DesignR.string.it_has_not_answered_yet_pull_down_to_try_again),
                 icon = Icons.Rounded.HourglassEmpty,
                 iconTint = colors.secondaryForeground,
             )
             readiness == ListReadiness.UNREACHABLE -> EmptyStateView(
-                title = stringResource(DesignR.string.your_macs_are_not_reachable),
-                description = stringResource(DesignR.string.requests_show_up_here_as_soon_as_a_mac_is_connected),
+                title = stringResource(DesignR.string.your_computers_are_not_reachable),
+                description = stringResource(DesignR.string.requests_show_up_here_as_soon_as_a_computer_is_c0e0a8),
                 icon = Icons.Rounded.DesktopAccessDisabled,
                 iconTint = colors.secondaryForeground,
             )
@@ -1002,8 +1002,8 @@ fun InboxDetailPlaceholder(
                 iconTint = colors.success,
             )
             readiness == ListReadiness.UNREACHABLE -> EmptyStateView(
-                title = stringResource(DesignR.string.your_macs_are_not_reachable),
-                description = stringResource(DesignR.string.requests_show_up_here_as_soon_as_a_mac_is_connected),
+                title = stringResource(DesignR.string.your_computers_are_not_reachable),
+                description = stringResource(DesignR.string.requests_show_up_here_as_soon_as_a_computer_is_c0e0a8),
                 icon = Icons.Rounded.DesktopAccessDisabled,
                 iconTint = colors.secondaryForeground,
             )
@@ -1041,7 +1041,7 @@ fun LeftoverPairingsDialog(
         text = {
             Text(
                 text = error ?: pluralStringResource(
-                    DesignR.plurals.this_phone_still_holds_arg_pairing_s_from_before_a4be6c,
+                    DesignR.plurals.this_device_still_holds_arg_pairing_s_from_before_e78705,
                     pairingCount,
                     pairingCount,
                 ),

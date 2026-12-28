@@ -15,6 +15,7 @@ import {
   awayApply,
   awayCached,
   collabAdoptSession,
+  collabCloseSession,
   collabDetachSession,
   collabPromoteSupervisedRequest,
   collabReadSupervisorInbox,
@@ -56,7 +57,7 @@ import type {
   ImageAttachment,
   MuteBlocked,
 } from "../lib/types";
-import { treeParentId, withAncestors } from "./console/tree";
+import { sessionCollaboration, withAncestors } from "./console/tree";
 import Sidebar from "./console/Sidebar.vue";
 import SidebarHead from "./console/SidebarHead.vue";
 import type { MacOption } from "./console/sidebarTypes";
@@ -66,12 +67,14 @@ import { SESSION_TOOL_ICONS, type SessionTool } from "./popup/sessionTools";
 import BrandBadge from "./setup/BrandBadge.vue";
 import { hasAgentBadge, resolveAgentBadgeId } from "./setup/brandBadges";
 import AdoptModal from "./console/AdoptModal.vue";
+import CloseSessionModal, { type CloseTarget } from "./console/CloseSessionModal.vue";
 import SupervisorInboxCard from "./console/SupervisorInboxCard.vue";
 import WatchPane from "./console/WatchPane.vue";
 import DiffBar from "./console/DiffBar.vue";
-import InteractSlot, { type ComposerSendState } from "./console/InteractSlot.vue";
+import InteractSlot, { type ComposerSendState, type RemoteSendResult } from "./console/InteractSlot.vue";
 import AwayBanner from "./console/AwayBanner.vue";
 import {
+  canStartRemoteTask,
   connectDesktopV7,
   extractRemoteAgents,
   recordSelectionKey,
@@ -151,6 +154,7 @@ function reconcileAgents(previous: AgentRecord[], next: AgentRecord[]): AgentRec
 
 const localHostName = ref("");
 const localHostIcon = ref<string | null>(null);
+const newTaskSupported = ref(false);
 const hostFilter = ref<string>("all");
 const hasRemoteHosts = computed(() => remoteHosts.value.length > 0);
 const allHosts = computed<ConsoleHost[]>(() => {
@@ -163,6 +167,7 @@ const allHosts = computed<ConsoleHost[]>(() => {
       online: true,
       receivePaused: false,
       brokerConnected: remoteHosts.value.some((h) => h.brokerConnected),
+      caps: { newTask: newTaskSupported.value },
       recentProjects: [],
       agents: [],
     },
@@ -188,7 +193,15 @@ const loaded = ref(false);
 const hostsSettled = ref(false);
 // 每秒重算一次相对时间与累计时长（与数据推送解耦）。
 const nowMs = ref(Date.now());
-const newTaskSupported = ref(false);
+const defaultTaskHost = computed(() =>
+  newTaskSupported.value ? "local" : remoteHosts.value.find(canStartRemoteTask)?.hostId ?? "",
+);
+const sidebarTaskHost = computed(() => {
+  const host = hostFilter.value;
+  if (host === "all") return defaultTaskHost.value;
+  if (host === "local") return newTaskSupported.value ? host : undefined;
+  return canStartRemoteTask(hostById.value.get(host)) ? host : undefined;
+});
 const submitBareEnter = ref(false);
 
 // Desktop IPC v7 control stream (multi-Mac Console, Watch, Transcript, Interject, Away).
@@ -203,7 +216,7 @@ type InterjectResult = { ok: boolean; error?: string; body?: Record<string, unkn
 const interjectWaiters = new Map<string, (result: InterjectResult) => void>();
 const awayWaiters = new Map<string, (results: Record<string, AwayResult>) => void>();
 const sendStateByKey = reactive<Record<string, ComposerSendState>>({});
-const pendingRemoteSends = reactive(new Map<string, { sig: string; opId: string; files: string[] }>());
+const pendingRemoteSends = reactive(new Map<string, { sig: string; opId: string; files: string[]; timedOut?: boolean }>());
 
 function hasUnresolvedSend(key: string): boolean {
   const saved = sendStateByKey[key];
@@ -541,22 +554,7 @@ const sel = computed<AgentRecord | null>(
 );
 const isRemoteSel = computed(() => !!sel.value?.hostId && sel.value.hostId !== "local");
 
-const collaboration = computed(() => {
-  const current = sel.value;
-  if (!current) return null;
-  const peers = allAgents.value.filter(a => (a.hostId ?? "local") === (current.hostId ?? "local"));
-  const { sessionId, parentSessionId, supervisorSessionId, placementLabel } = current;
-  const children = sessionId ? peers.filter(a => treeParentId(a) === sessionId && a.state !== "ended").length : 0;
-  if (!parentSessionId && !supervisorSessionId && !placementLabel && !children) return null;
-  const links = [];
-  for (const role of ["parent", "supervisor"] as const) {
-    const id = role === "parent" ? parentSessionId : supervisorSessionId;
-    if (!id || (role === "supervisor" && id === parentSessionId)) continue;
-    const target = peers.find(a => a.sessionId === id);
-    links.push({ role, target, label: target?.title || id.slice(0, 8) });
-  }
-  return { links, children, placementLabel };
-});
+const collaboration = computed(() => sel.value && sessionCollaboration(sel.value, allAgents.value));
 
 const collaborationEnabled = ref(false);
 const canAdopt = computed(() => collaborationEnabled.value && !!sel.value?.sessionId && !isRemoteSel.value &&
@@ -564,6 +562,15 @@ const canAdopt = computed(() => collaborationEnabled.value && !!sel.value?.sessi
 const adopting = ref(false);
 const supervisionError = ref("");
 const supervisionBusy = ref(false);
+const closeTarget = computed<CloseTarget | null>(() => {
+  const a = sel.value;
+  if (!a || isRemoteSel.value || a.state === "ended" || !a.closeCapability?.supported) return null;
+  return { kind: a.kind, sessionId: a.sessionId, title: a.title, ...a.closeCapability };
+});
+const closeLabel = computed(() =>
+  t(closeTarget.value?.closing ? "console.supervision.closingSession" : "console.supervision.closeSession"),
+);
+const closeConfirmation = shallowRef<CloseTarget | null>(null);
 const inbox = shallowRef<SupervisorInboxItem[]>([]);
 const inboxRefresh = ref(0);
 const inboxError = ref("");
@@ -613,6 +620,45 @@ async function editSupervision(edit: (a: AgentRecord) => Promise<unknown>) {
 function detach() {
   return editSupervision(a => collabDetachSession(a.kind, a.sessionId));
 }
+
+function requestClose(target: CloseTarget) {
+  if (target.needsConfirmation) closeConfirmation.value = target;
+  else void closeSession(target);
+}
+
+function closeError(code?: string, reason?: string) {
+  switch (code) {
+    case "sessionChanged": return t("console.supervision.closeErrorChanged");
+    case "deliveryInProgress": return t("console.supervision.closeErrorDelivery");
+    case "sharedHostProtected": return t("console.supervision.closeErrorSharedHost");
+    case "unsupportedByDaemon": return t("console.supervision.closeErrorUnsupported");
+    default: return reason || code
+      ? t("console.supervision.closeErrorGeneric", { reason: reason || code })
+      : t("console.supervision.closeErrorUnknown");
+  }
+}
+
+async function closeSession(target: CloseTarget) {
+  closeConfirmation.value = null;
+  supervisionBusy.value = true;
+  supervisionError.value = "";
+  let failure = "";
+  try {
+    const result = await collabCloseSession(target.kind, target.sessionId, target.needsConfirmation, target.processGen);
+    if (!result.ok) failure = closeError(result.code, result.reason);
+    else if (result.partial || (target.closesPane && result.processClosed && result.paneClosed === false)) {
+      showConsoleNotice(`${target.title || target.sessionId} · ${t("console.supervision.closePartial")}`, "warn");
+    }
+  } catch (error) {
+    failure = closeError(undefined, String(error));
+  } finally {
+    supervisionBusy.value = false;
+  }
+  if (!failure) return;
+  if (selectedId.value === target.sessionId && sel.value?.kind === target.kind) supervisionError.value = failure;
+  else showConsoleNotice(`${target.title || target.sessionId} · ${failure}`, "warn");
+}
+
 function overrideRequest(id: string) {
   return editSupervision(() => collabPromoteSupervisedRequest(id));
 }
@@ -823,7 +869,7 @@ function navigate(delta: number): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  if (adopting.value || paneMode.value === "newtask") return;
+  if (adopting.value || closeConfirmation.value || paneMode.value === "newtask") return;
   // Until the lazy editor mounts, it has no Escape listener of its own.
   if (editingMark.value && e.key === "Escape") {
     e.preventDefault();
@@ -992,55 +1038,74 @@ const pendingCount = ref(0);
 const pendingAttachmentCount = ref(0);
 
 let pendingGeneration = 0;
-async function refreshPending(): Promise<void> {
+function resetPending() {
+  // Invalidate any peek that started before the queue was emptied.
+  pendingGeneration++;
+  pendingText.value = "";
+  pendingCount.value = 0;
+  pendingAttachmentCount.value = 0;
+}
+
+function remoteAgentKey(record: AgentRecord): string {
+  return record.agentKey || `${record.kind}:${record.sessionId}`;
+}
+
+async function remoteInterject(
+  record: AgentRecord,
+  operation: { kind: "query" | "clear" } | { kind: "send"; text: string; files: string[] },
+  opId: string = crypto.randomUUID(),
+): Promise<InterjectResult | undefined> {
+  const client = v7Client;
+  if (!client) throw new Error("Remote host unavailable");
+  let timer: number | undefined;
+  try {
+    return await new Promise<InterjectResult | undefined>((resolve, reject) => {
+      interjectWaiters.set(opId, resolve);
+      timer = window.setTimeout(() => resolve(undefined), operation.kind === "send" ? 15_000 : 10_000);
+      client.send({
+        op: "consoleInterject",
+        targetHost: record.hostId,
+        agentKey: remoteAgentKey(record),
+        opId,
+        operation,
+      }).catch(reject);
+    });
+  } finally {
+    window.clearTimeout(timer);
+    interjectWaiters.delete(opId);
+  }
+}
+
+async function updateRemotePending(record: AgentRecord, kind: "query" | "clear"): Promise<void> {
   const gen = ++pendingGeneration;
+  try {
+    const result = await remoteInterject(record, { kind });
+    if (gen !== pendingGeneration || selectedId.value !== recordSelectionKey(record)) return;
+    if (!result?.ok || !result.body) return;
+    const { body } = result;
+    const items = Array.isArray(body.items) ? (body.items as Array<{ text?: string; attachments?: number }>) : [];
+    pendingCount.value =
+      typeof body.pending === "number"
+        ? body.pending
+        : typeof body.count === "number"
+        ? body.count
+        : items.length;
+    pendingText.value = typeof body.text === "string" ? body.text : items.map((i) => i.text || "").filter(Boolean).join("\n");
+    pendingAttachmentCount.value = items.reduce((sum, i) => sum + (i.attachments ?? 0), 0);
+  } catch (err) {
+    if (kind === "clear") console.warn("remote interject revoke failed", err);
+  }
+}
+
+async function refreshPending(): Promise<void> {
   const current = sel.value;
   const key = selectedId.value;
   if (!key || !current) return;
   if (current.hostId && current.hostId !== "local") {
     if (!v7Client || !hostById.value.get(current.hostId)?.online) return;
-    const opId = crypto.randomUUID();
-    const agentKey = current.agentKey || `${current.kind}:${current.sessionId}`;
-    try {
-      const res = await new Promise<{ ok: boolean; body?: Record<string, unknown> }>((resolve, reject) => {
-        const timer = window.setTimeout(() => {
-          interjectWaiters.delete(opId);
-          reject(new Error("timeout"));
-        }, 10_000);
-        interjectWaiters.set(opId, (r) => {
-          window.clearTimeout(timer);
-          resolve(r);
-        });
-        v7Client!
-          .send({
-            op: "consoleInterject",
-            targetHost: current.hostId,
-            agentKey,
-            opId,
-            operation: { kind: "query" },
-          })
-          .catch((err) => {
-            window.clearTimeout(timer);
-            interjectWaiters.delete(opId);
-            reject(err);
-          });
-      });
-      if (gen === pendingGeneration && selectedId.value === key && res.body) {
-        const items = Array.isArray(res.body.items) ? (res.body.items as Array<{ text?: string; attachments?: number }>) : [];
-        pendingCount.value =
-          typeof res.body.pending === "number"
-            ? res.body.pending
-            : typeof res.body.count === "number"
-            ? res.body.count
-            : items.length;
-        pendingText.value = typeof res.body.text === "string" ? res.body.text : items.map((i) => i.text || "").filter(Boolean).join("\n");
-        pendingAttachmentCount.value = items.reduce((sum, i) => sum + (i.attachments ?? 0), 0);
-      }
-    } catch {
-      /* Remote unreachable; keep empty */
-    }
-    return;
+    return updateRemotePending(current, "query");
   }
+  const gen = ++pendingGeneration;
   try {
     const pending = await interjectPeek(current.sessionId);
     if (gen === pendingGeneration && selectedId.value === key) {
@@ -1095,13 +1160,12 @@ async function onRemoteSend(
   text: string,
   filePaths: string[],
   pastedImages: ImageAttachment[],
-): Promise<{ ok: boolean; error?: string; unresolved?: boolean }> {
+): Promise<RemoteSendResult> {
   const a = sel.value;
   if (!a || !a.hostId || a.hostId === "local" || !v7Client) {
     return { ok: false, error: "Remote host unavailable" };
   }
   const key = recordSelectionKey(a);
-  const agentKey = a.agentKey || `${a.kind}:${a.sessionId}`;
   const sig = JSON.stringify({
     text,
     filePaths,
@@ -1117,7 +1181,7 @@ async function onRemoteSend(
   } else {
     try {
       files = filePaths.length || pastedImages.length
-        ? await v7Client.uploadFiles(a.hostId, { agentKey }, filePaths, pastedImages)
+        ? await v7Client.uploadFiles(a.hostId, { agentKey: remoteAgentKey(a) }, filePaths, pastedImages)
         : [];
     } catch (error) {
       return { ok: false, error: String(error) };
@@ -1125,39 +1189,31 @@ async function onRemoteSend(
     opId = crypto.randomUUID();
     pendingRemoteSends.set(key, { sig, opId, files });
   }
-  const result = await new Promise<InterjectResult>((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      interjectWaiters.delete(opId);
-      reject(new Error("Interject acknowledgement timed out"));
-    }, 15_000);
-    interjectWaiters.set(opId, (r) => {
-      window.clearTimeout(timer);
-      resolve(r);
-    });
-    v7Client!
-      .send({
-        op: "consoleInterject",
-        targetHost: a.hostId,
-        agentKey,
-        opId,
-        operation: { kind: "send", text, files },
-      })
-      .catch((err) => {
-        window.clearTimeout(timer);
-        interjectWaiters.delete(opId);
-        reject(err);
-      });
-  });
+  let result: InterjectResult | undefined;
+  try {
+    result = await remoteInterject(a, { kind: "send", text, files }, opId);
+  } catch (err) {
+    if (!wasCached && pendingRemoteSends.get(key)?.opId === opId) pendingRemoteSends.delete(key);
+    return { ok: false, error: String(err), unresolved: wasCached, retryable: wasCached };
+  }
+  if (!result) {
+    const entry = pendingRemoteSends.get(key);
+    if (entry?.opId === opId) entry.timedOut = true;
+    return { ok: false, error: "Interject acknowledgement timed out", unresolved: true, retryable: true };
+  }
   // Keep a timed-out operation's ID across subsequent offline/admission errors until Origin settles it.
   const reason = result.ok ? "" : result.error ?? "";
+  const reviewRequired = !result.ok && REVIEW_REQUIRED_REMOTE_REASONS.has(reason);
   const retain = !result.ok && (UNRESOLVED_REMOTE_REASONS.has(reason) || (!result.authoritative && wasCached));
+  const keepLockedRetry = retain && !reviewRequired && Boolean(pendingRemoteSends.get(key)?.timedOut);
   if (pendingRemoteSends.get(key)?.opId === opId && !retain) {
     pendingRemoteSends.delete(key);
   }
-  if (result.ok) {
-    window.setTimeout(() => void refreshPending(), 200);
+  if (result.ok && selectedId.value === key) {
+    if (result.body?.pending === 0) resetPending();
+    else void refreshPending();
   }
-  return { ...result, unresolved: REVIEW_REQUIRED_REMOTE_REASONS.has(reason) };
+  return { ...result, unresolved: reviewRequired || keepLockedRetry, retryable: keepLockedRetry };
 }
 
 // A switch can change both the key and the pending flag in the same snapshot.
@@ -1167,13 +1223,12 @@ watch(
     () => !!sel.value?.pendingInterject,
     selHostOnline,
     () => sel.value?.pendingInterjectCount,
+    () => sel.value?.pendingInterjectRevision,
   ],
-  ([key, , online], [previous]) => {
-    if (key !== previous || !online) {
-      pendingText.value = "";
-      pendingCount.value = 0;
-      pendingAttachmentCount.value = 0;
-    }
+  ([key, pending, online, count], [previous]) => {
+    const empty = !pending && (count ?? 0) === 0;
+    if (key !== previous || !online || empty) resetPending();
+    if (!online || empty) return;
     void refreshPending();
   }
 );
@@ -1186,7 +1241,7 @@ async function onSend(
   operationId?: string,
 ): Promise<AgentMessageReceipt> {
   const receipt = await interjectAppend(sessionId, text, filePaths, pastedImages, operationId);
-  void refreshPending();
+  await refreshPending();
   return receipt;
 }
 
@@ -1194,29 +1249,15 @@ async function onRevoke(): Promise<void> {
   const a = sel.value;
   if (!a) return;
   if (hasUnresolvedSend(recordSelectionKey(a))) return;
-  if (a.hostId && a.hostId !== "local" && v7Client) {
-    const agentKey = a.agentKey || `${a.kind}:${a.sessionId}`;
-    const opId = crypto.randomUUID();
-    try {
-      await v7Client.send({
-        op: "consoleInterject",
-        targetHost: a.hostId,
-        agentKey,
-        opId,
-        operation: { kind: "clear" },
-      });
-    } catch (err) {
-      console.warn("remote interject revoke failed", err);
-    }
-    window.setTimeout(() => void refreshPending(), 200);
-    return;
+  if (a.hostId && a.hostId !== "local") {
+    return updateRemotePending(a, "clear");
   }
   try {
     await interjectClear(a.sessionId);
+    await refreshPending();
   } catch (err) {
     console.warn("interject revoke failed", err);
   }
-  window.setTimeout(() => void refreshPending(), 200);
 }
 
 // ===== New task: the sidebar's button opens the page with the project to choose (the selected session's by default); a
@@ -1344,17 +1385,7 @@ function onPlusHost(hostId: string): void {
 }
 
 function onNewTask(): void {
-  clearPendingSessionJump();
-  if (paneMode.value === "newtask") return;
-  clearPendingNavigation();
-  resetNewTaskSheetTransient();
-  ntProject.value = "";
-  ntTodo.value = null;
-  ntHost.value = "local";
-  ntLocked.value = false;
-  ntRequireProjectPick.value = true;
-  ntOpenNonce.value += 1;
-  paneMode.value = "newtask";
+  openExternalNewTask(null, null, sidebarTaskHost.value);
 }
 
 function openExternalNewTask(
@@ -1371,15 +1402,7 @@ function openExternalNewTask(
     clearPendingSessionJump();
     // Neutral external opens (popup popover / tray) always preserve an active New Task draft or Step-3 progress.
     if (paneMode.value === "newtask") return;
-    clearPendingNavigation();
-    resetNewTaskSheetTransient();
-    ntProject.value = "";
-    ntTodo.value = null;
-    ntHost.value = cleanHost || "local";
-    ntLocked.value = false;
-    ntRequireProjectPick.value = true;
-    ntOpenNonce.value += 1;
-    paneMode.value = "newtask";
+    onPlusHost(cleanHost || defaultTaskHost.value);
     return;
   }
   clearPendingNavigation();
@@ -1595,6 +1618,8 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       if (local?.hostName) localHostName.value = local.hostName;
       if (local?.hostIcon !== undefined) localHostIcon.value = local.hostIcon ?? null;
       remoteHosts.value = ev.hosts.filter((h) => h.hostId !== "local");
+      // A neutral tray opening can arrive before the first snapshot. Pick its target only once.
+      ntHost.value ||= defaultTaskHost.value;
       hostsSettled.value = true;
       if (hostFilter.value !== "all" && hostFilter.value !== "local" && !remoteHosts.value.some((h) => h.hostId === hostFilter.value)) {
         hostFilter.value = "all";
@@ -1631,9 +1656,8 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
     case "interjectResult": {
       const waiter = interjectWaiters.get(ev.opId);
       if (waiter) {
-        interjectWaiters.delete(ev.opId);
         const status = typeof ev.body.status === "string" ? ev.body.status : "ok";
-        const ok = status === "queued" || status === "delivered" || status === "ok";
+        const ok = status === "queued" || status === "delivered" || status === "ok" || status === "cleared";
         waiter({
           ok,
           error: typeof ev.body.reason === "string" ? ev.body.reason : ok ? undefined : status,
@@ -1682,7 +1706,6 @@ function handleDesktopV7Event(ev: DesktopV7Event): void {
       }
       const iw = interjectWaiters.get(ev.opId);
       if (iw) {
-        interjectWaiters.delete(ev.opId);
         iw({ ok: false, error: ev.error, authoritative: false });
       }
       const aw = awayWaiters.get(ev.opId);
@@ -1810,6 +1833,7 @@ onMounted(() => {
   void init.then(settings => {
     if (unmounted) return;
     newTaskSupported.value = settings.newTaskSupported;
+    ntHost.value ||= defaultTaskHost.value;
     submitBareEnter.value = settings.popupSubmitKey === "enter";
     collaborationEnabled.value = Boolean(settings.agentCollaborationEnabled);
   }).catch(() => {});
@@ -1858,7 +1882,7 @@ onBeforeUnmount(() => {
         v-model:host-filter="hostFilter"
         :counts="filterCounts"
         :macs="macOptions"
-        :new-task-supported="newTaskSupported"
+        :new-task-supported="!!sidebarTaskHost"
         :new-task-active="paneMode === 'newtask'"
         away-scope
         @new-task="onNewTask"
@@ -1942,7 +1966,7 @@ onBeforeUnmount(() => {
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M10 4v16" /></svg>
       </button>
       <button
-        v-if="newTaskSupported"
+        v-if="sidebarTaskHost"
         class="ws-icon-btn ws-compose"
         :class="{ active: paneMode === 'newtask' }"
         type="button"
@@ -2035,7 +2059,7 @@ onBeforeUnmount(() => {
             <span v-if="!hasAgentBadge(sel.kind)" class="ws-meta-kind">{{ kindLabel(sel.kind) }}</span>
             <span v-if="sel.cwd" class="ws-meta-where" :title="displayProjectPath(sel.cwd)">{{ sel.projectName || displayProjectPath(sel.cwd) }}</span>
             <span v-if="isRemoteSel && sel.hostName" class="ws-meta-mac" data-testid="console-detail-mac">
-              <DeviceIcon :icon="sel.hostIcon" fallback="imac" />{{ sel.hostName }}
+              <DeviceIcon :icon="sel.hostIcon" />{{ sel.hostName }}
             </span>
           </span>
           <div class="ws-head-actions">
@@ -2062,6 +2086,18 @@ onBeforeUnmount(() => {
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
             </button>
             <button
+              v-if="closeTarget"
+              class="ws-icon-btn"
+              type="button"
+              :aria-label="closeLabel"
+              :title="closeLabel"
+              :disabled="closeTarget.closing || supervisionBusy"
+              data-testid="console-close-session"
+              @click="requestClose(closeTarget)"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" /></svg>
+            </button>
+            <button
               class="ws-icon-btn"
               type="button"
               :aria-label="t('console.header.more')"
@@ -2082,14 +2118,17 @@ onBeforeUnmount(() => {
             type="button"
             :title="link.label"
             :disabled="!link.target"
-            @click="link.target && selectSession(recordSelectionKey(link.target))"
-          >{{ t('console.tree.' + link.role) }} {{ link.label }}</button>
+            @click="link.target && gotoAgents(link.target.hostId, link.target.sessionId)"
+          >
+            <template v-if="link.role === 'parent'">{{ t("console.supervision.parentLink", { title: link.label }) }}</template>
+            <template v-else>{{ t("console.tree.supervisor") }} {{ link.label }}</template>
+          </button>
           <span v-if="collaboration.placementLabel" class="placement" :title="collaboration.placementLabel">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m8 10 3 2-3 2m5 0h3" /></svg>
             <span>{{ collaboration.placementLabel }}</span>
           </span>
           <span v-if="collaboration.children">{{ t("console.tree.children", collaboration.children) }}</span>
-          <button v-if="!isRemoteSel && sel.supervisorSessionId" class="detach" type="button" :disabled="supervisionBusy" @click="detach">
+          <button v-if="!isRemoteSel && sel.state !== 'ended' && sel.supervisorSessionId" class="detach" type="button" :disabled="supervisionBusy" @click="detach">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11l-3 3a4.24 4.24 0 0 0 6 6l3-3m-2-10 3-3a4.24 4.24 0 0 1 6 6l-3 3M7 3v3M3 7h3m11 11v3m1-4h3" /></svg>
             {{ t("console.supervision.detach") }}
           </button>
@@ -2226,7 +2265,7 @@ onBeforeUnmount(() => {
           :pending-text="pendingText"
           :pending-count="pendingCount"
           :pending-attachment-count="pendingAttachmentCount"
-          :new-task-supported="newTaskSupported"
+          :new-task-supported="isRemoteSel ? canStartRemoteTask(selHost) : newTaskSupported"
           :host-online="selHostOnline"
           :saved-send-state="sendStateByKey[recordSelectionKey(sel)]"
           :revoke-disabled="hasUnresolvedSend(recordSelectionKey(sel))"
@@ -2255,6 +2294,8 @@ onBeforeUnmount(() => {
         <p v-else>{{ t("console.selectHint") }}</p>
       </div>
     </main>
+    <CloseSessionModal v-if="closeConfirmation" :target="closeConfirmation"
+      @confirm="closeSession" @cancel="closeConfirmation = null" />
     <Transition name="ntc-sheet-modal" :duration="{ enter: 540, leave: 260 }">
       <div
         v-if="paneMode === 'newtask'"
@@ -2274,6 +2315,7 @@ onBeforeUnmount(() => {
           @click.stop
         >
           <NewTaskPane
+            v-if="ntHost"
             :key="paneAttempt"
             :open-nonce="ntOpenNonce"
             :project="ntProject"
@@ -2292,6 +2334,7 @@ onBeforeUnmount(() => {
             @draft-guard-change="(guarded) => { ntScrimGuarded = guarded; }"
             @cancel="closeNewTaskSheet"
           />
+          <div v-else class="ws-list-note"><span class="ws-spinner" /></div>
         </div>
       </div>
     </Transition>
@@ -2467,6 +2510,10 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .console-toast[data-level="warn"] {
+  width: max-content;
+  max-width: calc(100% - 60px);
+  white-space: normal;
+  overflow-wrap: anywhere;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22), inset 3px 0 0 var(--accent-orange, #ff9500);
 }
 </style>

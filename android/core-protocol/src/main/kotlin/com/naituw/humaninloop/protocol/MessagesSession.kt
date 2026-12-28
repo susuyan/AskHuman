@@ -11,6 +11,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class Caps(
+    val bgMqttPush: Boolean = false,
+    val pushProbe: Boolean = false,
+    val unifiedPush: Boolean = false,
     val trafficUsage: Boolean = false,
     val trafficSync: Boolean = false,
     val liveUpdate: Boolean = false,
@@ -27,6 +30,7 @@ data class Caps(
     val attachmentAnnotations: Boolean = false,
     val htmlAnnotations: Boolean = false,
     val notes: Boolean = false,
+    val batchNoteAck: Boolean = false,
     val sessionHistory: Boolean = false,
     val historyPictures: Boolean = false,
     val leanAgents: Boolean = false,
@@ -38,6 +42,7 @@ data class Caps(
     val inlineAssets: Boolean = false,
     val messageRefs: Boolean = false,
     val sessionMarks: Boolean = false,
+    val localTransfer: Boolean = false,
     val agentMute: Boolean = false,
 )
 
@@ -78,6 +83,7 @@ data class PairRequest(
     val ek: String,
     val appVer: String,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val proto: Int = Wire.PROTO,
+    val platform: String? = null,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 
@@ -146,6 +152,11 @@ data class Hello(
     val deviceName: String,
     val deviceIcon: String? = null,
     @SerialName("platform") val platform: String? = null,
+    val bgMqttPush: Boolean = false,
+    val deferSync: Boolean = false,
+    val displayedRequestIds: List<String> = emptyList(),
+    val displayedOverflow: Boolean = false,
+    val foreground: Boolean? = null,
     val trafficUsage: Boolean = false,
     val lifecycleResults: Boolean = false,
     val trafficSync: Boolean = false,
@@ -173,6 +184,10 @@ data class HelloAck(
     val macIcon: String? = null,
     val caps: Caps,
     val slot: SlotInfo,
+    val syncDeferred: Boolean = false,
+    val directHosts: List<String>? = null,
+    val directPort: Int? = null,
+    val directFixedHost: String? = null,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 
@@ -256,6 +271,10 @@ data class PushRegister(
     val handle: String,
     val env: String,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val expiresAt: Long,
+    val provider: String? = null,
+    val verified: Boolean? = null,
+    val p256dh: String? = null,
+    val auth: String? = null,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 
@@ -267,10 +286,75 @@ data class PushRegister(
 @Serializable
 data class PushState(
     val status: String,
+    val provider: String? = null,
+    val verified: Boolean? = null,
+    val regGeneration: Long? = null,
+    val probeStatus: String? = null,
 ) : WireMessage {
     override val wireType: String get() = TYPE
 
     companion object {
         const val TYPE = Wire.T.PUSH_STATE
+    }
+}
+
+@Serializable
+data class PushDeliver(
+    val eventId: String,
+    val kind: String,
+    val collapseId: String,
+    val payload: PushPlain,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.PUSH_DELIVER
+    }
+}
+
+@Serializable
+data class PushAck(
+    val eventId: String,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.PUSH_ACK
+    }
+}
+
+@Serializable
+data class PushUnregister(
+    val regGeneration: Long? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.PUSH_UNREGISTER
+    }
+}
+
+@Serializable
+data class PushProbe(
+    val probeNonce: String,
+    val regGeneration: Long,
+    val delaySecs: Int? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.PUSH_PROBE
+    }
+}
+
+@Serializable
+data class PushProbeAck(
+    val probeNonce: String,
+    val regGeneration: Long,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.PUSH_PROBE_ACK
     }
 }

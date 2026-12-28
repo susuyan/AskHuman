@@ -39,6 +39,7 @@ public struct SentReceipt: Equatable, Sendable {
     /// The request that was sent (`macId/requestId`).
     public var from: String
     public var outcome: HistoryOutcome
+    public var receivedOnly: Bool = false
     /// Who asked, as it was when the request was sent. The receipt outlives the request (it is shown
     /// again on the next page as that one slides in, when the request is closed and its details are
     /// forgotten), so it has to bring its own copy.
@@ -53,6 +54,7 @@ public struct SentNote: Identifiable, Equatable, Sendable {
     public var id = UUID()
     /// Inbox rows still waiting, the one on screen included.
     public var remaining: Int
+    public var receivedOnly: Bool = false
 }
 
 /// How long the steps of moving on last; tests shorten them.
@@ -138,6 +140,7 @@ public final class AppStore {
     public private(set) var pairingSlice: PairingState?
     var requestConnectionsSlice: [String: RequestConnection] = [:]
     public private(set) var history: [HistoryEntry] = []
+    private var cachedAssets: [String: ViewableAsset] = [:]
     /// The titles of the sessions this phone asked a Mac about, by `LocalStore.titleTimelineKey` (docs/specs/
     /// session-title-sync.md §7.5): what the session info sheet lists and the History search looks through.
     public internal(set) var titleTimelines: [String: SessionTitleTimeline] = [:]
@@ -150,7 +153,7 @@ public final class AppStore {
     /// Every live arrival owns an independent animation, including simultaneous arrivals.
     public private(set) var requestArrivals: [RequestArrival] = []
     /// Bumps when the Mac accepted a submission of ours (the UI plays a haptic).
-    public private(set) var sentTick = 0
+    public internal(set) var sentTick = 0
     /// Set while the page of a request we just sent shows its receipt.
     public private(set) var receipt: SentReceipt?
     /// Set for a moment over the request the app moved on to.
@@ -203,7 +206,9 @@ public final class AppStore {
     public private(set) var requestNavigation: RequestNavigation?
     @ObservationIgnored private var requestReadPositions: [String: RequestReadPosition] = [:]
     @ObservationIgnored private(set) var requestNavigationEpoch: UInt64 = 0
-    @ObservationIgnored private var submissionNavigationEpochs: [String: UInt64] = [:]
+    @ObservationIgnored var lateBatchGroups: [String: UUID] = [:]
+    @ObservationIgnored var hapticFiredBatchGroups: Set<UUID> = []
+    @ObservationIgnored var submissionNavigationEpochs: [String: UInt64] = [:]
     public private(set) var requestErrors: [String: String] = [:]
     /// The request whose "Remove for now" waits for the user's confirmation (docs/specs/ios-offline-remove.md). The action on
     /// the bar of the page and the menu item set it, and the page of that request shows the dialog.
@@ -405,9 +410,12 @@ public final class AppStore {
         Diagnostics.note("state", counts)
     }
 
-    /// The Macs by link, as ` (online ×2, offline ×1)`; empty when there are none.
+    /// The Macs by link, as ` (online direct ×2, offline ×1)`; empty when there are none.
     static func diagnosticLinks(of macs: [MacState]) -> String {
-        let links = Dictionary(grouping: macs, by: \.link).map { "\($0.key) ×\($0.value.count)" }.sorted().joined(separator: ", ")
+        let links = Dictionary(grouping: macs) { mac in
+            if mac.isDirectMode { return "\(mac.link == .macOffline ? "offline" : String(describing: mac.link)) direct-mode" }
+            return mac.link == .online ? (mac.directConnected ? "online direct" : "online broker") : String(describing: mac.link)
+        }.map { "\($0.key) ×\($0.value.count)" }.sorted().joined(separator: ", ")
         return links.isEmpty ? "" : " (\(links))"
     }
 
@@ -495,9 +503,11 @@ public final class AppStore {
                 requestReadPositions[currentSlot] = position
             }
         }
-        if let waiter = pageSubmission?.waiter, !next.macs.contains(where: { $0.id == waiter.item.macId }) {
-            // Unpairing deletes the outbox and its timer, so this member can no longer get an ack.
-            waiter.resolve(.blocked(.stopped(id: waiter.item.id, reason: BackendError.unknownMac.localizedDescription)))
+        if let operation = pageSubmission {
+            // Unpairing deletes the outbox and its timer, so these members can no longer get an ack.
+            for waiter in operation.waiters.values where !next.macs.contains(where: { $0.id == waiter.item.macId }) {
+                waiter.resolve(.blocked(.stopped(id: waiter.item.id, reason: BackendError.unknownMac.localizedDescription)))
+            }
         }
         // The dialog says the Mac is offline: it goes with that (the Mac came back, or the request ended).
         if let id = removalPrompt {
@@ -516,6 +526,16 @@ public final class AppStore {
         let liveArrivalIds = Set(next.inbox.map(\.id))
         requestArrivals.removeAll { !liveArrivalIds.contains($0.id) || coversArrival($0.id) }
         for item in next.inbox { retained[item.id] = (item, now) }
+        if !lateBatchGroups.isEmpty {
+            for item in next.inbox {
+                guard let subId = item.state.submissionId, lateBatchGroups[subId] == nil,
+                      let colon = subId.firstIndex(of: ":"),
+                      let group = lateBatchGroups[String(subId[..<colon])]
+                else { continue }
+                lateBatchGroups[subId] = group
+            }
+            pruneLateBatchGroups()
+        }
         // A request taken off the lists is not one that just ended: its page has nothing to keep showing.
         for id in next.removedForNowIds where !inboxPath.contains(id) { retained[id] = nil }
         for (key, entry) in retained where now.timeIntervalSince(entry.at) > 600 && !inboxPath.contains(key) {
@@ -657,51 +677,10 @@ public final class AppStore {
                   presentedArrivalIds[key] == nil, pendingArrivals[key] == nil else { return }
             pendingArrivals[key] = RequestArrival(macId: macId, requestId: requestId, glowOnly: glowOnly)
             presentArrivals()
-        case .requestFinished(let macId, let requestId, let outcome, let by):
-            let key = CachedRequest.key(macId, requestId)
-            let accepted = by == nil && (outcome == .answered || outcome == .cancelled || outcome == .dismissed)
-            let end = FinishedRequest(outcome: outcome, by: by, at: Date())
-            let operation = pageSubmission.flatMap { $0.batch.ids.contains(key) ? $0 : nil }
-            operation?.finish(key, end)
-            var pageID = noteVisit?.id != key && inboxPath.contains(key) ? key : nil
-            // The snapshot and terminal streams are independent. An admitted card still belongs to this visit
-            // after it disappears from the snapshot. A separate question from the same session never does.
-            if var visit = noteVisit, visit.admittedIDs.contains(key) {
-                if key == visit.reservedQuestionID { visit.finishedQuestion = end }
-                visit.markFinished(key)
-                noteVisit = visit
-                let empty = visit.isEmpty
-                // A single snapshot can remove several cards before their finish events arrive.
-                pageID = empty && finished[visit.id] == nil ? visit.id : nil
-                let questionID = operation?.batch.questionID
-                if accepted, questionID != key, !empty || operation?.batch.ownsSettlement == true { sentTick += 1 }
-            }
-            let submissionEpoch = submissionNavigationEpochs.removeValue(forKey: key)
-            pendingArrivals[key] = nil
-            finishRequestArrival(id: key)
-            Diagnostics.note(
-                "store", "request finished (\(outcome.rawValue)), page open: \(inboxPath.contains(key)), on top: \(inboxPath.last == key)"
-            )
-            if let pageID {
-                // The question's batch settles its originating page once, after submit returns and the terminal arrives.
-                let owned = pageSubmission.map { $0.batch.ownsSettlement && $0.batch.visitID == pageID } == true
-                if !owned {
-                    finished[pageID] = end
-                    let sentHere: Bool
-                    if let operation {
-                        sentHere = operation.batch.visitID == pageID && submissionEpoch == requestNavigationEpoch
-                    } else if case .sending = retained[key]?.item.state {
-                        sentHere = submissionEpoch == nil || submissionEpoch == requestNavigationEpoch
-                    } else { sentHere = false }
-                    if accepted, sentHere { advance(from: pageID, outcome: outcome) }
-                    else if operation.map({ $0.batch.epoch == requestNavigationEpoch }) ?? true {
-                        prepareEndedCountdown(for: pageID)
-                    }
-                }
-            }
-            if case .request(let bannerMac, let bannerId)? = banner?.kind, bannerMac == macId, bannerId == requestId {
-                banner = nil
-            }
+        case .requestsFinished(let events):
+            handleFinishedEvents(events)
+        case .requestFinished(let macId, let requestId, let outcome, let by, let receivedOnly):
+            handleFinishedEvents([.init(macId: macId, requestId: requestId, outcome: outcome, by: by, receivedOnly: receivedOnly)])
         case .submissionFailed:
             // A timeout event names the request. Its snapshot identifies the envelope the page is waiting for.
             break
@@ -723,6 +702,89 @@ public final class AppStore {
         }
     }
 
+    func pruneLateBatchGroups() {
+        guard !lateBatchGroups.isEmpty || !hapticFiredBatchGroups.isEmpty else { return }
+        let tracked = submissionNavigationEpochs.keys.compactMap { retained[$0]?.item.state }
+        if tracked.contains(.pending) { return }
+        let outstanding = Set(tracked.compactMap(\.submissionId))
+        lateBatchGroups = lateBatchGroups.filter { outstanding.contains($0.key) }
+        hapticFiredBatchGroups.formIntersection(lateBatchGroups.values)
+    }
+
+    private func handleFinishedEvents(_ events: [RequestFinishedEvent]) {
+        typealias Settlement = (end: FinishedRequest, operation: PageSubmission?, sentHere: Bool, receivedOnly: Bool, haptic: Bool)
+        var pages: [String: Settlement] = [:]
+        var intermediate = false
+        var claimedGroups = Set<UUID>()
+        let tickBefore = sentTick
+
+        // A conflated snapshot may already have removed every member. Route all terminal events
+        // through the visit's admitted IDs before deciding which receipt belongs to the page.
+        for event in events {
+            let key = CachedRequest.key(event.macId, event.requestId)
+            let end = FinishedRequest(outcome: event.outcome, by: event.by, at: Date())
+            let accepted = event.by == nil && [.answered, .cancelled, .dismissed].contains(event.outcome)
+            let operation = pageSubmission.flatMap { $0.batch.ids.contains(key) ? $0 : nil }
+            if accepted { operation?.acceptedAny = true }
+            operation?.finish(key, end, receivedOnly: event.receivedOnly)
+            let epoch = submissionNavigationEpochs.removeValue(forKey: key)
+            let prior = retained[key]?.item.state
+            let group = operation == nil && accepted ? prior?.submissionId.flatMap { lateBatchGroups[$0] } : nil
+            let canTick = group.map { !hapticFiredBatchGroups.contains($0) } ?? true
+
+            var pageID = noteVisit?.id != key && inboxPath.contains(key) ? key : nil
+            if var visit = noteVisit, visit.admittedIDs.contains(key) {
+                if key == visit.reservedQuestionID { visit.finishedQuestion = end }
+                visit.markFinished(key)
+                noteVisit = visit
+                pageID = finished[visit.id] == nil ? visit.id : nil
+                if operation == nil, accepted, canTick {
+                    intermediate = true
+                    if let group { claimedGroups.insert(group) }
+                }
+            }
+            if let pageID {
+                let sentHere: Bool
+                if let operation {
+                    sentHere = accepted && operation.batch.visitID == pageID && epoch == requestNavigationEpoch
+                } else if group != nil {
+                    sentHere = epoch == requestNavigationEpoch
+                } else if case .sending = prior {
+                    sentHere = accepted && (epoch == nil || epoch == requestNavigationEpoch)
+                } else { sentHere = false }
+                if pages[pageID]?.sentHere != true || (sentHere && canTick && pages[pageID]?.haptic == false) {
+                    pages[pageID] = (end, operation, sentHere, event.receivedOnly, canTick)
+                }
+            }
+            pendingArrivals[key] = nil
+            finishRequestArrival(id: key)
+            Diagnostics.note("store", "request finished (\(event.outcome.rawValue)), page open: \(inboxPath.contains(key)), on top: \(inboxPath.last == key)")
+            if case .request(let mac, let id)? = banner?.kind, mac == event.macId, id == event.requestId {
+                banner = nil
+            }
+        }
+
+        if intermediate, noteVisit?.isEmpty == false { sentTick += 1 }
+        for (pageID, settlement) in pages {
+            if let visit = noteVisit, visit.id == pageID, !visit.isEmpty { continue }
+            // A mixed page settles once its question submission has returned.
+            if let batch = pageSubmission?.batch, batch.ownsSettlement && batch.visitID == pageID { continue }
+            let (end, operation, sentHere, receivedOnly, haptic) = settlement
+            finished[pageID] = end
+            if sentHere {
+                let received = end.outcome == .answered && receivedOnly && operation?.batch.questionID == nil
+                    && operation?.acceptedAgentReply != true
+                if advance(from: pageID, outcome: end.outcome, receivedOnly: received, haptic: haptic) {
+                    operation?.didAdvance = true
+                }
+            } else if operation == nil || operation?.batch.epoch == requestNavigationEpoch {
+                prepareEndedCountdown(for: pageID)
+            }
+        }
+        if sentTick != tickBefore { hapticFiredBatchGroups.formUnion(claimedGroups) }
+        pruneLateBatchGroups()
+    }
+
     func settleQuestion(_ operation: PageSubmission) {
         let batch = operation.batch
         let accepted = operation.acceptedQuestion ?? batch.cancelledQuestion
@@ -731,7 +793,8 @@ public final class AppStore {
         finished[visit.id] = end
         guard batch.epoch == requestNavigationEpoch else { return }
         if accepted != nil {
-            advance(SentReceipt(from: visit.id, outcome: end.outcome, summary: batch.questionSummary))
+            let receipt = SentReceipt(from: visit.id, outcome: end.outcome, summary: batch.questionSummary)
+            operation.didAdvance = advance(receipt, haptic: operation.acceptedQuestion != nil || operation.acceptedAny)
         } else {
             prepareEndedCountdown(for: visit.id)
         }
@@ -866,7 +929,7 @@ public final class AppStore {
 
     /// What a page says when its request ended while it was open. Nothing for a request we have just
     /// sent ourselves: that page shows its receipt, and the form fading out under the receipt has to
-    /// keep looking as it did ("Waiting for your Mac to confirm…"), not announce that the request ended.
+    /// keep looking as it did ("Waiting for your computer to confirm…"), not announce that the request ended.
     public func endedNotice(for id: String) -> FinishedRequest? {
         receipt?.from == id ? nil : finished[id]
     }
@@ -903,15 +966,17 @@ public final class AppStore {
     /// requests last: the system's own push would need the sent page kept underneath and dropped later,
     /// and dropping a page from under the visible one makes SwiftUI show the dropped page's last frame
     /// again and carries its scroll position over to the next request.
-    public func advance(from id: String, outcome: HistoryOutcome = .answered) {
-        advance(SentReceipt(from: id, outcome: outcome, summary: displayItem(id: id)?.summary))
+    @discardableResult
+    public func advance(from id: String, outcome: HistoryOutcome = .answered, receivedOnly: Bool = false, haptic: Bool = true) -> Bool {
+        advance(SentReceipt(from: id, outcome: outcome, receivedOnly: receivedOnly, summary: displayItem(id: id)?.summary), haptic: haptic)
     }
 
-    private func advance(_ receipt: SentReceipt) {
+    @discardableResult
+    private func advance(_ receipt: SentReceipt, haptic: Bool = true) -> Bool {
         let id = receipt.from
-        guard inboxPath.last == id else { return }
+        guard inboxPath.last == id else { return false }
         self.receipt = receipt
-        sentTick += 1
+        if haptic { sentTick += 1 }
         let timing = advanceTiming
         // Nobody watches while the app is in the background: skip the show.
         let watched = state.foreground
@@ -921,6 +986,7 @@ public final class AppStore {
             guard !Task.isCancelled, let self, self.receipt?.id == receipt.id else { return }
             await self.moveOn(from: id, receipt: receipt, watched: watched)
         }
+        return true
     }
 
     private func moveOn(from id: String, receipt: SentReceipt, watched: Bool) async {
@@ -935,7 +1001,7 @@ public final class AppStore {
             self.receipt?.next = next.id
             beginRequestNavigation(filter: .all, current: next.id)
             selectRequest(next.id)
-            showSentNote(remaining: inboxRowCount)
+            showSentNote(remaining: inboxRowCount, receivedOnly: receipt.receivedOnly)
         } else {
             inboxPath = []
         }
@@ -944,8 +1010,8 @@ public final class AppStore {
         if self.receipt?.id == receipt.id { self.receipt = nil }
     }
 
-    private func showSentNote(remaining: Int) {
-        let note = SentNote(remaining: remaining)
+    private func showSentNote(remaining: Int, receivedOnly: Bool = false) {
+        let note = SentNote(remaining: remaining, receivedOnly: receivedOnly)
         sentNote = note
         noteTask?.cancel()
         let duration = advanceTiming.note
@@ -1057,7 +1123,7 @@ public final class AppStore {
 
     public func clearRequestError(for id: String) { requestErrors[id] = nil }
 
-    private func clearSubmissionError(for id: String) {
+    func clearSubmissionError(for id: String) {
         // A confirmed Cancel clears its visit error once. Its opener can be a later member of that same pass.
         if let batch = pageSubmission?.batch, batch.intent == .cancel, batch.visitID == id { return }
         clearRequestError(for: id)
@@ -1305,20 +1371,61 @@ public final class AppStore {
         try await backend.attachmentLink(macId: macId, assetId: assetId, refKey: refKey, image: image)
     }
 
+    private func assetCacheKeys(for asset: AssetRef) -> [String] {
+        guard let hash = PhoneEngine.contentHash(of: asset) else { return [asset.assetId] }
+        return [asset.assetId, hash]
+    }
+
+    private func recordCachedAsset(_ asset: AssetRef, url: URL, isPreview: Bool) {
+        let entry = ViewableAsset(url: url, isPreview: isPreview)
+        for key in assetCacheKeys(for: asset) {
+            if isPreview, cachedAssets[key]?.isPreview == false { continue }
+            cachedAssets[key] = entry
+        }
+    }
+
+    /// A different request may have downloaded the original while this one still has its preview.
+    public func cachedAssetURL(for asset: AssetRef) -> URL? {
+        let matches = assetCacheKeys(for: asset).compactMap { cachedAssets[$0] }
+        if let original = matches.first(where: { !$0.isPreview }) { return original.url }
+        return asset.preview ? matches.first?.url : nil
+    }
+
+    public func cachedAssetFile(for asset: AssetRef) async -> URL? {
+        for key in assetCacheKeys(for: asset) {
+            guard let entry = cachedAssets[key] else { continue }
+            if !FileManager.default.fileExists(atPath: entry.url.path) {
+                cachedAssets[key] = nil
+            } else if !entry.isPreview {
+                return entry.url
+            }
+        }
+        if let url = await backend.cachedAssetFile(for: asset) {
+            recordCachedAsset(asset, url: url, isPreview: url.lastPathComponent.hasSuffix(".preview"))
+        }
+        return cachedAssetURL(for: asset)
+    }
+
     /// Downloads an attachment of a request. Always the file itself.
     public func download(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        try await backend.download(macId: macId, asset: asset, progress: progress)
+        let url = try await backend.download(macId: macId, asset: asset, progress: progress)
+        recordCachedAsset(asset, url: url, isPreview: false)
+        return url
     }
 
     /// What an image viewer shows: the preview of a picture when the Mac offers one, the file otherwise.
     public func downloadForViewing(
         macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> ViewableAsset {
-        try await backend.downloadForViewing(macId: macId, asset: asset, progress: progress)
+        let viewable = try await backend.downloadForViewing(macId: macId, asset: asset, progress: progress)
+        recordCachedAsset(asset, url: viewable.url, isPreview: viewable.isPreview)
+        return viewable
     }
 
     public func downloadForExport(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        try await backend.downloadForExport(macId: macId, asset: asset, progress: progress)
+        let url = try await backend.downloadForExport(macId: macId, asset: asset, progress: progress)
+        recordCachedAsset(asset, url: url, isPreview: false)
+        return url
     }
 
     // MARK: actions
@@ -1375,17 +1482,24 @@ public final class AppStore {
                 }
             )
             if let operation, !canSubmitAfterUpload(operation, item: item, form: composer, action: noteAction) {
-                operation.waiter!.resolve(.blocked(.paused))
+                operation.waiters[item.id]?.resolve(.blocked(.paused))
                 return nil
             }
         }
         submissionNavigationEpochs[item.id] = epoch
         if let noteAction {
             let submission = composer.noteSubmission(action: noteAction, uploads: uploads, allowsAnnotations: noteAllowsAnnotations(item))
-            return try await backend.submitAnswer(
+            let id = try await backend.submitAnswer(
                 macId: item.macId, requestId: item.requestId, action: "send", answers: submission.answers,
                 todoIds: [], directive: nil, annotations: submission.annotations, wake: submission.wake
             )
+            if operation == nil {
+                if let old = item.state.submissionId { lateBatchGroups[old] = nil }
+                if let live = self.item(id: item.id)?.state.submissionId { lateBatchGroups[live] = nil }
+                lateBatchGroups[id] = nil
+                pruneLateBatchGroups()
+            }
+            return id
         }
         return try await backend.submitAnswer(
             macId: item.macId, requestId: item.requestId, action: "send",
@@ -1519,6 +1633,8 @@ public final class AppStore {
     }
 
     func retry(_ message: String, item: InboxItem, epoch: UInt64) async throws {
+        lateBatchGroups[message] = nil
+        pruneLateBatchGroups()
         submissionNavigationEpochs[item.id] = epoch
         clearRequestError(for: item.id)
         try await backend.retrySubmission(clientMsgId: message)
@@ -1526,7 +1642,11 @@ public final class AppStore {
 
     public func discardFailure(_ item: InboxItem) async {
         guard !isReservedForPage(item) else { return }
-        if case .failed(let clientMsgId, _) = item.state { await backend.discardSubmission(clientMsgId: clientMsgId) }
+        if case .failed(let clientMsgId, _) = item.state {
+            lateBatchGroups[clientMsgId] = nil
+            pruneLateBatchGroups()
+            await backend.discardSubmission(clientMsgId: clientMsgId)
+        }
     }
 
     // MARK: history
@@ -1543,7 +1663,7 @@ public final class AppStore {
     public func rename(_ mac: MacState, to alias: String?) async { await backend.renameMac(macId: mac.id, alias: alias) }
     public func setIcon(_ mac: MacState, to icon: String?) async { await backend.setMacIcon(macId: mac.id, icon: icon) }
     public func macIcon(for macId: String) -> DeviceIcon {
-        state.macs.first(where: { $0.id == macId })?.effectiveIcon ?? .imac
+        state.macs.first(where: { $0.id == macId })?.effectiveIcon ?? .defaultComputer
     }
     public func forgetAll() async {
         cancelAdvance()

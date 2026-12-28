@@ -19,7 +19,12 @@ final class VaultTests: XCTestCase {
             macId: "mac-a", macName: "Home", phoneId: "p", kid: 1, m2p: Data(repeating: 1, count: 32),
             p2m: Data(repeating: 2, count: 32), pairedAt: Date(timeIntervalSince1970: 200), caps: caps
         )
+        let legacy = try JSONEncoder().encode(a)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("\"direct\""))
+        XCTAssertNil(try JSONDecoder().decode(PairingRecord.self, from: legacy).direct)
         var b = a
+        b.direct = DirectEndpoint(port: 45210, fixedHost: "mac.example.invalid", hosts: ["fd00::1"], relayUrl: "https://relay.example.invalid")
+        XCTAssertEqual(try JSONDecoder().decode(PairingRecord.self, from: JSONEncoder().encode(b)), b)
         b.macId = "mac-b"
         b.macName = "Office"
         b.pairedAt = Date(timeIntervalSince1970: 100)
@@ -56,6 +61,23 @@ final class VaultTests: XCTestCase {
         XCTAssertNil(vault.push)
     }
 
+    func testLegacyPushRegistrationBelongsOnlyToTheOriginalBrokerRelay() throws {
+        let secrets = MemorySecretStore()
+        let vault = Vault(secrets: secrets)
+        var broker = BrokerSettings(host: "broker.example.invalid", port: 8883, wsPort: 8084,
+                                    username: "user", password: "example", relayUrl: "https://a.example.invalid/Relay/")
+        vault.broker = broker
+        let legacy = PushRegistration(handle: "old", env: "dev", expiresAt: 1_900_000_000, tokenDigest: "digest")
+        try secrets.set(JSONEncoder().encode(legacy), for: "push")
+        let first = " HTTPS://A.EXAMPLE.INVALID/Relay/// "
+        XCTAssertEqual(vault.pushRegistration(forRelay: first), legacy)
+        XCTAssertNil(vault.pushRegistration(forRelay: first.lowercased()))
+        broker.relayUrl = "https://b.example.invalid"
+        vault.broker = broker
+        XCTAssertNil(vault.pushRegistration(forRelay: broker.relayUrl))
+        XCTAssertEqual(Vault(secrets: secrets).pushRegistration(forRelay: first), legacy)
+    }
+
     func testPairCodeBecomesBrokerSettings() {
         let code = PairCode(v: 1, h: "h", p: 8883, w: 8084, u: "u", pw: "p", r: "https://r", m: "m", mn: "n", t: "t", ts: "s", ek: "e", x: 1)
         let settings = BrokerSettings(code: code)
@@ -86,6 +108,64 @@ final class LocalStoreTests: XCTestCase {
                 selectOnly: false, single: false
             )
         )
+    }
+
+    private func acknowledgedNote() -> HistoryEntry {
+        var request = view("note")
+        request.ask?.isNote = true
+        return HistoryEntry(
+            id: "entry", macId: "mac", macName: "Home", request: request, outcome: .answered,
+            answers: [AnswerItem(q: 0, sel: [0])], receivedAt: Date(), finishedAt: Date()
+        )
+    }
+
+    func testNoteReceivedOnlyAcceptsEmptyAndWhitespaceReplies() {
+        var entry = acknowledgedNote()
+        XCTAssertTrue(entry.isNoteReceivedOnly)
+        entry.answers[0].text = " \n\t "
+        XCTAssertTrue(entry.isNoteReceivedOnly)
+    }
+
+    func testNoteReceivedOnlyExcludesReplyContent() {
+        var entry = acknowledgedNote()
+        for answer in [
+            AnswerItem(q: 0, text: "  Reply  "), AnswerItem(q: 0, images: ["image"]), AnswerItem(q: 0, files: ["file"])
+        ] {
+            entry.answers = [answer]
+            XCTAssertFalse(entry.isNoteReceivedOnly, "\(answer)")
+        }
+        entry = acknowledgedNote()
+        entry.annotations = [AnnotationItem(quote: "hi", note: "Explain")]
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+        entry.annotations = []
+        entry.attachmentAnnotations = [
+            .text(target: .attachment(index: 0), entries: [TextAttachmentEntry(quote: "line", note: "Review")])
+        ]
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+    }
+
+    func testNoteReceivedOnlyRequiresLocalAnswer() {
+        var entry = acknowledgedNote()
+        for outcome: HistoryOutcome in [.answeredElsewhere, .cancelled, .expired, .ended] {
+            entry.outcome = outcome
+            XCTAssertFalse(entry.isNoteReceivedOnly, outcome.rawValue)
+        }
+        entry.outcome = .answered
+        entry.by = "Popup"
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+    }
+
+    func testNoteReceivedOnlyExcludesQuestionsAndConfirmations() {
+        var entry = acknowledgedNote()
+        entry.request.ask?.isNote = false
+        XCTAssertFalse(entry.isNoteReceivedOnly)
+        entry.request.kind = "confirm"
+        entry.request.ask = nil
+        entry.request.confirm = ConfirmView(
+            title: "Proceed?", context: [], detail: ConfirmDetailView(summary: "Continue", bodyMd: ""),
+            choices: [], submitLabel: "Send", expiresAt: 1_900_000_000_000
+        )
+        XCTAssertFalse(entry.isNoteReceivedOnly)
     }
 
     func testRequestCacheRoundTrip() {

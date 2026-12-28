@@ -100,6 +100,8 @@ import com.naituw.humaninloop.design.rememberIsImeVisible
 import com.naituw.humaninloop.engine.projectRequestPages
 import com.naituw.humaninloop.design.formatTabBadgeCount
 import com.naituw.humaninloop.design.linkPromptTargetFor
+import com.naituw.humaninloop.app.preview.LocalPreviewDialog
+import com.naituw.humaninloop.engine.LocalPreviewTarget
 import com.naituw.humaninloop.engine.AgentItem
 import com.naituw.humaninloop.engine.BackendException
 import com.naituw.humaninloop.engine.InboxFilter
@@ -273,6 +275,7 @@ fun AskHumanApp(
         }
         var sessionHistoryTarget by remember(session.mode) { mutableStateOf<SessionHistoryModalTarget?>(null) }
         var pendingLinkPrompt by remember(session.mode) { mutableStateOf<LinkPromptTarget?>(null) }
+        var pendingLocalPreview by remember(session.mode) { mutableStateOf<LocalPreviewTarget?>(null) }
         var activeBanner by remember(session.mode) { mutableStateOf<BannerEvent?>(null) }
 
         fun openRequest(id: String?, member: String? = null) {
@@ -430,7 +433,10 @@ fun AskHumanApp(
         }
 
         val handleLink: (String) -> Unit = { rawUrl ->
-            when (val action = LinkPolicy.action(rawUrl)) {
+            val preview = LocalPreviewTarget.parse(rawUrl)
+            if (preview != null) {
+                pendingLocalPreview = preview
+            } else when (val action = LinkPolicy.action(rawUrl)) {
                 is LinkAction.Todo -> openTodoRef(null, action.id)
                 LinkAction.System -> {
                     ExternalFileOpener.openExternalUrl(context, rawUrl)
@@ -495,6 +501,7 @@ fun AskHumanApp(
                 },
                 onAutoAdvanceChanged = { container.setAutoAdvance(it) },
                 onToggleBackgroundService = { container.setBackgroundServiceEnabled(it) },
+                onToggleUnifiedPush = { container.setUnifiedPushEnabled(it) },
                 onRequestNotificationPermission = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -1072,6 +1079,23 @@ fun AskHumanApp(
                 onDismiss = { pendingLinkPrompt = null },
             )
 
+            pendingLocalPreview?.let { target ->
+                val mac = engine.macs.firstOrNull { it.link == com.naituw.humaninloop.engine.MacLink.ONLINE && it.caps.localTransfer }
+                    ?: engine.macs.firstOrNull { it.caps.localTransfer }
+                    ?: engine.macs.firstOrNull()
+                if (mac != null) {
+                    LocalPreviewDialog(
+                        target = target,
+                        mac = mac,
+                        backend = session.backend,
+                        onDismiss = { pendingLocalPreview = null },
+                    )
+                } else {
+                    pendingLocalPreview = null
+                    pendingLinkPrompt = linkPromptTargetFor(target.url)
+                }
+            }
+
             // Z-order 4: Non-interactive incoming request arrival motion overlay.
             ArrivalSceneHost(
                 arrivals = arrivals,
@@ -1154,7 +1178,7 @@ private fun RestoredPairingsDialog(count: Int, container: AppContainer) {
         title = { Text(stringResource(DesignR.string.pairings_from_a_previous_install)) },
         text = {
             Column {
-                Text(pluralStringResource(DesignR.plurals.this_phone_still_holds_arg_pairing_s_from_before_a4be6c, count, count))
+                Text(pluralStringResource(DesignR.plurals.this_device_still_holds_arg_pairing_s_from_before_e78705, count, count))
                 if (removal == LeftoverRemoval.FAILED) {
                     Text(stringResource(R.string.remove_restored_failed), color = AskHumanTheme.colors.dangerInk)
                 }
@@ -1411,14 +1435,14 @@ private fun AgentsTabHost(
 
 internal fun sessionEditFailureRes(error: Exception): Int = when (error) {
     is CancellationException -> throw error
-    is BackendException.MacOffline -> DesignR.string.the_mac_is_offline_try_again_when_it_is_back
-    is BackendException.UnknownMac -> DesignR.string.this_mac_is_no_longer_paired
-    is BackendException.TimedOut -> DesignR.string.the_mac_did_not_answer_in_time
+    is BackendException.MacOffline -> DesignR.string.the_computer_is_offline_try_again_when_it_is_back
+    is BackendException.UnknownMac -> DesignR.string.this_computer_is_no_longer_paired
+    is BackendException.TimedOut -> DesignR.string.the_computer_did_not_answer_in_time
     is BackendException.Cancelled -> DesignR.string.cancelled
     is BackendException.Rejected -> if (error.reason == "unsupported") {
-        DesignR.string.update_the_mac_to_edit_marks_and_titles
+        DesignR.string.update_askhuman_on_the_computer_to_edit_marks_and_e19a8e
     } else {
-        DesignR.string.the_mac_could_not_save_that
+        DesignR.string.the_computer_could_not_save_that
     }
     else -> DesignR.string.could_not_save
 }
@@ -1433,7 +1457,7 @@ private fun GlobalKeyedSessionMarkEditor(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val macName = mac?.name?.takeIf { it.isNotBlank() } ?: stringResource(DesignR.string.this_mac)
+    val macName = mac?.name?.takeIf { it.isNotBlank() } ?: stringResource(DesignR.string.computer)
     val disabledReason = when (AgentCapabilityGating.sessionMarkEditBlockReason(mac)) {
         null -> null
         SessionMarkEditBlockReason.MAC_UNAVAILABLE -> stringResource(AgentsR.string.agents_mac_not_available)
@@ -1530,7 +1554,7 @@ private fun tabLabel(tab: AppTab): String = when (tab) {
     AppTab.AGENTS -> stringResource(DesignR.string.agents)
     AppTab.TODOS -> stringResource(DesignR.string.todos)
     AppTab.HISTORY -> stringResource(DesignR.string.history)
-    AppTab.MACS -> stringResource(DesignR.string.macs)
+    AppTab.MACS -> stringResource(DesignR.string.computers)
 }
 
 private fun tabIcon(tab: AppTab): ImageVector = when (tab) {

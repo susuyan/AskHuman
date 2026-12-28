@@ -122,8 +122,8 @@ mod tests {
             },
         ];
         for (lang, mobile, desktop) in [
-            (Lang::En, "mobile", "desktop"),
-            (Lang::Zh, "手机端", "桌面端"),
+            (Lang::En, "mobile app", "desktop"),
+            (Lang::Zh, "手机 App", "桌面端"),
         ] {
             assert!(oversized_ios_warnings(&files[..1], lang).is_empty());
             let warnings = oversized_ios_warnings(&files, lang);

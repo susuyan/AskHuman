@@ -1144,6 +1144,7 @@ describe("AgentPage", () => {
             maxDepth: 4,
             maxChildrenPerParent: 16,
             allowYoloSpawn: false,
+            autoCloseGraceSecs: 0,
             rexPlacement: "auto",
           };
         },
@@ -1161,6 +1162,7 @@ describe("AgentPage", () => {
             maxDepth: 4,
             maxChildrenPerParent: 16,
             allowYoloSpawn: false,
+            autoCloseGraceSecs: 180,
             rexPlacement: "auto",
           };
         },
@@ -1170,7 +1172,7 @@ describe("AgentPage", () => {
       expect(row.get('[data-testid="agent-collab-default"]').attributes("aria-pressed")).toBe("true");
       await row.get('[data-testid="agent-collab-allow"]').trigger("click");
       expect(saveAgentCollaborationSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ targets: { codex: "allow" } }),
+        expect.objectContaining({ targets: { codex: "allow" }, autoCloseGraceSecs: 180 }),
         expect.objectContaining({ targets: {} }),
       );
       await row.get('[data-testid="agent-collab-default"]').trigger("click");

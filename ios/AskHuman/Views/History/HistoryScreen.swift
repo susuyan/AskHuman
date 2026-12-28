@@ -88,7 +88,7 @@ private struct HistoryList: View {
         .scrollContentBackground(isSidebar ? .hidden : .automatic)
         .emptyState {
             if store.history.isEmpty {
-                ContentUnavailableView("No history yet", systemImage: "clock", description: Text("Requests you answer or cancel are listed here. They stay on this phone only."))
+                ContentUnavailableView("No history yet", systemImage: "clock", description: Text("Requests you answer or cancel are listed here. They stay on this device only."))
             } else if entries.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
@@ -110,7 +110,7 @@ private struct HistoryList: View {
             Button("Clear history", role: .destructive) { Task { await store.clearHistory() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This cannot be undone. Nothing is removed from your Macs.")
+            Text("This cannot be undone. Nothing is removed from your computers.")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             referenceDate = Date()
@@ -248,9 +248,9 @@ private struct HistoryRow: View {
                 }
                 FlowLayout(spacing: 6, lineSpacing: 4) {
                     Chip(
-                        verbatim: entry.outcome.title(by: entry.by),
-                        systemImage: entry.outcome.symbol,
-                        tint: entry.outcome.color
+                        verbatim: entry.outcomeTitle,
+                        systemImage: entry.outcomeSymbol,
+                        tint: entry.outcomeColor
                     )
                     if let ask = entry.ask, ask.isNote {
                         ask.noteChip

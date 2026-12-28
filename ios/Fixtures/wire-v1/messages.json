@@ -7,6 +7,7 @@
   },
   "samples": [
     {"type": "pair.request", "body": {"phoneId": "3qjxfkln6hdpmcvbtzaswe4r5y", "name": "Demo iPhone", "ek": "BXkzYb0PqN0oQmwFh0wJ6wG2uK1m0o3cV3tqYhS9m1A", "appVer": "1.0 (1)", "proto": 1}},
+    {"type": "pair.request", "name": "android", "body": {"phoneId": "3qjxfkln6hdpmcvbtzaswe4r5y", "name": "Demo Android", "ek": "BXkzYb0PqN0oQmwFh0wJ6wG2uK1m0o3cV3tqYhS9m1A", "appVer": "1.0", "proto": 1, "platform": "android"}},
     {"type": "pair.pending", "body": {"macId": "mfx2c3rhs6kq7tw4dnb5vypa2e"}},
     {"type": "pair.reject", "body": {"reason": "rejected"}},
     {"type": "pair.accept", "body": {"macId": "mfx2c3rhs6kq7tw4dnb5vypa2e", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true}}},
@@ -16,11 +17,15 @@
     {"type": "pair.done", "name": "full", "body": {"name": "Demo iPhone", "handle": "v1.AAAA", "env": "sandbox", "expiresAt": 1808000000}},
 
     {"type": "hello", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo iPhone"}},
+    {"type": "hello", "name": "background", "body": {"nonce": "abc", "proto": 1, "appVer": "1.0", "deviceName": "Demo Android", "platform": "android", "deviceIcon": "android-phone", "bgMqttPush": true, "deferSync": true, "displayedRequestIds": ["req1", "req2"]}},
+    {"type": "hello", "name": "background-overflow", "body": {"nonce": "def", "proto": 1, "appVer": "1.0", "deviceName": "Demo Tablet", "platform": "android", "deviceIcon": "android-tablet", "bgMqttPush": true, "deferSync": true, "displayedOverflow": true}},
     {"type": "hello", "name": "lean-watch", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo iPhone", "lifecycleResults": true, "trafficUsage": true, "leanWatch": true}},
     {"type": "hello", "name": "lean-agents-and-compression", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo iPhone", "lifecycleResults": true, "trafficUsage": true, "leanWatch": true, "leanAgents": true, "compression": true}},
     {"type": "hello", "name": "device-icon", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo iPhone", "deviceIcon": "iphone"}},
     {"type": "hello", "name": "android", "body": {"nonce": "q3ZkL1m0Xw4", "proto": 1, "appVer": "1.0 (1)", "deviceName": "Demo Android", "deviceIcon": "android", "platform": "android"}},
     {"type": "hello.ack", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "hello.ack", "name": "deferred", "body": {"nonce": "abc", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "bgMqttPush": true, "pushProbe": true, "unifiedPush": true}, "slot": {"active": true, "autoActivation": true}, "syncDeferred": true}},
+    {"type": "hello.ack", "name": "direct-mode", "body": {"directHosts": ["fd00::1"], "directPort": 45210, "directFixedHost": "mac.example.invalid", "nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false}, "slot": {"active": true, "autoActivation": true}}},
     {"type": "hello.ack", "name": "mac-icon", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "macIcon": "mac-mini", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false}, "slot": {"active": true, "autoActivation": true}}},
     {"type": "hello.ack", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "liveUpdate": true}, "slot": {"active": true, "autoActivation": true}}, "name": "live-update"},
     {"type": "hello.ack", "name": "lean-agents", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true, "leanAgents": true}, "slot": {"active": true, "autoActivation": true}}},
@@ -36,6 +41,20 @@
     {"type": "unpaired", "body": {}},
     {"type": "push.register", "body": {"handle": "v1.AAAA", "env": "production", "expiresAt": 1808000000}},
     {"type": "push.state", "body": {"status": "ok"}},
+    {"type": "push.register", "name": "fcm", "body": {"handle": "v2.BBBB", "env": "production", "expiresAt": 1808000000, "provider": "fcm", "verified": false}},
+    {"type": "push.register", "name": "unifiedpush", "body": {"handle": "https://ntfy.example.com/up_secret", "env": "direct", "expiresAt": 1808000000, "provider": "unifiedpush", "verified": false, "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", "auth": "BTBZMqHH6r4Tts7J_aSIgg"}},
+    {"type": "push.state", "name": "unverified", "body": {"status": "ok", "provider": "fcm", "verified": false, "regGeneration": 7}},
+    {"type": "push.state", "name": "probe-sent", "body": {"status": "ok", "provider": "fcm", "verified": false, "regGeneration": 7, "probeStatus": "sent"}},
+    {"type": "push.state", "name": "probe-accepted", "body": {"status": "ok", "provider": "fcm", "verified": false, "regGeneration": 7, "probeStatus": "accepted"}},
+    {"type": "push.state", "name": "probe-failed", "body": {"status": "error", "provider": "fcm", "verified": false, "regGeneration": 7, "probeStatus": "failed"}},
+    {"type": "push.deliver", "name": "alert", "body": {"eventId": "AAECAwQFBgcICQoLDA0ODw", "kind": "alert", "collapseId": "rq-req1", "payload": {"eid": "AAECAwQFBgcICQoLDA0ODw", "k": "ask", "rid": "req1", "mac": "Home Mac", "agent": "Codex", "project": "SampleApp", "session": "Review changes", "text": "Choose an option", "ts": 1792900000000}}},
+    {"type": "push.deliver", "name": "withdrawal", "body": {"eventId": "EBESExQVFhcYGRobHB0eHw", "kind": "replace", "collapseId": "rq-req1", "payload": {"eid": "EBESExQVFhcYGRobHB0eHw", "k": "resolved", "rid": "req1", "mac": "Home Mac", "agent": "", "project": "", "text": "", "ts": 1792900001000}}},
+    {"type": "push.ack", "body": {"eventId": "AAECAwQFBgcICQoLDA0ODw"}},
+    {"type": "push.unregister", "body": {}},
+    {"type": "push.unregister", "name": "generation", "body": {"regGeneration": 7}},
+    {"type": "push.probe", "body": {"probeNonce": "probe-1", "regGeneration": 7, "delaySecs": 12}},
+    {"type": "push.probe", "name": "immediate", "body": {"probeNonce": "probe-2", "regGeneration": 7}},
+    {"type": "push.probe.ack", "body": {"probeNonce": "probe-1", "regGeneration": 7}},
 
     {"type": "inbox.snapshot", "body": {"epoch": "0123456789abcdef", "rev": 7, "items": [
       {"id": "req1", "kind": "ask", "project": {"key": "p1", "name": "HumanInLoop"}, "agent": {"kind": "claude", "label": "Claude Code"}, "sessionTitle": "Refactor the gateway \u91cd\u6784\u7f51\u5173", "createdAt": 1792900000000, "preview": "Which approach do you prefer?", "contentHash": "sha256-abc", "size": 2048}
@@ -348,6 +367,14 @@
     {"type": "asset.html.get", "name": "missing", "body": {"assetId": "a1", "ticket": "t2", "ranges": [{"start": 25000, "size": 10240}]}},
     {"type": "asset.html.chunk", "name": "manifest", "body": {"assetId": "a1", "ticket": "t1", "index": 0, "total": 1, "deflated": false, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}},
     {"type": "asset.html.chunk", "name": "body", "body": {"assetId": "a1", "ticket": "t2", "index": 1, "total": 2, "deflated": true}},
+    {"type": "hello.ack", "name": "local-transfer", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": false, "interject": true, "watch": true, "todos": false, "answerTodos": false, "away": false, "binary": true, "localTransfer": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "direct.request", "body": {"id": "ab2cdef3ghijk4lmnopq5rstuv"}},
+    {"type": "direct.request", "name": "close", "body": {"id": "ab2cdef3ghijk4lmnopq5rstuv", "close": true}},
+    {"type": "direct.offer", "body": {"id": "ab2cdef3ghijk4lmnopq5rstuv", "hosts": ["192.0.2.23"], "port": 50123, "secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
+    {"type": "preview.start", "body": {"id": "ab2cdef3ghijk4lmnopq5rstuv", "broker": false}},
+    {"type": "preview.ready", "body": {"id": "ab2cdef3ghijk4lmnopq5rstuv"}},
+    {"type": "preview.data", "body": {"id": "ab2cdef3ghijk4lmnopq5rstuv", "seq": 0}},
+    {"type": "preview.end", "body": {"id": "ab2cdef3ghijk4lmnopq5rstuv"}},
     {"type": "asset.get", "body": {"assetId": "a1", "from": 0, "count": 4}},
     {"type": "asset.chunk", "name": "first", "body": {"assetId": "a1", "index": 0, "total": 3, "size": 196608, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "data": "AAEC"}},
     {"type": "asset.chunk", "name": "next", "body": {"assetId": "a1", "index": 1, "total": 3, "size": 100, "data": "AAEC"}},
@@ -526,9 +553,18 @@
     {"type": "task.workspace.add", "name": "pin", "body": {"clientMsgId": "wa1", "dirToken": "dt2", "pin": true}},
     {"type": "task.workspace.add", "name": "plain", "body": {"clientMsgId": "wa2", "dirToken": "dt2"}},
     {"type": "task.workspace.add.result", "name": "ok", "body": {"clientMsgId": "wa1", "ok": true, "workspace": {"id": "w3", "label": "android", "subtitle": "~/github/SampleApp", "pinned": true, "lastUsedAt": 1792900000000}, "workspaces": [{"id": "w3", "label": "android", "subtitle": "~/github/SampleApp", "pinned": true, "lastUsedAt": 1792900000000}]}},
-    {"type": "task.workspace.add.result", "name": "refused", "body": {"clientMsgId": "wa2", "ok": false, "error": "denied"}}
+    {"type": "task.workspace.add.result", "name": "refused", "body": {"clientMsgId": "wa2", "ok": false, "error": "denied"}},
+    {"type": "hello.ack", "name": "batch-note-ack", "body": {"nonce": "q3ZkL1m0Xw4", "epoch": "0123456789abcdef", "macName": "Home Mac", "caps": {"newTask": true, "interject": true, "watch": true, "todos": true, "answerTodos": true, "away": true, "notes": true, "batchNoteAck": true}, "slot": {"active": true, "autoActivation": true}}},
+    {"type": "note.ackBatch", "body": {"clientMsgId": "nb1", "requestIds": ["req-note-1", "req-note-2", "req-note-3"]}},
+    {"type": "note.ackBatchAck", "name": "min", "body": {"clientMsgId": "nb1", "results": [{"requestId": "req-note-1", "status": "accepted"}]}},
+    {"type": "note.ackBatchAck", "name": "full", "body": {"clientMsgId": "nb1", "results": [
+      {"requestId": "req-note-1", "status": "accepted"},
+      {"requestId": "req-note-2", "status": "lost", "reason": "Popup"},
+      {"requestId": "req-note-3", "status": "expired"}
+    ], "rev": 30}}
   ],
   "trafficUsageNote": "`traffic.usage` is not in `samples` because the registry tests that walk `samples` do not know it. Its samples are checked the same way: decode `body` into the typed model, encode it back, and get a JSON value equal to `body`. `want` is omitted when false (a body without it is a plain update); `want: true` asks the receiver to answer with its own records now.",
+  "probePlain": {"eid": "ICEiIyQlJicoKSorLC0uLw", "k": "probe", "mac": "Home Mac", "agent": "", "project": "", "text": "probe-1", "ts": 1792900012000},
   "trafficUsageSamples": [
     {"type": "traffic.usage", "name": "update", "body": {"records": [
       {"deviceKind": "mac", "broker": "broker.example.com", "macId": "mfx2c3rhs6kq7tw4dnb5vypa2e", "updatedAt": 1792900000000, "macName": "Home Mac", "month": "2026-11", "bytesIn": 1200, "bytesOut": 3400, "msgsIn": 5, "msgsOut": 9},

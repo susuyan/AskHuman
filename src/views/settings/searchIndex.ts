@@ -302,6 +302,7 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   const ios = at("remote", "ios");
   add(ios, "channel-ios", t("settings.channels.ios.title"), [
     t("settings.channels.ios.step.broker"),
+    t("settings.channels.ios.tile.direct.name"),
     t("settings.channels.ios.step.app"),
     t("settings.channels.ios.step.pair"),
     "iOS App",
@@ -312,6 +313,10 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     "Mobile App",
     "Mac",
     "Multi-Mac",
+    "keep this computer",
+    "保持此电脑",
+    "linked computers",
+    "关联电脑",
     "Interconnect",
     "多设备",
     "互联",
@@ -349,10 +354,12 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
   addPlace(tasks);
   add(tasks, "agent-tasks", t("settings.agentTasks.title"), [t("settings.agentTasks.description")]);
   add(tasks, "task-terminal", t("settings.agentTasks.terminalLabel"), [
-    t("settings.agentTasks.terminalSystemMac"),
-    t("settings.agentTasks.terminalRex"),
     t("settings.agentTasks.testTerminal"),
-    t("settings.agentTasks.terminalHint"),
+    ...(isMac ? [
+      t("settings.agentTasks.terminalSystemMac"),
+      t("settings.agentTasks.terminalRex"),
+      t("settings.agentTasks.terminalHint"),
+    ] : []),
   ]);
   add(tasks, "task-permission", t("settings.agentTasks.permission"), [
     t("settings.agentTasks.permissionAsk"),
@@ -379,6 +386,13 @@ export function buildSearchIndex(deps: SearchIndexDeps): SearchEntry[] {
     ...(isMac ? [t("settings.agentCollaboration.rexOptimizeTitle"), "Rex"] : []),
     "Agent Collaboration",
     "Agent 协作",
+  ]);
+  add(labs, "agent-collaboration-autoclose", t("settings.agentCollaboration.autoCloseTitle"), [
+    t("settings.agentCollaboration.autoCloseTip"),
+    "auto-close",
+    "auto close",
+    "autoclose",
+    "自动关闭",
   ]);
 
   // ——— About ———

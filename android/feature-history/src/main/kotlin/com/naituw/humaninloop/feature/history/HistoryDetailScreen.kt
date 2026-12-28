@@ -938,7 +938,7 @@ private fun HistoryAskReplaySection(
                             )
                         }
                         Text(
-                            text = stringResource(DesignR.string.only_the_file_names_are_kept_on_this_phone),
+                            text = stringResource(DesignR.string.only_the_file_names_are_kept_on_this_device),
                             color = colors.secondaryForeground,
                             style = AskHumanTextStyles.caption2,
                         )
@@ -1613,7 +1613,7 @@ private fun HistoryAttachmentFileRow(
             val subtitle = buildList {
                 if (asset.size > 0L) add(HistoryListLogic.formatByteSize(asset.size))
                 if (asset.tooLarge) add(stringResource(DesignR.string.too_large))
-                if (asset.gone) add(stringResource(DesignR.string.no_longer_on_the_mac))
+                if (asset.gone) add(stringResource(DesignR.string.no_longer_on_the_computer))
             }.joinToString(" \u00b7 ")
             if (subtitle.isNotEmpty()) {
                 Text(

@@ -223,6 +223,9 @@ pub(super) trait NativeChat {
     fn codex_cli_available(&self, _sid: &str) -> bool {
         false
     }
+    async fn probe_codex_cli(&self, _sid: &str, _steer: bool) -> Result<(), &'static str> {
+        Ok(())
+    }
     async fn send_codex_cli(
         &self,
         _request: &MessageRequest,
@@ -392,6 +395,15 @@ impl NativeChat for LiveChats {
 
     fn codex_cli_available(&self, sid: &str) -> bool {
         codex_home(sid).is_some_and(|home| codex_cli::socket_available(&home))
+    }
+
+    async fn probe_codex_cli(&self, sid: &str, steer: bool) -> Result<(), &'static str> {
+        let home = codex_home(sid).ok_or("nativeUnavailable")?;
+        // Let the bounded probe close its socket even if the caller cancels the dry run.
+        let sid = sid.to_owned();
+        tokio::spawn(async move { codex_cli::probe_send(&home, &sid, steer).await })
+            .await
+            .unwrap_or(Err("nativeUnavailable"))
     }
 
     async fn send_codex_cli(
@@ -598,6 +610,41 @@ pub(super) fn messenger_for(
     chats: &impl NativeChat,
 ) -> Option<AgentMessenger> {
     resolve_messenger(state, rec, chats, &|kind, sid| chats.available(kind, sid))
+}
+
+pub(super) async fn plan_send_dry_run(
+    messenger: &AgentMessenger,
+    sender: &Sender,
+    sid: &str,
+) -> Result<Transport, &'static str> {
+    plan_send_dry_run_with(messenger, sender, sid, &LiveChats).await
+}
+
+pub(super) async fn plan_send_dry_run_with(
+    messenger: &AgentMessenger,
+    sender: &Sender,
+    sid: &str,
+    chats: &impl NativeChat,
+) -> Result<Transport, &'static str> {
+    let mut reason = None;
+    for adapter in messenger.plan(sender) {
+        if adapter != Transport::CodexCli {
+            return Ok(adapter);
+        }
+        match chats
+            .probe_codex_cli(sid, messenger.state == EffectiveState::Working)
+            .await
+        {
+            Ok(()) => return Ok(adapter),
+            Err("stateChanged") => return Err("stateChanged"),
+            Err(err) => reason = Some(err),
+        }
+    }
+    Err(reason.unwrap_or(if messenger.pending {
+        "controlStarting"
+    } else {
+        messenger.unavailable
+    }))
 }
 
 fn resolve_messenger(
@@ -889,14 +936,16 @@ pub(super) async fn deliver_agent_message(
     deliver_checked(state, request, &LiveChats, Some(expected), gate).await
 }
 
+fn session_record<'a>(snapshot: &'a Value, kind: AgentKind, sid: &str) -> Option<&'a Value> {
+    snapshot
+        .as_array()?
+        .iter()
+        .find(|rec| rec["kind"] == kind.as_str() && rec["sessionId"] == sid)
+}
+
 fn wake_still_eligible(state: &ServerState, kind: AgentKind, sid: &str) -> bool {
-    state.agents.snapshot().as_array().is_some_and(|records| {
-        records.iter().any(|rec| {
-            rec["kind"] == kind.as_str()
-                && rec["sessionId"] == sid
-                && effective_state(state, rec).wakes()
-        })
-    })
+    session_record(&state.agents.snapshot(), kind, sid)
+        .is_some_and(|rec| effective_state(state, rec).wakes())
 }
 
 async fn deliver_checked(
@@ -906,7 +955,8 @@ async fn deliver_checked(
     expected_state: Option<EffectiveState>,
     gate: tokio::sync::MutexGuard<'_, ()>,
 ) -> DeliveryOutcome {
-    let mut guard = Some(gate);
+    let mut reserved = false;
+    let mut guard = Some((gate, &mut reserved));
     let store = &state.agent_controls;
     let id = &request.operation_id;
     let sid = &request.session_id;
@@ -936,12 +986,13 @@ async fn deliver_checked(
         }
         Ok(None) => {}
     }
+    let _delivery = match state.close_coord.begin_delivery((kind, sid.clone())) {
+        Ok(guard) => guard,
+        Err(reason) => return DeliveryOutcome::rejected(reason),
+    };
+    super::collab::revoke_approval(state, kind, sid);
     let snapshot = state.agents.snapshot();
-    let Some(rec) = snapshot.as_array().and_then(|records| {
-        records
-            .iter()
-            .find(|r| r["kind"] == kind.as_str() && r["sessionId"] == *sid)
-    }) else {
+    let Some(rec) = session_record(&snapshot, kind, sid) else {
         return DeliveryOutcome::rejected("notFound");
     };
     let Some(target) = messenger_for(state, rec, chats) else {
@@ -974,7 +1025,8 @@ async fn deliver_checked(
         turn_id: None,
     };
     // Reserve the receipt before a hook can consume the append.
-    let pure_hook = request.queue_mode == QueueMode::Append
+    let pure_hook = request.allow_hook
+        && request.queue_mode == QueueMode::Append
         && matches!(request.sender, Sender::Human { .. } | Sender::Agent { .. })
         && matches!(
             target.can_send(&request.sender),
@@ -986,14 +1038,60 @@ async fn deliver_checked(
             return DeliveryOutcome::rejected("controlUnknown");
         }
     }
-    let outcome = target
-        .send(request, &state.interject, |adapter| {
+    let initial_turn_id = rec["activeTurnId"].as_str().map(str::to_owned);
+    let hook_reserved = AtomicBool::new(pure_hook);
+    let hook_guard = || {
+        if pure_hook {
+            return Ok(());
+        }
+        // A native or terminal attempt may have outlived the turn it was steering.
+        let eligible = request.allow_wake
+            || session_record(&state.agents.snapshot(), kind, sid).is_some_and(|live| {
+                !effective_state(state, live).wakes()
+                    && initial_turn_id
+                        .as_deref()
+                        .is_none_or(|id| live["activeTurnId"].as_str() == Some(id))
+            });
+        let has_receipt = store
+            .existing(id)
+            .map_err(|error| {
+                log(&format!("cannot read hook receipt: {error:#}"));
+                "controlUnknown"
+            })?
+            .is_some();
+        if !eligible {
+            if has_receipt {
+                store.reject(id, "notWorking").map_err(|error| {
+                    log(&format!("cannot reject stale hook fallback: {error:#}"));
+                    "controlUnknown"
+                })?;
+            }
+            return Err("notWorking");
+        }
+        if has_receipt {
+            store
+                .fallback(id, Transport::hook(kind), "hookPending")
+                .map_err(|error| {
+                    log(&format!("cannot reserve hook fallback: {error:#}"));
+                    "controlUnknown"
+                })?;
+            hook_reserved.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    };
+    let mut outcome = target
+        .send_with_hook_guard(request, &state.interject, hook_guard, |adapter| {
             let target = &target;
             let initial_guard = guard.take();
             async move {
                 if target.state.wakes() && !wake_still_eligible(state, kind, sid) {
                     if initial_guard.is_none() {
-                        let _ = store.reject(id, "stateChanged");
+                        if let Err(error) = store.reject(id, "stateChanged") {
+                            log(&format!("cannot reject stale wake: {error:#}"));
+                            return AdapterResult::Final(DeliveryOutcome::rejected(
+                                "controlUnknown",
+                            ));
+                        }
                     }
                     drop(initial_guard);
                     return AdapterResult::Final(DeliveryOutcome::rejected("stateChanged"));
@@ -1005,12 +1103,13 @@ async fn deliver_checked(
                 } else {
                     "queued"
                 };
-                let reservation = if let Some(guard) = initial_guard {
+                let reservation = if let Some((guard, reserved)) = initial_guard {
                     let mut operation = operation(adapter, status, target.state.wakes());
                     if kind == AgentKind::Pi && !target.pi_host {
                         operation.generation = store.pi_generation(sid);
                     }
                     let result = store.begin(operation).map(|_| ());
+                    *reserved = result.is_ok();
                     drop(guard);
                     result
                 } else {
@@ -1055,6 +1154,7 @@ async fn deliver_checked(
                         {
                             AdapterResult::Final(DeliveryOutcome::Rejected { reason })
                         }
+                        // Only NotSent lets the router try another adapter, including a hook.
                         DeliveryOutcome::Rejected { reason } => AdapterResult::NotSent(reason),
                         outcome => AdapterResult::Final(outcome),
                     },
@@ -1066,27 +1166,30 @@ async fn deliver_checked(
             }
         })
         .await;
-    if let DeliveryOutcome::HookQueued { .. } = outcome {
-        if pure_hook {
+    let hook_queued = matches!(outcome, DeliveryOutcome::HookQueued { .. });
+    if hook_reserved.load(Ordering::Relaxed) {
+        if hook_queued {
             if let Err(error) = store.finish(id, "hookQueued", None) {
                 log(&format!("cannot save hook receipt: {error:#}"));
-                drop(guard);
-                broadcast_agents_state(state);
                 let transport = Transport::hook(kind);
-                return DeliveryOutcome::Unknown {
+                outcome = DeliveryOutcome::Unknown {
                     tier: transport.tier(),
                     transport: transport.name(),
                 };
             }
-        } else if guard.is_none() {
-            if let Err(error) = store.fallback(id, Transport::hook(kind), "hookQueued") {
-                log(&format!("cannot save hook fallback receipt: {error:#}"));
+        } else if matches!(outcome, DeliveryOutcome::Rejected { .. }) {
+            if let Err(error) = store.reject(id, "queue") {
+                log(&format!("cannot reject hook receipt: {error:#}"));
+                outcome = DeliveryOutcome::rejected("controlUnknown");
             }
         }
-        drop(guard);
+    }
+    drop(guard);
+    if reserved && !pure_hook {
+        super::collab::control_operation_finished(state, kind, sid);
+    }
+    if hook_queued {
         broadcast_agents_state(state);
-    } else if pure_hook && matches!(outcome, DeliveryOutcome::Rejected { .. }) {
-        let _ = store.reject(id, "queue");
     }
     outcome
 }
@@ -1225,8 +1328,24 @@ async fn deliver_immediate(
                     unreachable!("Rex is unavailable")
                 }
             };
-            match terminal_owner(state, chats, request, mode) {
-                Ok(pid) => return send_to_terminal(state, chats, request, pid, &text, mode).await,
+            let expected_turn_id = if mode == DeliveryMode::WorkingSteerNoWake {
+                rec["activeTurnId"].as_str()
+            } else {
+                None
+            };
+            match terminal_owner(state, chats, request, mode, expected_turn_id) {
+                Ok(pid) => {
+                    return send_to_terminal(
+                        state,
+                        chats,
+                        request,
+                        pid,
+                        &text,
+                        mode,
+                        expected_turn_id,
+                    )
+                    .await;
+                }
                 Err(reason) => store.reject(id, reason)?,
             }
         }
@@ -1405,6 +1524,7 @@ fn terminal_owner(
     chats: &impl NativeChat,
     request: &MessageRequest,
     mode: DeliveryMode,
+    expected_turn_id: Option<&str>,
 ) -> Result<u32, &'static str> {
     let kind = request.kind;
     let sid = &request.session_id;
@@ -1439,11 +1559,15 @@ fn terminal_owner(
             }
         }
         DeliveryMode::WorkingSteer | DeliveryMode::WorkingSteerNoWake => {
+            if mode == DeliveryMode::WorkingSteerNoWake
+                && (owner.state != AgentState::Working
+                    || expected_turn_id
+                        .is_some_and(|id| owner.active_turn_id.as_deref() != Some(id)))
+            {
+                return Err("notWorking");
+            }
             if effective == EffectiveState::WaitingHuman {
                 return Err("stateChanged");
-            }
-            if mode == DeliveryMode::WorkingSteerNoWake && owner.state != AgentState::Working {
-                return Err("notWorking");
             }
             if !matches!(owner.state, AgentState::Idle | AgentState::Working) {
                 return Err("stateChanged");
@@ -1468,6 +1592,7 @@ async fn send_to_terminal(
     pid: u32,
     text: &str,
     mode: DeliveryMode,
+    expected_turn_id: Option<&str>,
 ) -> anyhow::Result<Operation> {
     use rex_terminal::Outcome;
     use sha2::{Digest, Sha256};
@@ -1480,7 +1605,7 @@ async fn send_to_terminal(
     let correlate = steering && matches!(kind, AgentKind::Claude | AgentKind::Codex);
     let mut owner_error: Option<&'static str> = None;
     let outcome = rex_terminal::deliver(kind, pid, text, mode, || {
-        let owner = terminal_owner(state, chats, request, mode);
+        let owner = terminal_owner(state, chats, request, mode, expected_turn_id);
         if owner != Ok(pid) {
             owner_error = owner
                 .err()
@@ -1764,9 +1889,17 @@ pub(super) fn apply(
     }
     let ended_while_working =
         event == LifecycleEvent::SessionEnd && state.agents.session_working(kind, sid);
-    let applied = state
-        .agents
-        .apply_observed(kind, event, sid, None, cwd, 0, Some(&observation));
+    let applied = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let applied =
+            state
+                .agents
+                .apply_observed(kind, event, sid, None, cwd, 0, Some(&observation));
+        if applied.accepted {
+            state.close_coord.invalidate_probe(kind, sid);
+        }
+        applied
+    };
     let failed = observation
         .result
         .as_ref()
@@ -1787,7 +1920,7 @@ pub(super) fn apply(
     if applied.accepted && event == LifecycleEvent::TurnStart {
         state.agent_controls.cancel_unsubmitted(kind, sid);
     }
-    if applied.accepted && matches!(event, LifecycleEvent::TurnEnd | LifecycleEvent::SessionEnd) {
+    if applied.accepted && event == LifecycleEvent::TurnEnd {
         release_todo_claims(kind, sid);
     }
     if applied.accepted || event == LifecycleEvent::TurnEnd && started_control.is_some() {
@@ -1872,9 +2005,14 @@ pub(super) fn observe_desktop(
             );
         }
     } else {
+        let active = session.active();
+        let was_working = state.agents.session_working(AgentKind::Codex, sid);
         state
             .agents
-            .update_desktop(sid, &meta.title, &meta.cwd, session.active());
+            .update_desktop(sid, &meta.title, &meta.cwd, active);
+        if active && !was_working {
+            super::notify_working_resumed(state, AgentKind::Codex, sid);
+        }
     }
     if let Some(superseded) = state.agents.annotate_desktop_manual(
         sid,
@@ -1962,8 +2100,10 @@ mod tests {
         /// Whether an Antigravity conversation can be messaged, and what the route answers.
         antigravity_exists: bool,
         switch_after_ls: bool,
+        pause_ls: Option<tokio::sync::Notify>,
         turn_on_ls_lookup: Option<Arc<ServerState>>,
         turn_on_ls_send: Option<Arc<ServerState>>,
+        pause_codex: Option<tokio::sync::Notify>,
         rotate_on_grok_send: Option<Arc<ServerState>>,
         antigravity_reply: StdMutex<Option<AntigravitySend>>,
         antigravity_sent: StdMutex<Vec<(String, String, Option<String>)>>,
@@ -1979,6 +2119,7 @@ mod tests {
         Pi(PiSendMode),
         Antigravity(DeliveryStrategy, SurfaceHint, Option<u32>),
         Codex(EffectiveState),
+        CodexProbe(bool),
         Grok(EffectiveState),
     }
 
@@ -1995,8 +2136,10 @@ mod tests {
                 sent: Default::default(),
                 antigravity_exists: false,
                 switch_after_ls: false,
+                pause_ls: None,
                 turn_on_ls_lookup: None,
                 turn_on_ls_send: None,
+                pause_codex: None,
                 rotate_on_grok_send: None,
                 antigravity_reply: StdMutex::new(None),
                 antigravity_sent: Default::default(),
@@ -2074,6 +2217,9 @@ mod tests {
             self.native.is_some() && (surface == SurfaceHint::App || owner.is_some())
         }
         async fn send_antigravity_ls(&self, request: LsSendRequest<'_>) -> NativeDelivery {
+            if let Some(pause) = &self.pause_ls {
+                pause.notified().await;
+            }
             if let Some(state) = &self.turn_on_ls_send {
                 turn_starts(state, AgentKind::Antigravity, request.session_id, None);
             }
@@ -2086,6 +2232,13 @@ mod tests {
         fn codex_cli_available(&self, _: &str) -> bool {
             self.native.is_some()
         }
+        async fn probe_codex_cli(&self, sid: &str, steer: bool) -> Result<(), &'static str> {
+            match self.record(Call::CodexProbe(steer), sid) {
+                NativeDelivery::NotSent(reason) => Err(reason),
+                NativeDelivery::Delivered => Ok(()),
+                _ => panic!("unexpected probe response"),
+            }
+        }
         async fn send_codex_cli(
             &self,
             _: &MessageRequest,
@@ -2093,6 +2246,9 @@ mod tests {
             state: EffectiveState,
         ) -> codex_cli::CodexCliSend {
             use codex_cli::CodexCliSend;
+            if let Some(pause) = &self.pause_codex {
+                pause.notified().await;
+            }
             match self.record(Call::Codex(state), text) {
                 NativeDelivery::Delivered => CodexCliSend::Delivered {
                     turn_id: "active".into(),
@@ -2192,6 +2348,183 @@ mod tests {
 
     fn state(directory: &std::path::Path) -> Arc<ServerState> {
         super::super::test_state(directory)
+    }
+
+    async fn codex_dry_run(chat: &Chat) -> Result<Transport, &'static str> {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let sid = "session";
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        let messenger = messenger_for(&state, &record(&state, sid), chat).unwrap();
+        assert_eq!(messenger.state, EffectiveState::Working);
+        plan_send_dry_run_with(&messenger, &Sender::human("preview"), sid, chat).await
+    }
+
+    #[tokio::test]
+    async fn dry_run_falls_back_to_lossless_hook_when_codex_cli_probe_is_unavailable() {
+        let chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        let route = codex_dry_run(&chat).await.unwrap();
+        assert_eq!(json!(route.tier()), "losslessHook");
+        assert_eq!(route.name(), "losslessHook");
+    }
+
+    #[tokio::test]
+    async fn standalone_codex_without_rex_queues_one_no_wake_hook_and_replays_it() {
+        use crate::agents::messenger::DeliveryTier::LosslessHook;
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let kind = AgentKind::Codex;
+        turn_starts(&state, kind, "s", None);
+        let chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        let mut request = MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
+        request.allow_wake = false;
+        let target = messenger_for(&state, &record(&state, "s"), &chat).unwrap();
+        assert_eq!(
+            plan_send_dry_run_with(&target, &request.sender, "s", &chat).await,
+            Ok(Transport::Lossless)
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                deliver(&state, &request, &chat).await,
+                DeliveryOutcome::HookQueued {
+                    tier: LosslessHook,
+                    pending: 1
+                }
+            );
+        }
+        let op = state
+            .agent_controls
+            .existing(&request.operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(op.status, "hookQueued");
+        assert_eq!(op.transport, Some(Transport::Lossless));
+        assert_eq!(
+            *chat.calls.lock().unwrap(),
+            [
+                (Call::CodexProbe(true), "s".into()),
+                (Call::Codex(EffectiveState::Working), "hi".into())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_send_does_not_block_a_hook_fallback_receipt_or_its_replay() {
+        use crate::agents::messenger::DeliveryTier::LosslessHook;
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let kind = AgentKind::Codex;
+        turn_starts(&state, kind, "s", Some("active"));
+        let request = MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
+        let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        chat.pause_codex = Some(tokio::sync::Notify::new());
+        let mut send = Box::pin(deliver(&state, &request, &chat));
+        assert!(futures_util::poll!(&mut send).is_pending());
+
+        // A second send reserves the session between native rejection and hook fallback.
+        let store = &state.agent_controls;
+        let id = &request.operation_id;
+        store.reject(id, "nativeUnavailable").unwrap();
+        store
+            .begin(Operation {
+                kind,
+                session_id: "s".into(),
+                status: "steering".into(),
+                wakes: false,
+                transport: Some(Transport::CodexCli),
+                ..queued_operation()
+            })
+            .unwrap();
+        chat.pause_codex.as_ref().unwrap().notify_one();
+        let queued = DeliveryOutcome::HookQueued {
+            tier: LosslessHook,
+            pending: 1,
+        };
+        assert_eq!(send.await, queued);
+        assert!(store.pending(kind, "s"));
+        let receipt = store.existing(id).unwrap().unwrap();
+        assert_eq!(receipt.status, "hookQueued");
+        assert_eq!(receipt.transport, Some(Transport::Lossless));
+        assert_eq!(deliver(&state, &request, &chat).await, queued);
+        assert_eq!(state.interject.pending_count("s"), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_hook_fallback_replays_the_queue_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let kind = AgentKind::Codex;
+        turn_starts(&state, kind, "s", Some("active"));
+        let chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        let request = MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
+        std::fs::create_dir(dir.path().join("interject.json")).unwrap();
+        assert!(matches!(
+            deliver(&state, &request, &chat).await,
+            DeliveryOutcome::Rejected { .. }
+        ));
+        assert_eq!(
+            deliver(&state, &request, &chat).await,
+            DeliveryOutcome::rejected("queue")
+        );
+        assert_eq!(state.interject.pending_count("s"), 0);
+        assert_eq!(chat.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_wake_codex_hook_fallback_rejects_a_finished_or_replaced_turn() {
+        for initial in [None, Some("first")] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state(dir.path());
+            let kind = AgentKind::Codex;
+            turn_starts(&state, kind, "s", initial);
+            let mut request =
+                MessageRequest::new(kind, "s", Sender::human("console"), "hi", vec![]);
+            request.allow_wake = false;
+            let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+            chat.pause_codex = Some(tokio::sync::Notify::new());
+            let mut send = Box::pin(deliver(&state, &request, &chat));
+            assert!(futures_util::poll!(&mut send).is_pending());
+            assert!(state.agent_controls.pending(kind, "s"));
+
+            state
+                .agents
+                .apply_event(kind, LifecycleEvent::TurnEnd, "s", None, None, 0);
+            if initial.is_some() {
+                turn_starts(&state, kind, "s", Some("second"));
+                assert_eq!(record(&state, "s")["activeTurnId"], "second");
+            } else {
+                assert_eq!(record(&state, "s")["state"], "idle");
+            }
+            chat.pause_codex.as_ref().unwrap().notify_one();
+            assert_eq!(send.await, DeliveryOutcome::rejected("notWorking"));
+            chat.pause_codex = None;
+            assert_eq!(
+                deliver(&state, &request, &chat).await,
+                DeliveryOutcome::rejected("notWorking")
+            );
+            assert_eq!(chat.calls.lock().unwrap().len(), 1);
+            assert_eq!(state.interject.pending_count("s"), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn dry_run_reports_native_protocol_when_codex_cli_probe_succeeds() {
+        let chat = Chat::native(NativeDelivery::Delivered);
+        let route = codex_dry_run(&chat).await.unwrap();
+        assert_eq!(json!(route.tier()), "nativeProtocol");
+        assert_eq!(route.name(), "codexCli");
+        assert_eq!(
+            *chat.calls.lock().unwrap(),
+            [(Call::CodexProbe(true), "session".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn dry_run_surfaces_state_changed_when_codex_cli_probe_reports_state_changed() {
+        let chat = Chat::native(NativeDelivery::NotSent("stateChanged"));
+        assert_eq!(codex_dry_run(&chat).await, Err("stateChanged"));
     }
 
     #[test]
@@ -2398,6 +2731,142 @@ mod tests {
                 assert_eq!(saved_outcome(&state, &receipt), expected);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn parked_inbox_retries_as_soon_as_the_competing_control_finishes() {
+        use crate::agents::collab::supervision::INBOX_TAG;
+        use AgentKind::{Antigravity, Pi};
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        let sid = "parked-sup";
+        let sup = (Antigravity, sid.to_owned());
+        state.agents.upsert_working(Antigravity, sid, None, None);
+        state.antigravity_trees.park_for_test(sid);
+        state.agents.upsert_working(Pi, "child", None, None);
+        state
+            .agents
+            .set_supervisor(Pi, "child", Antigravity, sid)
+            .unwrap();
+
+        let mut chat = Chat::native(NativeDelivery::Delivered);
+        chat.pause_ls = Some(tokio::sync::Notify::new());
+        let request = MessageRequest::new(Antigravity, sid, Sender::human("test"), "busy", vec![]);
+        let competing = deliver(&state, &request, &chat);
+        tokio::pin!(competing);
+        tokio::select! {
+            biased;
+            _ = &mut competing => panic!("control did not wait for the LS"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(state.agent_controls.pending(Antigravity, sid));
+        let before = Instant::now();
+        assert!(super::super::collab::observe_lifecycle(
+            &state,
+            Pi,
+            "child",
+            LifecycleEvent::TurnEnd,
+            false
+        ));
+        state.collab_notify.notified().await;
+        let routing = &state.collab_supervision.routing;
+        {
+            let routing = routing.lock().unwrap();
+            let retry = &routing.retries[&sup];
+            assert!(retry.waiting_control);
+            assert!(retry.next_at >= before + Duration::from_secs(5));
+            assert!(routing.in_flight.is_empty());
+            assert!(state.interject.has_tagged_notice(sid, INBOX_TAG));
+        }
+        chat.pause_ls.as_ref().unwrap().notify_one();
+        assert!(matches!(competing.await, DeliveryOutcome::Delivered { .. }));
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        assert!(!routing.lock().unwrap().retries[&sup].waiting_control);
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
+        assert!(state.interject.has_tagged_notice(sid, INBOX_TAG));
+    }
+
+    #[tokio::test]
+    async fn parked_wake_without_hook_fallback_uses_native_or_rejects_cleanly() {
+        use crate::agents::messenger::DeliveryTier::NativeProtocol;
+        use AgentKind::Antigravity;
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        let sid = "parked-sup";
+        state.agents.apply_event(
+            Antigravity,
+            LifecycleEvent::TurnStart,
+            sid,
+            Some(4242),
+            None,
+            0,
+        );
+        state.agents.set_transcript_path(
+            Antigravity,
+            sid,
+            "/example/antigravity-cli/brain/parked-sup/log".into(),
+        );
+        state.antigravity_trees.park_for_test(sid);
+        // The registry backstop used to demote parked supervisors before the task expired.
+        assert!(state.agents.force_idle(sid));
+
+        let sender = Sender::Agent {
+            from_kind: AgentKind::Codex,
+            from_session_id: "child-1".into(),
+            from_title: None,
+        };
+        let mut wake = MessageRequest::new(
+            Antigravity,
+            sid,
+            sender.clone(),
+            "[AskHuman Inbox] 1 pending",
+            vec![],
+        );
+        wake.allow_hook = false;
+
+        let delivered_chat = Chat::native(NativeDelivery::Delivered);
+        let gate = state.agent_controls.send_gate.lock().await;
+        let delivered = deliver_checked(
+            &state,
+            &wake,
+            &delivered_chat,
+            Some(EffectiveState::Parked),
+            gate,
+        )
+        .await;
+        assert_eq!(
+            delivered,
+            DeliveryOutcome::Delivered {
+                woke: false,
+                tier: NativeProtocol,
+                transport: "antigravityLs",
+                started_control: None,
+            }
+        );
+        assert_eq!(state.interject.pending_count(sid), 0);
+
+        let mut unavailable_wake = MessageRequest::new(
+            Antigravity,
+            sid,
+            sender,
+            "[AskHuman Inbox] 1 pending",
+            vec![],
+        );
+        unavailable_wake.allow_hook = false;
+        let unavailable_chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+        let gate = state.agent_controls.send_gate.lock().await;
+        let rejected = deliver_checked(
+            &state,
+            &unavailable_wake,
+            &unavailable_chat,
+            Some(EffectiveState::Parked),
+            gate,
+        )
+        .await;
+        assert_eq!(rejected, DeliveryOutcome::rejected("nativeUnavailable"));
+        assert_eq!(state.interject.pending_count(sid), 0);
     }
 
     #[tokio::test]
@@ -4237,6 +4706,84 @@ mod tests {
                 assert_eq!(rex.typed().len(), 1);
                 assert_eq!(rex.typed()[0].entered, answer == Outcome::Unknown);
                 assert!(!state.agent_controls.pending(request.kind, "s"));
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn standalone_codex_tries_no_wake_rex_before_the_lossless_hook() {
+            for answer in [submitted(), Outcome::NotSent(Reason::Draft)] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let mut request = working_request(&state, AgentKind::Codex);
+                request.allow_wake = false;
+                let rex = fake::install(Some(Script::new(answer)));
+                let chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+                let target = messenger_for(&state, &record(&state, "s"), &chat).unwrap();
+                assert_eq!(
+                    plan_send_dry_run_with(&target, &request.sender, "s", &chat).await,
+                    Ok(Transport::Rex)
+                );
+                let outcome = deliver(&state, &request, &chat).await;
+                assert_eq!(rex.typed().len(), 1);
+                assert_eq!(rex.typed()[0].mode, DeliveryMode::WorkingSteerNoWake);
+                assert_eq!(rex.typed()[0].entered, answer == submitted());
+                if answer == submitted() {
+                    assert_eq!(
+                        outcome,
+                        DeliveryOutcome::NativeQueued {
+                            woke: false,
+                            tier: RexTerminal,
+                            transport: "rexTerminal",
+                        }
+                    );
+                    assert_eq!(state.interject.pending_count("s"), 0);
+                } else {
+                    assert_eq!(
+                        outcome,
+                        DeliveryOutcome::HookQueued {
+                            tier: LosslessHook,
+                            pending: 1
+                        }
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn no_wake_rex_fallback_rejects_a_turn_replaced_before_typing_or_enter() {
+            for while_typing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = state(dir.path());
+                let kind = AgentKind::Codex;
+                let mut request = working_request(&state, kind);
+                request.allow_wake = false;
+                let rex = fake::install(None);
+                let mut chat = Chat::native(NativeDelivery::NotSent("nativeUnavailable"));
+                chat.pause_codex = Some(tokio::sync::Notify::new());
+                let mut send = Box::pin(deliver(&state, &request, &chat));
+                assert!(futures_util::poll!(&mut send).is_pending());
+                let replace_turn = {
+                    let state = state.clone();
+                    move || {
+                        state
+                            .agents
+                            .apply_event(kind, LifecycleEvent::TurnEnd, "s", None, None, 0);
+                        turn_starts(&state, kind, "s", Some("replacement"));
+                    }
+                };
+                let script = Script::new(submitted());
+                if while_typing {
+                    rex.script(script.while_typing(replace_turn));
+                } else {
+                    replace_turn();
+                    rex.script(script);
+                }
+                chat.pause_codex.as_ref().unwrap().notify_one();
+                assert_eq!(send.await, DeliveryOutcome::rejected("notWorking"));
+                assert_eq!(record(&state, "s")["activeTurnId"], "replacement");
+                assert_eq!(rex.typed().len(), usize::from(while_typing));
+                assert!(rex.typed().iter().all(|call| !call.entered));
+                assert_eq!(state.interject.pending_count("s"), 0);
             }
         }
 

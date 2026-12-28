@@ -104,7 +104,7 @@ fun HistoryPictureStrip(
                 0
             }
             val accessibilityLabel = when {
-                picture.gone -> stringResource(DesignR.string.arg_no_longer_on_the_mac, picture.name)
+                picture.gone -> stringResource(DesignR.string.arg_no_longer_on_the_computer, picture.name)
                 overflow > 1 -> stringResource(DesignR.string.arg_and_arg_more, picture.name, overflow - 1)
                 else -> picture.name
             }
@@ -162,7 +162,7 @@ fun HistoryPictureGrid(
                     rowItems.forEachIndexed { colIndex, picture ->
                         val flatIndex = rowIndex * columns + colIndex
                         val label = if (picture.gone) {
-                            stringResource(DesignR.string.arg_no_longer_on_the_mac, picture.name)
+                            stringResource(DesignR.string.arg_no_longer_on_the_computer, picture.name)
                         } else {
                             picture.name
                         }
@@ -349,7 +349,7 @@ fun GonePictureCell(
             )
             if (!compact) {
                 Text(
-                    text = stringResource(DesignR.string.no_longer_on_the_mac),
+                    text = stringResource(DesignR.string.no_longer_on_the_computer),
                     color = colors.secondaryForeground,
                     style = AskHumanTextStyles.caption2,
                     textAlign = TextAlign.Center,
@@ -410,11 +410,11 @@ fun HistoryPictureGalleryHost(
     var unavailableAlertTitle by remember { mutableStateOf<String?>(null) }
 
     val shareFailed = stringResource(HistoryR.string.history_share_failed)
-    val goneTitle = stringResource(DesignR.string.no_longer_on_the_mac)
-    val goneMessage = stringResource(DesignR.string.the_file_was_deleted_from_the_mac_often_because_the_03a8e4)
+    val goneTitle = stringResource(DesignR.string.no_longer_on_the_computer)
+    val goneMessage = stringResource(DesignR.string.the_file_was_deleted_from_the_computer_often_26e370)
     val unavailableTitle = stringResource(HistoryR.string.history_image_unavailable_title)
     val unavailableFallback = stringResource(HistoryR.string.history_image_unavailable_fallback)
-    val macOfflineMsg = stringResource(DesignR.string.the_mac_is_offline_try_again_when_it_is_back)
+    val macOfflineMsg = stringResource(DesignR.string.the_computer_is_offline_try_again_when_it_is_back)
 
     val viewablePictures = remember(pictures) { pictures.filter { !it.gone } }
 

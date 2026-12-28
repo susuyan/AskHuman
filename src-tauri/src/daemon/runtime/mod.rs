@@ -21,6 +21,7 @@ use crate::channels::Channel;
 use crate::client;
 use crate::config::{AppConfig, ExperimentalConfig};
 use crate::dingtalk::router::DdRouter;
+use crate::display::has_display;
 use crate::feishu::router::FsRouter;
 use crate::i18n::Lang;
 use crate::ipc::{
@@ -118,6 +119,12 @@ fn idle_exit_due(state: &Arc<ServerState>, timeout: Duration) -> bool {
     }
     state.active.load(Ordering::SeqCst) == 0
         && replacement_drain_ready(state)
+        && !{
+            let cfg = state.config.lock().unwrap();
+            let rules = &cfg.agent_collaboration;
+            rules.enabled && rules.auto_close_grace_secs > 0
+                && state.agents.has_pending_auto_close_deadline(true, rules.auto_close_grace_secs)
+        }
         && state.agents.working_count() == 0
         && !has_agent_subs(state)
         && !state
@@ -431,6 +438,7 @@ pub(super) struct ServerState {
     pub(super) collab_audit: crate::agents::collab::audit::PeerAuditStore,
     pub(super) collab_supervision: crate::agents::collab::supervision::SupervisionStore,
     pub(super) collab_notify: Arc<tokio::sync::Notify>,
+    pub(super) close_coord: Arc<crate::agents::collab::close_coord::CloseCoordinator>,
     startup_fp: lifecycle::Fingerprint,
     instance_id: String,
     /// Executable this daemon started from. Captured once: after an in-place update `current_exe()`
@@ -581,6 +589,7 @@ fn test_state_with_native(
         ),
         collab_notify,
         collab_supervision: Default::default(),
+        close_coord: Default::default(),
         pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(directory),
@@ -730,11 +739,12 @@ fn pending_launch_matches(
     launch_id: Option<&str>,
     prompt_sha256: Option<&str>,
 ) -> bool {
+    let same_cwd = |value: &str| crate::path_identity::equivalent(value, &item.cwd);
     item.kind == kind
         && if launch_id.is_some_and(|value| value == item.id) {
-            cwd.is_none_or(|value| value == item.cwd)
+            cwd.is_none_or(same_cwd)
         } else {
-            cwd.is_some_and(|value| value == item.cwd)
+            cwd.is_some_and(same_cwd)
                 && prompt_sha256.is_some_and(|value| value == item.task_sha256)
         }
 }
@@ -1329,7 +1339,7 @@ async fn serve(
         }
     }
 
-    // 保活模式：让 daemon 登录项（下次登录自启）与配置一致（幂等，纯文件；exe 路径变化会刷新）。
+    // Refresh the daemon's login item when the installed program or service template changes.
     sync_daemon_login_item();
     crate::integrations::agent_launch::cleanup_expired_records();
 
@@ -1344,33 +1354,30 @@ async fn serve(
     let agents = Arc::new(AgentRegistry::load(
         &failure_confirmations.retention_snapshot(),
     ));
-    let registry = RequestRegistry::new();
-    let recovery = loop {
-        match live_update::Runtime::open(&registry) {
-            Ok(runtime) => break Some(runtime),
-            Err(error)
-                if error
-                    .chain()
-                    .any(|cause| cause.is::<super::recovery::IncompatibleSchemaError>()) =>
-            {
-                log(&format!(
-                    "fatal: incompatible request recovery database: {error}"
-                ));
-                return 1;
-            }
-            Err(error) => {
-                log(&format!("waiting to open request recovery: {error}"));
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-    };
+    #[cfg(unix)]
+    {
+        use crate::integrations::launch_ctrl;
+        launch_ctrl::sweep_stale_ctrl_sockets();
+        let active_launch_ids = agents
+            .listed_sessions()
+            .into_iter()
+            .filter_map(|(kind, sid)| {
+                agents
+                    .active_record(kind, &sid)?
+                    .process_ownership
+                    .map(|owner| owner.launch_id)
+            })
+            .collect();
+        launch_ctrl::prune_tokens(&active_launch_ids);
+    }
     let collab_notify = Arc::new(tokio::sync::Notify::new());
-    let state = Arc::new(ServerState {
+    let mut state = ServerState {
         activity_timeline: crate::agents::collab::timeline::ActivityTimelineStore::new(
             collab_notify.clone(),
         ),
         collab_notify,
         collab_supervision: Default::default(),
+        close_coord: Default::default(),
         pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: Default::default(),
@@ -1390,8 +1397,8 @@ async fn serve(
         exit_intent: Mutex::new(Default::default()),
         closing: AtomicBool::new(false),
         remote: Default::default(),
-        registry,
-        recovery,
+        registry: RequestRegistry::new(),
+        recovery: None,
         popup_announcement: Default::default(),
         popup_focus: Mutex::new(PopupFocusArbiter::new()),
         popup_inbox: Mutex::new(super::popup_inbox::Host::default()),
@@ -1429,7 +1436,31 @@ async fn serve(
         ios: Default::default(),
         todo_questions: Default::default(),
         native_titles: Arc::new(crate::agents::native_title::SystemWriter),
-    });
+    };
+    // Hooks can arrive before the background request restore starts.
+    state.recovery = loop {
+        match live_update::Runtime::open(&state.registry).and_then(|runtime| {
+            runtime.restore_handoff_state(&state)?;
+            Ok(runtime)
+        }) {
+            Ok(runtime) => break Some(runtime),
+            Err(error)
+                if error
+                    .chain()
+                    .any(|cause| cause.is::<super::recovery::IncompatibleSchemaError>()) =>
+            {
+                log(&format!(
+                    "fatal: incompatible request recovery database: {error}"
+                ));
+                return 1;
+            }
+            Err(error) => {
+                log(&format!("waiting to open request recovery: {error}"));
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    };
+    let state = Arc::new(state);
     // Waiting for the inherited children starts before anything else can need the answer (the
     // restore below asks whether a kept popup host is still there).
     state.inherited.start();
@@ -1649,6 +1680,9 @@ async fn serve(
                 state
                     .agents
                     .refresh_by_session_ids(&state.registry.in_flight_agent_session_ids());
+                state
+                    .agents
+                    .refresh_by_session_ids(&state.antigravity_trees.parked_session_ids());
                 // Todo claims (docs/specs/todo-collaboration.md I4): a conversation that waits for a
                 // person's answer is alive however long that takes, so its leases keep running; one
                 // that ended without a word (killed, crashed) never lets go of its claims itself.
@@ -1663,12 +1697,16 @@ async fn serve(
                 }
                 // 进程存活轮询 + 无 pid TTL 兜底 + 「工作中」兜底超时（打断这类无 hook 场景）。
                 let mut ended = Vec::new();
-                let mut changed = state.agents.poll_liveness(&mut ended)
-                    | state.agents.ttl_sweep(&mut ended)
-                    | state.agents.working_backstop_sweep(working_backstop_secs());
+                let mut changed = {
+                    let _routing = state.collab_supervision.routing.lock().unwrap();
+                    state.agents.poll_liveness(&mut ended)
+                        | state.agents.ttl_sweep(&mut ended)
+                        | state.agents.working_backstop_sweep(working_backstop_secs())
+                };
                 for (kind, id, was_working) in ended {
                     collab::session_ended(&state, kind, &id, was_working);
                 }
+                collab::sweep_due_auto_closes(&state);
                 // Check sessions carrying explicit titles for later manual renames (last-writer-wins).
                 let superseded = {
                     let agents = state.agents.clone();
@@ -1708,6 +1746,7 @@ async fn serve(
                 }
                 sweep(&state);
                 antigravity_tree::sweep(&state);
+                collab::sweep_pending_wakes(&state);
                 if changed || ij_changed || has_agent_subs(&state) {
                     broadcast_agents_state(&state);
                 } else {
@@ -1802,7 +1841,7 @@ async fn serve(
                         if let Some(runtime) = &state.recovery {
                             if !committed { runtime.abort_update(&state).await; }
                         }
-                        if !force && state.registry.active_count() > 0 {
+                        if !force && (state.registry.active_count() > 0 || state.close_coord.has_dispatched()) {
                             begin_drain(&state);
                             continue;
                         }
@@ -1862,14 +1901,7 @@ async fn serve(
         && *state.exit_intent.lock().unwrap() == super::handoff::Intent::ReplaceOwnBinary;
     if !handing_off {
         if let Some(runtime) = &state.recovery {
-            if let Err(error) = runtime
-                .store
-                .set_metadata("multiplex_checkpoint", &Option::<()>::None)
-            {
-                log(&format!(
-                    "cannot discard shutdown multiplex checkpoint: {error}"
-                ));
-            }
+            runtime.discard_handoff_checkpoints();
             if let Err(error) = runtime.cancel_pending() {
                 log(&format!("cannot retain shutdown cancellations: {error}"));
             }
@@ -2042,6 +2074,7 @@ enum Control {
 
 /// The interjection queue of one Agent session, as the answer to one of its requests sees it.
 struct SessionInterjections {
+    kind: Option<AgentKind>,
     state: std::sync::Weak<ServerState>,
     session_id: String,
 }
@@ -2065,6 +2098,7 @@ impl SessionInterjections {
             .as_ref()
             .filter(|id| !id.trim().is_empty())?;
         Some(Arc::new(Self {
+            kind: task.agent_kind.as_deref().and_then(AgentKind::parse),
             state: Arc::downgrade(state),
             session_id: session_id.clone(),
         }))
@@ -2089,6 +2123,15 @@ impl crate::app::coordinator::PendingInterjectionSource for SessionInterjections
         if let Some(state) = self.state.upgrade() {
             if let Some(receipts) = state.interject.complete_claimed(&self.session_id, ids) {
                 interjections_consumed(&state, &self.session_id, receipts);
+                record_consumption(
+                    &state,
+                    self.kind,
+                    &self.session_id,
+                    "askAnswer",
+                    Some("AskHumanAnswer"),
+                    &self.session_id,
+                    ids,
+                );
             }
         }
     }
@@ -2102,6 +2145,110 @@ fn interjections_consumed(state: &Arc<ServerState>, session_id: &str, receipts: 
     spawn_read_receipts(state, session_id, receipts);
 }
 
+async fn answer_no_interjection(w: &mut Writer) {
+    let _ = ipc::write_msg(
+        w,
+        &ServerMsg::InterjectDecision {
+            control: None,
+            action: crate::ipc::InterjectAction::None,
+            text: String::new(),
+            attachments: Vec::new(),
+            interjections: Vec::new(),
+        },
+    )
+    .await;
+}
+
+struct HookConsumeMeta {
+    hook_event: Option<String>,
+    thread_id: String,
+}
+
+impl HookConsumeMeta {
+    fn from_poll(
+        kind: AgentKind,
+        observation: Option<&crate::agents::result::Observation>,
+        session_id: &str,
+        stop_drain: bool,
+        tool: Option<&crate::ipc::ToolReport>,
+    ) -> Self {
+        let hook_event = observation
+            .and_then(|o| o.hook_event_name.as_deref())
+            .or_else(|| {
+                if stop_drain {
+                    return Some("Stop");
+                }
+                if kind == AgentKind::Antigravity {
+                    return Some("PreInvocation");
+                }
+                tool.map(|tool| match tool.phase {
+                    crate::ipc::ToolPhase::Pre => "PreToolUse",
+                    crate::ipc::ToolPhase::Post => "PostToolUse",
+                })
+            });
+        let thread_id = observation
+            .and_then(|o| o.consumer_thread_id.as_deref())
+            .unwrap_or(session_id);
+        Self {
+            hook_event: hook_event.map(str::to_owned),
+            thread_id: thread_id.to_owned(),
+        }
+    }
+
+    fn record(&self, state: &ServerState, kind: AgentKind, session_id: &str, op_ids: &[String]) {
+        use crate::agents::messenger::{DeliveryAdapter, Transport};
+        record_consumption(
+            state,
+            Some(kind),
+            session_id,
+            Transport::hook(kind).name(),
+            self.hook_event.as_deref(),
+            &self.thread_id,
+            op_ids,
+        );
+    }
+}
+
+fn record_consumption(
+    state: &ServerState,
+    kind: Option<AgentKind>,
+    session_id: &str,
+    transport: &str,
+    hook_event: Option<&str>,
+    thread_id: &str,
+    op_ids: &[String],
+) {
+    let consumed_at = now_ms();
+    let hook = hook_event.unwrap_or("hook");
+    let count = op_ids.len();
+    let agent = kind.map(AgentKind::as_str).unwrap_or("unknown");
+    log(&format!(
+        "{transport} consumed: agent={agent} session={session_id} thread={thread_id} hook={hook} count={count} at={consumed_at} ops=[{}]",
+        op_ids.join(",")
+    ));
+    if let Some(kind) = kind {
+        let brief = format!("{hook} thread={thread_id} count={count}");
+        state.activity_timeline.message_consumed(
+            kind,
+            session_id,
+            hook.to_owned(),
+            &brief,
+            consumed_at,
+            op_ids,
+        );
+    }
+    if !op_ids.is_empty() {
+        if let Err(error) = state.collab_audit.record_hook_consumed(
+            op_ids,
+            consumed_at,
+            hook_event,
+            Some(thread_id),
+        ) {
+            log(&format!("{transport} consumption audit failed: {error}"));
+        }
+    }
+}
+
 /// Only a failed socket write returns a batch to the queue.
 async fn answer_interject_poll(
     state: &Arc<ServerState>,
@@ -2109,6 +2256,7 @@ async fn answer_interject_poll(
     kind: AgentKind,
     session_id: &str,
     stop_drain: bool,
+    meta: &HookConsumeMeta,
 ) -> Option<Control> {
     use crate::agents::interject::PollOutcome;
     use crate::ipc::InterjectAction;
@@ -2132,17 +2280,7 @@ async fn answer_interject_poll(
     };
     match poll {
         PollOutcome::None => {
-            let _ = ipc::write_msg(
-                w,
-                &ServerMsg::InterjectDecision {
-                    control: None,
-                    action: InterjectAction::None,
-                    text: String::new(),
-                    attachments: Vec::new(),
-                    interjections: Vec::new(),
-                },
-            )
-            .await;
+            answer_no_interjection(w).await;
             None
         }
         PollOutcome::Message {
@@ -2177,11 +2315,16 @@ async fn answer_interject_poll(
                 broadcast_agents_state(state);
                 return Some(Control::Closed);
             }
+            let partial_split = split.as_ref().is_some_and(|s| s.has_remainder());
             let mut receipt_channels = receipt_channels;
             if let Some(split) = split {
                 receipt_channels.extend(state.interject.commit_split(session_id, split));
             }
             interjections_consumed(state, session_id, receipt_channels);
+            if !partial_split {
+                meta.record(state, kind, session_id, &delivery.operation_ids());
+                collab::hook_consumed(state, kind, session_id, delivery);
+            }
             None
         }
     }
@@ -2258,6 +2401,8 @@ async fn control_loop_from(
     state: &Arc<ServerState>,
     peer_pid: std::io::Result<u32>,
 ) -> Control {
+    use crate::agents::session_edit::Op;
+
     let mut negotiated_v7 = false;
     loop {
         let msg: Option<ClientMsg> = match ipc::read_msg(reader).await {
@@ -2285,6 +2430,7 @@ async fn control_loop_from(
                         status: HelloStatus::Ok,
                         reason: None,
                         agent_lifecycle_version: 1,
+                        supports_collab_close: true,
                     }),
                 )
                 .await;
@@ -2369,7 +2515,48 @@ async fn control_loop_from(
                 let _ = ipc::write_msg(w, &ServerMsg::AgentMessage { result }).await;
             }
             ClientMsg::SessionEdit { op } => match op {
-                crate::agents::session_edit::Op::Collab { mut request } => {
+                op @ (Op::CloseSession { .. } | Op::AdoptSession { .. }) => {
+                    let is_adopt = matches!(op, Op::AdoptSession { .. });
+                    let authenticated = if let Ok(pid) = &peer_pid {
+                        let pid = *pid;
+                        let shared = state.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if is_adopt {
+                                collab::authenticated_gui_peer(&shared, pid)
+                            } else {
+                                collab::authenticated_close_peer(&shared, pid)
+                            }
+                        })
+                        .await
+                        .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    let result = match op {
+                        Op::AdoptSession { .. } if !authenticated => Ok(serde_json::json!({
+                            "ok": false,
+                            "code": "unauthenticatedCaller",
+                            "reason": "AdoptSession requires an authenticated local GUI or human peer"
+                        })),
+                        _ if !authenticated => Ok(collab::unauthenticated_close()),
+                        Op::CloseSession {
+                            agent,
+                            session_id,
+                            force,
+                            expected_process_gen,
+                        } => Ok(collab::gui_close_session(
+                            state,
+                            agent,
+                            &session_id,
+                            force,
+                            expected_process_gen,
+                        )
+                        .await),
+                        other => session_edit::handle(state, other).await,
+                    };
+                    let _ = ipc::write_msg(w, &ServerMsg::SessionEdit { result }).await;
+                }
+                Op::Collab { mut request } => {
                     if peer_pid.as_ref().ok() != Some(&request.caller.pid) {
                         if let Err(e) = &peer_pid {
                             log(&format!("Cannot identify collaboration peer: {e}"));
@@ -2397,6 +2584,7 @@ async fn control_loop_from(
                 if state.draining.load(Ordering::SeqCst) {
                     let ack = HelloAck {
                         agent_lifecycle_version: 1,
+                        supports_collab_close: true,
                         protocol_version: ipc::PROTOCOL_VERSION,
                         daemon_version: version(),
                         status: HelloStatus::Draining,
@@ -2473,6 +2661,7 @@ async fn control_loop_from(
                 let restarting = stale && auto_restart && !live_update && !draining;
                 let ack = HelloAck {
                     agent_lifecycle_version: 1,
+                    supports_collab_close: true,
                     protocol_version: ipc::PROTOCOL_VERSION,
                     daemon_version: version(),
                     status: if draining {
@@ -2731,22 +2920,46 @@ async fn control_loop_from(
                             None => continue,
                         }
                     }
-                    // Apply Antigravity's PreInvocation first because it may start a turn.
-                    let answer_after = interject_poll && kind == AgentKind::Antigravity;
-                    if interject_poll && !answer_after {
-                        if let Some(control) =
-                            answer_interject_poll(state, w, kind, &session_id, stop_drain).await
-                        {
-                            return control;
-                        }
-                    }
-
                     // The sub-agents of an Antigravity conversation are folded into it (spec D17).
                     let folded = if kind == AgentKind::Antigravity {
                         antigravity_tree::record(state, &session_id, ev, observation.as_deref())
                     } else {
                         None
                     };
+                    let codex_subagent = kind == AgentKind::Codex
+                        && crate::agents::result::is_codex_subagent_identity(
+                            &session_id,
+                            observation
+                                .as_ref()
+                                .and_then(|o| o.consumer_thread_id.as_deref()),
+                            transcript_path.as_deref(),
+                        );
+                    let subagent = observation.as_ref().is_some_and(|o| o.subagent)
+                        || folded.as_ref().is_some_and(|f| f.child)
+                        || codex_subagent;
+                    if interject_poll && subagent {
+                        answer_no_interjection(w).await;
+                    }
+                    let poll = (interject_poll && !subagent).then(|| {
+                        HookConsumeMeta::from_poll(
+                            kind,
+                            observation.as_deref(),
+                            &session_id,
+                            stop_drain,
+                            tool.as_ref(),
+                        )
+                    });
+                    // Apply Antigravity's PreInvocation first because it may start a turn.
+                    let answer_after = kind == AgentKind::Antigravity;
+                    if let Some(meta) = poll.as_ref().filter(|_| !answer_after) {
+                        if let Some(control) =
+                            answer_interject_poll(state, w, kind, &session_id, stop_drain, meta)
+                                .await
+                        {
+                            return control;
+                        }
+                    }
+
                     // What follows applies the event to the registry; an event the registry does
                     // not take leaves the block early (it used to leave the whole message).
                     'apply: {
@@ -2808,16 +3021,11 @@ async fn control_loop_from(
                             }
                             Some(Box::new(legacy))
                         });
-                        if folded.as_ref().is_some_and(|folded| folded.child) {
-                            // A sub-agent is not a session of its own: the registry ignores the event.
-                            if let Some(observation) = observation.as_mut() {
-                                observation.subagent = true;
-                            }
-                        }
                         // A conversation that a message woke up announces its turn like any
                         // other; the message waiting for it is matched here, before the registry
                         // names the turn.
                         if let Some(observation) = observation.as_mut() {
+                            observation.subagent = subagent;
                             agent_control::claim_turn_start(
                                 state,
                                 kind,
@@ -2828,15 +3036,22 @@ async fn control_loop_from(
                         }
                         let ended_while_working = ev == LifecycleEvent::SessionEnd
                             && state.agents.session_working(kind, &session_id);
-                        let applied = state.agents.apply_observed(
-                            kind,
-                            ev,
-                            &session_id,
-                            resolved_pid,
-                            cwd,
-                            ts,
-                            observation.as_deref(),
-                        );
+                        let applied = {
+                            let _routing = state.collab_supervision.routing.lock().unwrap();
+                            let applied = state.agents.apply_observed(
+                                kind,
+                                ev,
+                                &session_id,
+                                resolved_pid,
+                                cwd,
+                                ts,
+                                observation.as_deref(),
+                            );
+                            if applied.accepted {
+                                state.close_coord.invalidate_probe(kind, &session_id);
+                            }
+                            applied
+                        };
                         for (rotated_kind, rotated_sid, was_working) in applied.rotated {
                             collab::session_ended(state, rotated_kind, &rotated_sid, was_working);
                         }
@@ -2914,17 +3129,9 @@ async fn control_loop_from(
                                 );
                             }
                         }
-                        // The todos a conversation claimed are free again once its turn or itself is over
-                        // (a Stop that the human continues is not reported as a turn end).
-                        if matches!(ev, LifecycleEvent::TurnEnd | LifecycleEvent::SessionEnd) {
+                        // Session exit releases claims under the same revival guard as supervision.
+                        if ev == LifecycleEvent::TurnEnd {
                             release_todo_claims(kind, &session_id);
-                        }
-                        if matches!(ev, LifecycleEvent::SessionEnd) {
-                            state.agents.clear_pid_cache(&session_id);
-                            if state.interject.remove_session(&session_id) {
-                                state.interject.persist();
-                            }
-                            session_ended(state, &session_id);
                         }
                         let tool_failed = failed
                             || observation
@@ -2984,9 +3191,10 @@ async fn control_loop_from(
                             .await;
                         }
                     }
-                    if answer_after {
+                    if let Some(meta) = poll.as_ref().filter(|_| answer_after) {
                         if let Some(control) =
-                            answer_interject_poll(state, w, kind, &session_id, stop_drain).await
+                            answer_interject_poll(state, w, kind, &session_id, stop_drain, meta)
+                                .await
                         {
                             return control;
                         }
@@ -2996,17 +3204,7 @@ async fn control_loop_from(
                         state.collab_notify.notify_waiters();
                     }
                 } else if interject_poll {
-                    let _ = ipc::write_msg(
-                        w,
-                        &ServerMsg::InterjectDecision {
-                            control: None,
-                            action: crate::ipc::InterjectAction::None,
-                            text: String::new(),
-                            attachments: Vec::new(),
-                            interjections: Vec::new(),
-                        },
-                    )
-                    .await;
+                    answer_no_interjection(w).await;
                 }
             }
             ClientMsg::McpInstanceRegister {
@@ -3261,7 +3459,8 @@ async fn control_loop_from(
 
 /// 进入排空状态（幂等）：首次置位时 spawn 看门狗，在途请求全部完结后触发退出。
 fn replacement_drain_ready(state: &ServerState) -> bool {
-    state.registry.active_count() == 0
+    !state.close_coord.has_dispatched()
+        && state.registry.active_count() == 0
         && !state.remote.busy(&state.registry)
         && ios_gateway(state).map_or_else(
             || {
@@ -3300,7 +3499,7 @@ fn request_stop(state: &Arc<ServerState>, force: bool, source: &str) -> bool {
         state.force_stop.store(true, Ordering::SeqCst);
         state.closing.store(true, Ordering::SeqCst);
         log(&format!("{source} requested (force)"));
-    } else if state.registry.active_count() > 0 {
+    } else if state.registry.active_count() > 0 || state.close_coord.has_dispatched() {
         log(&format!("{source} received with active requests; draining"));
         begin_drain(state);
         return false;
@@ -3337,7 +3536,8 @@ fn begin_drain(state: &Arc<ServerState>) {
             }
             if replacement_drain_ready(&state)
                 || (*state.exit_intent.lock().unwrap() == super::handoff::Intent::Stop
-                    && state.registry.active_count() == 0)
+                    && state.registry.active_count() == 0
+                    && !state.close_coord.has_dispatched())
             {
                 log(&format!(
                     "drain complete; shutting down ({} failure card(s) left to the successor; {} saved)",
@@ -3556,7 +3756,7 @@ async fn handle_submit_confirm_recoverable(
     // A mute can arrive during the permission lookup. Keep this check and insertion atomic.
     let created = {
         let _routing = state.collab_supervision.routing.lock().unwrap();
-        (!muted(&task)).then(|| match recovery {
+        let created = (!muted(&task)).then(|| match recovery {
             Some(context) => {
                 state
                     .registry
@@ -3565,7 +3765,13 @@ async fn handle_submit_confirm_recoverable(
             None => state
                 .registry
                 .create_confirm(task, agent_console_session_id),
-        })
+        });
+        if let Some(Ok((entry, _))) = &created {
+            if let Some(kind) = AgentKind::parse(&entry.agent_kind) {
+                collab::revoke_approval(state, kind, &entry.agent_session_id);
+            }
+        }
+        created
     };
     let Some(created) = created else {
         let _ = ipc::write_msg(&mut w, &fallback).await;
@@ -3889,12 +4095,16 @@ async fn run_internal_collab_confirm(
         ) {
             return Ok(None);
         }
-        state.registry.create_collab_confirm(
+        let (entry, final_rx) = state.registry.create_collab_confirm(
             task,
             agent_session_title,
             agent_console_session_id,
             ttl,
-        )?
+        )?;
+        if let Some(kind) = AgentKind::parse(&entry.agent_kind) {
+            collab::revoke_approval(state, kind, &entry.agent_session_id);
+        }
+        (entry, final_rx)
     };
     drop(admission);
     let request_id = entry.request_id.clone();
@@ -4054,6 +4264,41 @@ async fn run_internal_collab_confirm(
 /// question was left by an Agent that went on with its work: showing it says nothing about that Agent.
 fn marks_session_working(auto: bool, from_mcp: bool, native_request_id: Option<&str>) -> bool {
     auto && !from_mcp && !request::is_daemon_card(native_request_id)
+}
+
+/// Tells failure cards and the iOS gateway that a session resumed work outside a normal hook
+/// turn-start so a prior failure cannot linger across polls or while mobile polling is idle.
+fn notify_working_resumed(state: &Arc<ServerState>, kind: AgentKind, sid: &str) {
+    failure_confirmation::observe(state, kind, sid, LifecycleEvent::TurnStart);
+    if let Some(gateway) = ios_gateway(state) {
+        gateway.agent_event(crate::ios::gateway::AgentEventInfo {
+            agent_key: ios_agents::agent_key(kind, sid),
+            event: crate::ios::gateway::AgentEventKind::TurnStart,
+            failed: false,
+            muted: false,
+            result: None,
+            started_control: None,
+        });
+    }
+}
+
+/// Marks a session working in the registry and tells failure cards and the iOS gateway so a
+/// prior failure cannot linger across polls or while mobile polling is idle.
+fn upsert_working_and_notify(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    sid: &str,
+    pid: Option<u32>,
+    cwd: Option<String>,
+) -> bool {
+    let changed = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        state.agents.upsert_working(kind, sid, pid, cwd)
+    };
+    if changed {
+        notify_working_resumed(state, kind, sid);
+    }
+    changed
 }
 
 /// An Antigravity process's environment only names a conversation. The name becomes the caller's
@@ -4581,7 +4826,7 @@ async fn handle_submit_recoverable(
             // MCP 工具调用不单独创建 lifecycle session；可信的每调用绑定仅用于
             // 刷新已由 lifecycle hook 追踪的 session。
             if register_working {
-                state.agents.upsert_working(kind, &sid, pid, cwd.clone())
+                upsert_working_and_notify(state, kind, &sid, pid, cwd.clone())
             } else {
                 state.agents.touch_activity(kind, &sid, pid)
             }
@@ -4815,6 +5060,10 @@ async fn handle_submit_recoverable(
         );
     }
 
+    // Restore the answer before Accepted lets the handoff dispatch inbox pointers.
+    if supervised && original.is_some() {
+        collab::announce_request(state, &entry, true);
+    }
     if ipc::write_msg(
         &mut w,
         &ServerMsg::Accepted {
@@ -4851,7 +5100,9 @@ async fn handle_submit_recoverable(
     );
 
     if supervised {
-        collab::announce_request(state, &entry, original.is_some());
+        if original.is_none() {
+            collab::announce_request(state, &entry, false);
+        }
     } else if !entry.human_dispatched.swap(true, Ordering::SeqCst) {
         dispatch_entry_to_human(
             state,
@@ -5044,22 +5295,17 @@ async fn dispatch_entry_to_human(
     // iOS is attached here, not by `attach_im_channels` (it is no IM candidate): to every
     // ordinary request, and to the test question of the iOS card, which is scoped to it
     // (`docs/specs/ios-setup-experience.md` §9.2).
-    let mut ios_attached = false;
-    if probe_policy.im.reaches_ios()
-        && direct_delivery
-        && ios_can_deliver(state, &state.config_snapshot())
-        && !entry.coordinator.has_channel("ios")
-    {
-        let session = ios_session_ref(
-            state,
-            entry_agent_kind(entry, kind_env),
-            entry.agent_session_id.as_deref(),
-        );
-        if let Some(channel) = ios_channel_for(state, entry, session) {
+    let wants_ios = probe_policy.im.reaches_ios() && direct_delivery;
+    let attach_ios = async || {
+        if let Some(channel) = build_im_channel("ios", entry, &state.config_snapshot(), state).await
+        {
             let origin = im_conversation_origin(entry, kind_env);
-            ios_attached =
-                attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator);
+            attach_channel(entry, channel, entry.request(), &origin, &entry.coordinator);
         }
+    };
+    let waiting_for_gateway = wants_ios && state.ios.current().is_none();
+    if wants_ios && !waiting_for_gateway && !entry.coordinator.has_channel("ios") {
+        attach_ios().await;
     }
     ensure_inbound_listeners(state).await;
     // 挂接可用的 IM 渠道（钉钉/…）到本请求的协调器，与弹窗并行抢答。哪些面真正活着由协调器
@@ -5101,7 +5347,16 @@ async fn dispatch_entry_to_human(
         }
     };
     crate::perf::mark(perf_id, "dmn.im_done");
-    if !popup_ok && !im_attached && !ios_attached {
+    // Only a request with no other surface needs to wait for startup. The slot is installed
+    // as soon as construction finishes, independently of the broker's network connection.
+    if !popup_ok && !im_attached && waiting_for_gateway {
+        match tokio::time::timeout(Duration::from_secs(2), state.ios.settled()).await {
+            Ok(Some(_)) => attach_ios().await,
+            Ok(None) => {}
+            Err(_) => log("timed out waiting for mobile gateway construction"),
+        }
+    }
+    if !popup_ok && !im_attached && !entry.coordinator.has_channel("ios") {
         log(&format!(
             "request {} has no popup and no IM surface; failing with exit {}",
             request_id,
@@ -5985,7 +6240,7 @@ fn spawn_agent_resolve(
             _ if entry.held => false,
             (Some(k), Some(sid)) => {
                 if register_working {
-                    state.agents.upsert_working(k, sid, Some(pid), cwd.clone())
+                    upsert_working_and_notify(&state, k, sid, Some(pid), cwd.clone())
                 } else {
                     state.agents.touch_activity(k, sid, Some(pid))
                 }
@@ -6827,25 +7082,6 @@ fn warm_enabled(state: &Arc<ServerState>) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether this daemon can spawn desktop children in its own session.
-/// Linux checks DISPLAY/WAYLAND_DISPLAY, and Windows rejects the Services session.
-fn has_display() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        !super::spawn::is_macos_headless()
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
-    }
-    #[cfg(windows)]
-    {
-        !std::env::var("SESSIONNAME")
-            .map(|name| name.eq_ignore_ascii_case("services"))
-            .unwrap_or(false)
-    }
-}
-
 /// 方案6 弹窗派发：优先领用热池中的预热弹窗（把请求 entry 交给其 holder 任务，秒级上屏）；
 /// 池空 / 开关关 / 无显示 / holder 已死 → 回退冷 spawn。返回弹窗是否成功就绪。
 fn dispatch_popup(
@@ -7004,6 +7240,7 @@ fn refresh_inbox_config_from_disk(state: &Arc<ServerState>) -> AppConfig {
         &mut state.config.lock().unwrap().agent_collaboration,
         disk.agent_collaboration.clone(),
     );
+    collab::reconcile_schedules(state, &previous, &disk.agent_collaboration);
     if previous.enabled && !disk.agent_collaboration.enabled {
         collab::promote_all_supervised_to_human(state);
     }
@@ -7044,6 +7281,7 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     // Publish before invalidating: a request that reads the configuration after the routers were
     // invalidated must see the new credentials, never connect with the old ones.
     let old = std::mem::replace(&mut *state.config.lock().unwrap(), new.clone());
+    collab::reconcile_schedules(state, &old.agent_collaboration, &new.agent_collaboration);
     if old.agent_collaboration.enabled && !new.agent_collaboration.enabled {
         collab::promote_all_supervised_to_human(state);
     }
@@ -7092,13 +7330,15 @@ async fn on_config_changed(state: &Arc<ServerState>) {
     log("config reloaded");
 }
 
-/// 让 daemon 登录项（开机自启）与 `general.daemonLifecycle` 一致。best-effort、幂等、纯文件操作。
+/// A failed login item update must be visible without interrupting an active daemon.
 fn sync_daemon_login_item() {
     let keep_alive = crate::config::AppConfig::load_without_secrets()
         .general
         .daemon_lifecycle
         == crate::config::DaemonLifecycleMode::KeepAlive;
-    let _ = crate::integrations::login_item::sync_daemon(keep_alive);
+    if let Err(error) = crate::integrations::login_item::sync_daemon(keep_alive) {
+        log(&format!("could not sync daemon login item: {error}"));
+    }
 }
 
 /// 比对新旧配置：凭据变更或渠道被禁用 → 丢弃对应缓存 Router（惰性失效，Q1）+ 停掉旧入站监听。
@@ -7655,6 +7895,189 @@ mod tests {
         }
     }
 
+    const ROOT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+    fn enqueue_audited_message(state: &super::ServerState, kind: AgentKind, text: &str) {
+        use crate::agents::messenger::{MessageRequest, Sender};
+        state.agents.upsert_working(kind, ROOT_SESSION, None, None);
+        let mut request =
+            MessageRequest::new(kind, ROOT_SESSION, Sender::human("test"), text, vec![]);
+        request.operation_id = "op-1".into();
+        state.interject.enqueue(&request).unwrap();
+        let entry = serde_json::from_value(serde_json::json!({
+            "id":request.operation_id,"at":1,"fromLabel":"test","toKind":kind.as_str(),
+            "toSessionId":ROOT_SESSION,"action":"send","summary":"review this",
+            "outcome":"accepted","transport":"losslessHook"
+        }))
+        .unwrap();
+        state.collab_audit.append(entry).unwrap();
+    }
+
+    async fn send_agent_event(
+        state: &Arc<super::ServerState>,
+        event: serde_json::Value,
+    ) -> Option<crate::ipc::InterjectAction> {
+        use crate::ipc::{ClientMsg, ServerMsg};
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (mut hook, daemon) = tokio::io::duplex(64 * 1024);
+        let (read, write) = tokio::io::split(daemon);
+        let mut reader: super::Reader = Box::new(BufReader::new(read));
+        let mut writer: super::Writer = Box::new(write);
+        let event: ClientMsg = serde_json::from_value(event).unwrap();
+        crate::ipc::write_msg(&mut hook, &event).await.unwrap();
+        hook.shutdown().await.unwrap();
+        assert!(matches!(
+            super::control_loop(&mut reader, &mut writer, state).await,
+            super::Control::Closed
+        ));
+        drop((reader, writer));
+        match crate::ipc::read_msg(&mut BufReader::new(hook))
+            .await
+            .unwrap()
+        {
+            Some(ServerMsg::InterjectDecision { action, .. }) => Some(action),
+            None => None,
+            _ => panic!("expected interject decision"),
+        }
+    }
+
+    #[tokio::test]
+    async fn daemon_interject_poll_ignores_subagent_observation_and_leaves_queue_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":ROOT_SESSION,
+                "interject_poll":true,"observation":{"subagent":true}
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::None));
+        assert_eq!(state.interject.pending_count(ROOT_SESSION), 1);
+    }
+
+    #[tokio::test]
+    async fn daemon_blocks_unflagged_v7_codex_subagent_poll_and_session_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let child = dir
+            .path()
+            .join("rollout-2026-12-26T10-00-00-00000000-0000-4000-8000-000000000002.jsonl");
+        for (event, poll) in [("activity", true), ("session-end", false)] {
+            let action = send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"codex","event":event,"session_id":ROOT_SESSION,
+                    "interject_poll":poll,"transcript_path":child
+                }),
+            )
+            .await;
+            assert_eq!(action, poll.then_some(crate::ipc::InterjectAction::None));
+            assert!(state.agents.session_working(AgentKind::Codex, ROOT_SESSION));
+            assert_eq!(state.interject.pending_count(ROOT_SESSION), 1);
+        }
+    }
+
+    fn assert_consumption(state: &super::ServerState, kind: AgentKind, hook: Option<&str>) {
+        use crate::agents::collab::ActivityKind;
+        let recent = state.activity_timeline.recent(kind, ROOT_SESSION, 20);
+        let consumed: Vec<_> = recent
+            .iter()
+            .filter(|entry| entry.kind == ActivityKind::Message && entry.name == "consumed")
+            .collect();
+        let rows = state.collab_audit.query(Some(ROOT_SESSION), 10).unwrap();
+        let row = rows.iter().find(|row| row.id == "op-1").unwrap();
+        assert_eq!(row.consumed_hook_event.as_deref(), hook);
+        if let Some(hook) = hook {
+            assert_eq!(consumed.len(), 1, "{recent:?}");
+            assert!(consumed[0].brief.contains(hook));
+            assert!(consumed[0].brief.contains(ROOT_SESSION));
+            assert_eq!(row.consumed_at, Some(consumed[0].at));
+            assert_eq!(row.consumed_thread_id.as_deref(), Some(ROOT_SESSION));
+        } else {
+            assert!(consumed.is_empty(), "{recent:?}");
+            assert_eq!(row.consumed_at, None);
+            assert_eq!(row.consumed_thread_id, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn lossless_hook_consumption_records_timeline_and_backfills_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Codex, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"codex","event":"activity","session_id":ROOT_SESSION,
+                "interject_poll":true,
+                "observation":{"hookEventName":"PostToolUse","consumerThreadId":ROOT_SESSION}
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+        assert_consumption(&state, AgentKind::Codex, Some("PostToolUse"));
+    }
+
+    #[tokio::test]
+    async fn grok_split_records_consumption_only_after_the_final_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        let text = "x".repeat(crate::prompts::GROK_HOOK_CONTEXT_CHARS + 1);
+        enqueue_audited_message(&state, AgentKind::Grok, &text);
+        for pending in [1, 0] {
+            let action = send_agent_event(
+                &state,
+                serde_json::json!({
+                    "type":"agentEvent","agent":"grok","event":"activity","session_id":ROOT_SESSION,
+                    "interject_poll":true,"observation":{"hookEventName":"PostToolUse"}
+                }),
+            )
+            .await;
+            assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+            assert_eq!(state.interject.pending_count(ROOT_SESSION), pending);
+            assert_consumption(
+                &state,
+                AgentKind::Grok,
+                (pending == 0).then_some("PostToolUse"),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_antigravity_poll_infers_pre_invocation_hook_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Antigravity, "review this");
+        let action = send_agent_event(
+            &state,
+            serde_json::json!({
+                "type":"agentEvent","agent":"antigravity","event":"turn-start",
+                "session_id":ROOT_SESSION,"interject_poll":true
+            }),
+        )
+        .await;
+        assert_eq!(action, Some(crate::ipc::InterjectAction::Message));
+        assert_consumption(&state, AgentKind::Antigravity, Some("PreInvocation"));
+    }
+
+    #[tokio::test]
+    async fn complete_claimed_records_ask_answer_timeline_and_backfills_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::test_state(dir.path());
+        enqueue_audited_message(&state, AgentKind::Claude, "review this");
+        let mut task = interject_task(false);
+        task.agent_session_id = Some(ROOT_SESSION.into());
+        let source = super::SessionInterjections::for_task(&state, &task).unwrap();
+        let (id, _) = source.snapshot(None).pop().unwrap();
+        assert_consumption(&state, AgentKind::Claude, None);
+        source.complete_claimed(&[id]);
+        assert_consumption(&state, AgentKind::Claude, Some("AskHumanAnswer"));
+    }
+
     #[tokio::test]
     async fn codex_stop_drains_a_desktop_send_and_leaves_an_unmute_notice_for_tools() {
         use crate::agents::messenger::{MessageRequest, Sender};
@@ -7749,9 +8172,9 @@ mod tests {
         assert_eq!(state.interject.pending_count("session"), 0);
     }
 
-    #[tokio::test]
-    async fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
-        for whats_next in [false, true] {
+    #[test]
+    fn recoverable_asks_and_whats_next_deliver_interjections_and_receipts() {
+        async fn check(whats_next: bool) {
             let dir = tempfile::tempdir().unwrap();
             let state = super::test_state(dir.path());
             state
@@ -7800,6 +8223,12 @@ mod tests {
                 *state.interject_receipt_trace.lock().unwrap(),
                 vec![("session".to_string(), vec!["ios:test".to_string()])]
             );
+        }
+
+        // The initial snapshot and the async finalizer both filter sessions by the Dev target.
+        let _env = crate::development::testkit::process_env_lock();
+        for whats_next in [false, true] {
+            super::block_on(check(whats_next));
         }
     }
 
@@ -8513,17 +8942,23 @@ mod tests {
         assert!(std::fs::symlink_metadata(&sym_child).is_ok());
     }
 
+    // Publishing a title also persists the agent registry under the resolved target.
+    fn with_title_files(dir: &std::path::Path, test: impl FnOnce()) {
+        let _env = crate::development::testkit::process_env_lock();
+        let _pinned = crate::development::testkit::pin_isolated_target(dir);
+        crate::agents::session_titles::with_test_file(&dir.join("session-titles.json"), test);
+    }
+
     #[test]
     fn set_session_title_enforces_ownership_updates_registry_and_pushes_to_open_popup() {
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let state = super::test_state(dir.path());
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             // 1. Antigravity candidate without an active session is rejected.
             let skipped = rt.block_on(super::handle_set_session_title(
                 &state,
@@ -8580,6 +9015,7 @@ mod tests {
                 false,
             ));
             assert!(updated.starts_with("updated antigravity:00000000: Task Two: Verify Title"));
+            assert!(dir.path().join("agents.json").is_file());
             assert_eq!(
                 state
                     .agents
@@ -8639,7 +9075,6 @@ mod tests {
     fn a_title_is_written_into_the_agent_once_and_a_changed_title_is_written_again() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -8656,7 +9091,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -8711,7 +9146,6 @@ mod tests {
     fn a_title_is_not_written_into_an_agent_that_has_no_channel_or_when_the_switches_are_off() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -8729,7 +9163,7 @@ mod tests {
             );
         }
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |agent: &str, title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -8768,7 +9202,6 @@ mod tests {
     fn a_dsh_title_is_written_through_the_host_that_reported_the_session() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -8785,7 +9218,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let set = |title: &str| {
                 let reply = rt.block_on(super::handle_set_session_title(
                     &state,
@@ -8830,7 +9263,6 @@ mod tests {
     fn only_a_title_the_agent_took_counts_as_shown_there() {
         use crate::agents::native_title::Outcome;
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -8847,7 +9279,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             for (round, outcome) in [
                 Outcome::Queued,
                 Outcome::Skipped("the app is closed".into()),
@@ -8964,7 +9396,7 @@ mod tests {
             settle(&rt);
             reply
         };
-        session_titles::with_test_file(&dir.path().join("titles.json"), || {
+        with_title_files(dir.path(), || {
             let protected = set("First task");
             assert!(protected.contains("Stop automatic naming"));
             assert_eq!(set("Long-running project"), protected);
@@ -9101,7 +9533,6 @@ mod tests {
     #[test]
     fn codex_last_writer_wins_across_explicit_title_and_sqlite_manual_rename() {
         let dir = tempfile::tempdir().unwrap();
-        let store_file = dir.path().join("session-titles.json");
         let codex_home = dir.path().join("codex");
         std::fs::create_dir_all(&codex_home).unwrap();
         let db = rusqlite::Connection::open(codex_home.join("state_5.sqlite")).unwrap();
@@ -9133,7 +9564,7 @@ mod tests {
             100,
         );
 
-        crate::agents::session_titles::with_test_file(&store_file, || {
+        with_title_files(dir.path(), || {
             let codex_cfg = state.config.lock().unwrap().codex_desktop.clone();
 
             // 1. Agent sets explicit title while threads.name is NULL -> baseline is None.

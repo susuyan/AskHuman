@@ -45,6 +45,7 @@ export interface RemoteAgentView {
   parentSessionId?: string | null;
   parentKind?: string | null;
   spawnLabel?: string | null;
+  spawnedByCollab?: boolean;
   silent?: boolean;
   spawnDepth?: number | null;
   supervisorSessionId?: string | null;
@@ -76,6 +77,11 @@ export interface ConsoleHost {
   recentProjects: RemoteProjectRef[];
   agents: unknown;
   away?: RemoteAwayState | Record<string, unknown> | null;
+}
+
+/** The local launcher is reported separately. Pausing incoming popups does not pause outgoing tasks. */
+export function canStartRemoteTask(host: ConsoleHost | null | undefined): boolean {
+  return !!host && host.hostId !== "local" && host.online && host.brokerConnected && host.caps?.newTask === true;
 }
 
 export type AwayResult =
@@ -244,6 +250,7 @@ export function remoteAgentToRecord(host: ConsoleHost, view: RemoteAgentView): A
     ...(view.parentSessionId !== undefined ? { parentSessionId: view.parentSessionId } : {}),
     ...(view.parentKind !== undefined ? { parentKind: view.parentKind as AgentKind | null } : {}),
     ...(view.spawnLabel !== undefined ? { spawnLabel: view.spawnLabel } : {}),
+    ...(view.spawnedByCollab !== undefined ? { spawnedByCollab: view.spawnedByCollab } : {}),
     ...(view.silent !== undefined ? { silent: view.silent } : {}),
     ...(view.spawnDepth !== undefined ? { spawnDepth: view.spawnDepth } : {}),
     ...(view.supervisorSessionId !== undefined ? { supervisorSessionId: view.supervisorSessionId } : {}),
