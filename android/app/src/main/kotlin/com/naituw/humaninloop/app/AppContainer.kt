@@ -215,6 +215,11 @@ class AppContainer(
     private val _notificationPermission = MutableStateFlow(readNotificationPermissionState())
     val notificationPermission: StateFlow<NotificationPermissionState> = _notificationPermission.asStateFlow()
 
+    private val _unifiedPushAvailable = MutableStateFlow(
+        com.naituw.humaninloop.app.push.UnifiedPushTransport(appContext).isAvailable(),
+    )
+    val unifiedPushAvailable: StateFlow<Boolean> = _unifiedPushAvailable.asStateFlow()
+
     private val _leftoverRemoval = MutableStateFlow(LeftoverRemoval.IDLE)
     internal val leftoverRemoval = _leftoverRemoval.asStateFlow()
     private val _reinstallLeftoverCount = MutableStateFlow(0)
@@ -318,6 +323,7 @@ class AppContainer(
     /** Called when [MainActivity] resumes to refresh permissions, resume installs, and run quiet update checks. */
     fun onAppResumed(canRetryNotificationPermission: Boolean) {
         refreshNotificationPermission(canRetryNotificationPermission)
+        _unifiedPushAvailable.value = com.naituw.humaninloop.app.push.UnifiedPushTransport(appContext).isAvailable()
         appUpdateManager.retryInstallIfPermitted()
         maybeAutoCheckForUpdates()
     }
@@ -503,6 +509,7 @@ class AppContainer(
         deviceIconValue: DeviceIcon?,
         quickRepliesValue: List<String>,
         notifPerm: NotificationPermissionState,
+        unifiedPushAvail: Boolean = _unifiedPushAvailable.value,
         appUpdateStateValue: AppUpdateState = appUpdateState.value,
         themeOverride: ThemeMode? = null,
         devOverlayOverride: Boolean? = null,
@@ -526,7 +533,7 @@ class AppContainer(
             autoAdvance = autoAdvanceValue,
             backgroundServiceEnabled = prefs.backgroundServiceEnabled,
             unifiedPushEnabled = prefs.unifiedPushEnabled,
-            unifiedPushAvailable = com.naituw.humaninloop.app.push.UnifiedPushTransport(appContext).isAvailable(),
+            unifiedPushAvailable = unifiedPushAvail,
             keepaliveState = connectionLifecycle.value.service,
             notificationPermission = notifPerm,
             requestsEnabled = requestsEnabled.value,
@@ -783,6 +790,13 @@ class AppContainer(
             }
             is EngineEvent.MacUnpaired -> {
                 notificationManager.cancelForMac(event.macId)
+            }
+            is EngineEvent.UnifiedPushEndpointGone -> {
+                if (_preferences.value.unifiedPushEnabled && !session.mode.isDemo) {
+                    appScope.launch {
+                        com.naituw.humaninloop.app.push.UnifiedPushTransport(appContext).refreshEndpoint()
+                    }
+                }
             }
             is EngineEvent.FollowEventReceived -> {
                 val macName = engine.macs.firstOrNull { it.id == event.macId }?.name ?: return

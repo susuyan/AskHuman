@@ -121,6 +121,7 @@ class CoreStoreEngineStorage(
             lastEpoch = meta.lastEpoch,
             lastSeenAtMs = meta.lastSeenAtMs,
             marks = meta.marks.orEmpty(),
+            lastPushGeneration = meta.lastPushGeneration,
         )
     }
 
@@ -131,6 +132,7 @@ class CoreStoreEngineStorage(
                 lastEpoch = meta.lastEpoch,
                 lastSeenAtMs = meta.lastSeenAtMs,
                 marks = meta.marks,
+                lastPushGeneration = meta.lastPushGeneration ?: existing.lastPushGeneration,
             ),
             macId,
         )

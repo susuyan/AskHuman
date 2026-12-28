@@ -135,14 +135,7 @@ internal suspend fun PhoneEngine.dispatchMacMessage(
             MacInfo.TYPE -> onMacInfo(macId, plain.body(MacInfo.serializer(), MacInfo.TYPE))
             Unpaired.TYPE -> removeMacLocally(macId, remote = true)
             DirectOffer.TYPE -> handleDirectOffer(macId, plain.body(DirectOffer.serializer(), DirectOffer.TYPE))
-            PushState.TYPE -> {
-                val ps = plain.body(PushState.serializer(), PushState.TYPE)
-                mutex.withLock {
-                    macs[macId]?.pushStatus = ps.status
-                    ps.regGeneration?.let { macs[macId]?.pushGeneration = it }
-                    publishLocked()
-                }
-            }
+            PushState.TYPE -> onPushState(macId, plain.body(PushState.serializer(), PushState.TYPE))
 
             InboxSnapshot.TYPE -> onInboxSnapshot(macId, plain.body(InboxSnapshot.serializer(), InboxSnapshot.TYPE))
             RequestNew.TYPE -> onRequestNew(macId, plain.body(RequestNew.serializer(), RequestNew.TYPE))
@@ -251,6 +244,9 @@ private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
         rt.seenSent.clear()
         rt.ackSent.clear()
         rt.agents.clear()
+        rt.sentPushDigest = null
+        rt.probedPushGeneration = null
+        rt.pushProbeAttempts = 0
 
         var droppedMarks = false
         if (!ack.caps.sessionMarks && rt.marks.isNotEmpty()) {
@@ -303,7 +299,9 @@ private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
                 flushTrafficIfDue(macId, want = false)
             }
             mutex.withLock { maybeStartDirectAccelLocked(macId) }
-            sendUnifiedPushRegister(macId)
+            if (!flushPendingUnifiedPushProbeAck(macId)) {
+                sendUnifiedPushRegister(macId)
+            }
         }
     }
 }

@@ -3568,6 +3568,25 @@ async fn unifiedpush_registration_probe_verification_and_direct_delivery_without
         Some("unifiedpush_verified")
     );
 
+    // Re-reporting the exact same already-verified UnifiedPush endpoint & keys on app restart
+    // refreshes expiry without resetting verified state or bumping reg_generation.
+    phone
+        .send(&wire::PushRegister {
+            provider: Some("unifiedpush".into()),
+            verified: None,
+            handle: "https://ntfy.example.com/up_secret".into(),
+            env: "direct".into(),
+            expires_at: BASE_MS / 1000 + 172_800,
+            p256dh: Some(sample_p256dh.into()),
+            auth: Some(sample_auth.into()),
+        })
+        .await;
+    let refreshed: wire::PushState = phone.recv_body(t::PUSH_STATE).await;
+    assert_eq!(refreshed.status, "ok");
+    assert_eq!(refreshed.provider.as_deref(), Some("unifiedpush"));
+    assert_eq!(refreshed.verified, Some(true));
+    assert_eq!(refreshed.reg_generation, Some(gen));
+
     // Verified UnifiedPush catches up pending alerts and dispatches new offline requests directly with RFC 8030 topic & urgency.
     phone.set_presence(false, false).await;
     deliver_ask(&fx, "req-live");

@@ -51,8 +51,24 @@ class UnifiedPushTransport(context: Context) {
 
     suspend fun enable() = withContext(Dispatchers.IO) {
         registrationLock.withLock {
-            val target = distributorPackage ?: distributors().firstOrNull() ?: return@withLock
+            val available = distributors()
+            val target = distributorPackage?.takeIf { it in available } ?: available.firstOrNull() ?: return@withLock
             state.edit().putString("distributor", target).apply()
+            ensureKeyPair()
+            requestDistributorEndpointLocked()
+        }
+    }
+
+    suspend fun refreshEndpoint() = withContext(Dispatchers.IO) {
+        registrationLock.withLock {
+            val available = distributors()
+            val target = distributorPackage?.takeIf { it in available } ?: available.firstOrNull() ?: return@withLock
+            token?.let { send(target, UNREGISTER, it) }
+            state.edit()
+                .putString("distributor", target)
+                .remove("token")
+                .remove("endpoint")
+                .apply()
             ensureKeyPair()
             requestDistributorEndpointLocked()
         }

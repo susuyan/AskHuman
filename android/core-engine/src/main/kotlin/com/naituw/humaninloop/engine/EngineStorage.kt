@@ -119,6 +119,7 @@ data class StoredMacMeta(
     val lastEpoch: String? = null,
     val lastSeenAtMs: Long? = null,
     val marks: List<MarkEntry> = emptyList(),
+    val lastPushGeneration: Long? = null,
 )
 
 /**

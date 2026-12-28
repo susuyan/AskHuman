@@ -2671,13 +2671,22 @@ impl Actor {
             hello.binary
         ));
         self.send_hello_sync(phone_id, &hello.nonce, caps, sync_deferred);
-        // The phone may have been offline while the relay finished its probe.
-        if self.rt[phone_id]
+        // The phone may have been offline while the relay finished its probe or an endpoint went dead.
+        let needs_push_state = self.rt[phone_id]
             .probe
             .as_ref()
             .and_then(|p| p.status())
             .is_some()
-        {
+            || self
+                .store
+                .state
+                .phone(phone_id)
+                .and_then(|p| p.push.as_ref())
+                .is_some_and(|r| {
+                    r.provider.as_deref() == Some("unifiedpush")
+                        && (r.status == "gone" || !r.verified)
+                });
+        if needs_push_state {
             self.send_push_state(phone_id);
         }
         if self.can_bg_mqtt(phone_id) {

@@ -185,20 +185,36 @@ impl Actor {
             (None, None)
         };
         if let Some(phone) = self.store.state.phone_mut(phone_id) {
-            phone.last_reg_generation += 1;
-            phone.push = Some(PushReg {
-                // Only a matching probe ACK can activate a new FCM or UnifiedPush generation.
-                verified: provider == "apns" && reg.verified.unwrap_or(true),
-                provider: reg.provider,
-                reg_generation: phone.last_reg_generation,
-                handle: reg.handle,
-                env: reg.env,
-                expires_at: reg.expires_at,
-                p256dh,
-                auth,
-                status: "ok".into(),
-            });
-            self.rt.get_mut(phone_id).unwrap().probe = None;
+            let unchanged_verified_unified = provider == "unifiedpush"
+                && phone.push.as_ref().is_some_and(|existing| {
+                    existing.verified
+                        && existing.status == "ok"
+                        && existing.provider.as_deref() == Some("unifiedpush")
+                        && existing.handle == reg.handle
+                        && existing.p256dh == p256dh
+                        && existing.auth == auth
+                });
+            if unchanged_verified_unified {
+                if let Some(existing) = phone.push.as_mut() {
+                    existing.env = reg.env;
+                    existing.expires_at = reg.expires_at;
+                }
+            } else {
+                phone.last_reg_generation += 1;
+                phone.push = Some(PushReg {
+                    // Only a matching probe ACK can activate a new FCM or UnifiedPush generation.
+                    verified: provider == "apns" && reg.verified.unwrap_or(true),
+                    provider: reg.provider,
+                    reg_generation: phone.last_reg_generation,
+                    handle: reg.handle,
+                    env: reg.env,
+                    expires_at: reg.expires_at,
+                    p256dh,
+                    auth,
+                    status: "ok".into(),
+                });
+                self.rt.get_mut(phone_id).unwrap().probe = None;
+            }
             self.store.save_state();
         }
         self.send_push_state(phone_id);

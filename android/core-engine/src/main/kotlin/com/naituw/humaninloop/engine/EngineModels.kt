@@ -592,6 +592,10 @@ sealed class EngineEvent {
         val macId: String,
         val rev: Long,
     ) : EngineEvent()
+
+    data class UnifiedPushEndpointGone(
+        val macId: String,
+    ) : EngineEvent()
 }
 
 /**

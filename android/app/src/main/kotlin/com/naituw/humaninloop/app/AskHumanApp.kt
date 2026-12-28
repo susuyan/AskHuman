@@ -199,6 +199,7 @@ fun AskHumanApp(
     val requestsEnabled by container.requestsEnabled.collectAsState()
     val alertImportance by container.alertImportance.collectAsState()
     val notifPermission by container.notificationPermission.collectAsState()
+    val unifiedPushAvailable by container.unifiedPushAvailable.collectAsState()
     val connectionLifecycle by container.connectionLifecycle.collectAsState()
     val appUpdateState by container.appUpdateState.collectAsState()
     val leftoverPairings by container.reinstallLeftoverCount.collectAsState()
@@ -456,6 +457,7 @@ fun AskHumanApp(
             deviceIconOverride,
             quickReplies,
             notifPermission,
+            unifiedPushAvailable,
             requestsEnabled,
             alertImportance,
             overrides.theme,
@@ -472,6 +474,7 @@ fun AskHumanApp(
                 deviceIconValue = deviceIconOverride,
                 quickRepliesValue = quickReplies,
                 notifPerm = notifPermission,
+                unifiedPushAvail = unifiedPushAvailable,
                 appUpdateStateValue = appUpdateState,
                 themeOverride = overrides.theme,
                 devOverlayOverride = overrides.developerOverlay,

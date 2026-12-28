@@ -362,6 +362,7 @@ data class MacMeta(
     val lastEpoch: String? = null,
     val lastRev: Long? = null,
     val lastMarksRev: Long? = null,
+    val lastPushGeneration: Long? = null,
     val follow: List<String> = emptyList(),
     val marks: List<MarkEntry>? = null,
     val agents: List<AgentView> = emptyList(),

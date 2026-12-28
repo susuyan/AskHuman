@@ -288,6 +288,7 @@ class PhoneEngine(
     internal var historyRevision = 0
     internal var priorityRequestKey: String? = null
     internal var pushStatus: PushStatus = PushStatus.NoToken
+    internal val pendingProbeAcks = HashMap<String, String>()
 
     // Agents, watches, tasks, todos, history, transfers mailboxes.
     internal val wantedWatches = LinkedHashSet<String>()
@@ -345,6 +346,11 @@ class PhoneEngine(
         var clockSkew: Boolean = false
         var pushStatus: String? = null
         var pushGeneration: Long = 0L
+        var sentPushDigest: String? = null
+        var verifiedPushDigest: String? = null
+        var probedPushGeneration: Long? = null
+        var pushProbeAttempts: Int = 0
+        var resentMissingPushDigest: String? = null
         var away: AwayState? = null
         var awayRev: Long? = null
         var inboxRev: Long? = null
@@ -416,6 +422,7 @@ class PhoneEngine(
             for (pairing in pairings) {
                 val meta = storage.loadMacMeta(pairing.macId)
                 val rt = MacRuntime(record = pairing, lastSeenAtMs = meta.lastSeenAtMs)
+                rt.pushGeneration = meta.lastPushGeneration ?: 0L
                 for (entry in meta.marks) rt.marks[entry.key] = entry
                 macs[pairing.macId] = rt
             }
@@ -757,8 +764,8 @@ class PhoneEngine(
         val hasBroker = settings != null && macs.values.any { !it.record.isDirect }
         val hasDirect = macs.values.any { it.record.isDirect }
         if (!hasBroker && !hasDirect) return pairingSession != null || candidate != null
-        if (!hasBroker) return uiForeground || serviceActive || activeExports > 0
-        return uiForeground || serviceActive || activeExports > 0
+        val pushWake = "push.wake" in timers || pendingProbeAcks.isNotEmpty()
+        return uiForeground || serviceActive || activeExports > 0 || pushWake
     }
 
     internal fun activeBrokerSettingsLocked(): StoredBrokerSettings? =
@@ -774,7 +781,7 @@ class PhoneEngine(
             )
         } ?: settings
 
-    private suspend fun connectLocked() {
+    internal suspend fun connectLocked() {
         if (pairingSession?.code?.isDirect == true || (settings == null && macs.values.all { it.record.isDirect } && macs.isNotEmpty())) {
             startDirectPeersLocked()
             return
@@ -1838,6 +1845,9 @@ class PhoneEngine(
             rt.fetching.clear()
             rt.ackSent.clear()
             rt.seenSent.clear()
+            rt.sentPushDigest = null
+            rt.probedPushGeneration = null
+            rt.pushProbeAttempts = 0
         }
         presenceCache.clear()
     }
