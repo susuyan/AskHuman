@@ -80,8 +80,10 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.crypto.Bytes
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerBackdropHost
 import com.naituw.humaninloop.design.AHComposerCard
 import com.naituw.humaninloop.design.AHComposerDock
+import com.naituw.humaninloop.design.AHComposerScrimOverlay
 import com.naituw.humaninloop.design.AHComposerSendButton
 import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHFrostedBottomBar
@@ -298,10 +300,11 @@ fun TodoDetailView(
         null
     }
 
-    Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .semantics { testTag = "todo-detail" },
+    AHComposerBackdropHost {
+        Scaffold(
+            modifier = modifier
+                .fillMaxSize()
+                .semantics { testTag = "todo-detail" },
         containerColor = colors.groupedBackground,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
@@ -325,14 +328,18 @@ fun TodoDetailView(
             }
         },
     ) { innerPadding ->
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = { scope.launch { reload(isPullRefresh = true) } },
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .dismissKeyboardOnTapOutside(),
+                .padding(innerPadding),
         ) {
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { scope.launch { reload(isPullRefresh = true) } },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dismissKeyboardOnTapOutside(),
+            ) {
             ReadableWidthContainer {
                 LazyColumn(
                     state = listState,
@@ -497,6 +504,9 @@ fun TodoDetailView(
                     }
                 }
             }
+            AHComposerScrimOverlay()
+        }
+        }
         }
     }
 

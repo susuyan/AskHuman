@@ -742,11 +742,12 @@ fun AHDetailTopHeader(
     )
     val startPadding = if (onBack != null) GlassHeaderDefaults.GlassEdgePadding else AskHumanSpacing.pageMargin
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(containerColor),
-    ) {
+    Box(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(containerColor),
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -816,12 +817,14 @@ fun AHDetailTopHeader(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(GlassHeaderDefaults.HairlineWidth)
-                .background(hairlineColor),
-        )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(GlassHeaderDefaults.HairlineWidth)
+                    .background(hairlineColor),
+            )
+        }
+        AHComposerScrimOverlay(modifier = Modifier.matchParentSize())
     }
 }
 

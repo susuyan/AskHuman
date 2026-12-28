@@ -100,7 +100,9 @@ import com.naituw.humaninloop.android.ImageDownscaler
 import com.naituw.humaninloop.android.MediaAttachmentHelper
 import com.naituw.humaninloop.android.MediaReadResult
 import com.naituw.humaninloop.crypto.Bytes
+import com.naituw.humaninloop.design.AHComposerBackdropHost
 import com.naituw.humaninloop.design.AHComposerDock
+import com.naituw.humaninloop.design.AHComposerScrimOverlay
 import com.naituw.humaninloop.design.AHDetailTopHeader
 import com.naituw.humaninloop.design.AHGlassIconButton
 import com.naituw.humaninloop.design.AskHumanRadii
@@ -1103,9 +1105,10 @@ private fun RequestDetailPageContent(
     val isSingleDockedAsk = ask != null && !ask.isNote && !ask.selectOnly && questions.size == 1
     val isSingleDockedNote = isNotesOnlyPage && row.notes.size == 1 && (primaryItem.replyMode != NoteReplyMode.OFF || draft.hasReply)
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = colors.groupedBackground,
+    AHComposerBackdropHost {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            containerColor = colors.groupedBackground,
         topBar = {
             AHDetailTopHeader(
                 title = primaryItem.displayTitle,
@@ -1739,7 +1742,9 @@ private fun RequestDetailPageContent(
                         .padding(bottom = 14.dp),
                 )
             }
+            AHComposerScrimOverlay()
         }
+    }
     }
 
     // ---- Modals, Sheets & Full-Screen Viewers ----

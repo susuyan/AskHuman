@@ -137,7 +137,7 @@ class ComposerComponentsTest {
                 flingVelocityPx = 600f,
             ),
         )
-        // Dragging down from normal signals dismiss; dragging down from expanded stops at normal.
+        // Dragging down from normal signals dismiss; short collapse from expanded stops at normal.
         assertTrue(
             shouldDismissComposerAfterDrag(
                 startExpanded = false,
@@ -158,6 +158,35 @@ class ComposerComponentsTest {
                 flingVelocityPx = 600f,
             ),
         )
+        // Continuous pull-through from expanded past normal dismisses in a single swipe.
+        assertTrue(
+            shouldDismissComposerAfterDrag(
+                startExpanded = true,
+                nextExpanded = false,
+                dragYPx = 920f,
+                velocityYPx = 0f,
+                dismissThresholdPx = 88f,
+                flingVelocityPx = 600f,
+                downExcessPx = 120f,
+                pullThroughDismissThresholdPx = 112f,
+            ),
+        )
+    }
+
+    @Test
+    fun backdropScrimAlphaTracksFocusExpandAndDismissPull() {
+        assertEquals(0f, computeComposerScrimAlpha(focused = false, expandProgress = 0f, dismissFraction = 0f, isDark = true), 0.001f)
+        val focusDark = computeComposerScrimAlpha(focused = true, expandProgress = 0f, dismissFraction = 0f, isDark = true)
+        val midDark = computeComposerScrimAlpha(focused = true, expandProgress = 0.5f, dismissFraction = 0f, isDark = true)
+        val fullDark = computeComposerScrimAlpha(focused = true, expandProgress = 1f, dismissFraction = 0f, isDark = true)
+        assertTrue(focusDark > 0.2f && midDark > focusDark && fullDark > midDark)
+
+        val lightFocus = computeComposerScrimAlpha(focused = true, expandProgress = 0f, dismissFraction = 0f, isDark = false)
+        assertTrue(lightFocus in 0.1f..focusDark)
+
+        // Pulling down toward dismiss lightens the scrim smoothly.
+        val dismissing = computeComposerScrimAlpha(focused = true, expandProgress = 0f, dismissFraction = 0.8f, isDark = true)
+        assertTrue(dismissing < focusDark)
     }
 
     @Test

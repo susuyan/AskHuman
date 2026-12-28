@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
@@ -74,6 +75,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,17 +152,21 @@ import kotlin.math.roundToInt
 /** Test tag for the composer grabber that expands and collapses the writing surface. */
 internal const val COMPOSER_GRABBER_TAG = "composer-grabber"
 
+/** Test tag for the progressive dim backdrop behind an active or expanded composer. */
+internal const val COMPOSER_SCRIM_TAG = "composer-backdrop-scrim"
+
 internal const val COMPOSER_EXPANDED_MIN_LINES = 12
 internal const val COMPOSER_EXPANDED_MAX_LINES = 18
 internal val COMPOSER_EXPAND_DRAG_THRESHOLD = 24.dp
 internal val COMPOSER_DISMISS_DRAG_THRESHOLD = 44.dp
-internal val COMPOSER_FLING_VELOCITY_THRESHOLD = 450.dp
+internal val COMPOSER_PULL_THROUGH_DISMISS_THRESHOLD = 56.dp
+internal val COMPOSER_FLING_VELOCITY_THRESHOLD = 420.dp
 internal val COMPOSER_EXPANDED_INPUT_MIN_HEIGHT = 280.dp
 internal val COMPOSER_EXPANDED_TOP_CLEARANCE = 52.dp
 internal val COMPOSER_EXPANDED_BOTTOM_CLEARANCE = 16.dp
 internal val COMPOSER_EXPANDED_MIN_CARD_HEIGHT = 360.dp
-internal val COMPOSER_OVERSCROLL_MAX = 24.dp
-internal val COMPOSER_DISMISS_OFFSET_MAX = 44.dp
+internal val COMPOSER_OVERSCROLL_MAX = 28.dp
+internal val COMPOSER_DISMISS_OFFSET_MAX = 48.dp
 
 /** True while [AHComposerCard] is dragged or tapped into the tall writing surface. */
 internal val LocalComposerExpanded = compositionLocalOf { false }
@@ -211,8 +217,11 @@ internal fun composerExpandedAfterInteractiveDrag(
 }
 
 /**
- * Returns true when dragging down from the normal focused card should dismiss the keyboard and
- * collapse the composer back to its resting pill (or close a modal sheet).
+ * Returns true when a downward grabber drag should dismiss the keyboard and collapse the composer
+ * back to its resting pill (or close a modal sheet):
+ * - From the normal card: dragging down past [dismissThresholdPx] or flicking down fast.
+ * - From the full-expanded card ("pull-through"): dragging continuously all the way past the normal
+ *   height by [pullThroughDismissThresholdPx] (or flicking down past normal).
  */
 internal fun shouldDismissComposerAfterDrag(
     startExpanded: Boolean,
@@ -221,8 +230,130 @@ internal fun shouldDismissComposerAfterDrag(
     velocityYPx: Float,
     dismissThresholdPx: Float,
     flingVelocityPx: Float,
-): Boolean = !startExpanded && !nextExpanded &&
-    (dragYPx >= dismissThresholdPx || (dragYPx > 0f && velocityYPx >= flingVelocityPx))
+    downExcessPx: Float = 0f,
+    pullThroughDismissThresholdPx: Float = dismissThresholdPx,
+): Boolean {
+    if (nextExpanded) return false
+    return if (!startExpanded) {
+        dragYPx >= dismissThresholdPx || (dragYPx >= dismissThresholdPx * 0.35f && velocityYPx >= flingVelocityPx)
+    } else {
+        downExcessPx >= pullThroughDismissThresholdPx ||
+            (downExcessPx >= pullThroughDismissThresholdPx * 0.40f && velocityYPx >= flingVelocityPx)
+    }
+}
+
+/**
+ * Computes progressive backdrop dim alpha behind an active [AHComposerCard]:
+ * - Quiet focus veil when normal card is focused (`0.28f` dark / `0.14f` light)
+ * - Smoothly deepens 1:1 with live grabber expansion (`0.58f` dark / `0.36f` light at full height)
+ * - Lightens smoothly as the user pulls downward into the dismiss zone
+ */
+internal fun computeComposerScrimAlpha(
+    focused: Boolean,
+    expandProgress: Float,
+    dismissFraction: Float,
+    isDark: Boolean,
+): Float {
+    val p = expandProgress.coerceIn(0f, 1f)
+    val d = dismissFraction.coerceIn(0f, 1f)
+    val focusBase = if (isDark) 0.28f else 0.14f
+    val fullMax = if (isDark) 0.58f else 0.36f
+    val raw = when {
+        p > 0.001f -> focusBase + (fullMax - focusBase) * p
+        focused -> focusBase
+        else -> 0f
+    }
+    return (raw * (1f - d * 0.75f)).coerceIn(0f, fullMax)
+}
+
+/**
+ * Shared state linking an [AHComposerCard] to its screen's [AHComposerScrimOverlay] and
+ * [AHDetailTopHeader] so progressive dimming and tap-to-collapse track focus and live drag
+ * without forcing host screen relayouts.
+ */
+class AHComposerBackdropState {
+    var focused by mutableStateOf(false)
+        internal set
+    var expandProgress by mutableFloatStateOf(0f)
+        internal set
+    var dismissFraction by mutableFloatStateOf(0f)
+        internal set
+    internal var onDismissRequest: (() -> Unit)? = null
+
+    /** Collapses any tall writing expansion and dismisses keyboard/focus. */
+    fun dismiss() {
+        onDismissRequest?.invoke()
+    }
+}
+
+val LocalComposerBackdropState = compositionLocalOf<AHComposerBackdropState?> { null }
+
+/**
+ * Provides an [AHComposerBackdropState] scope so docked [AHComposerCard] instances automatically
+ * drive progressive backdrop dimming across [AHComposerScrimOverlay] and [AHDetailTopHeader].
+ */
+@Composable
+fun AHComposerBackdropHost(
+    content: @Composable (AHComposerBackdropState) -> Unit,
+) {
+    val state = remember { AHComposerBackdropState() }
+    CompositionLocalProvider(LocalComposerBackdropState provides state) {
+        content(state)
+    }
+}
+
+/**
+ * Progressive dim scrim placed over page content (and inside [AHDetailTopHeader]) behind an active
+ * [AHComposerCard]:
+ * - Fades in gently on focus without blocking scrolling or inline controls (like option pills).
+ * - Deepens 1:1 during live grabber expansion and intercepts taps while expanded so tapping the
+ *   dark area collapses the tall sheet and dismisses the keyboard immediately.
+ */
+@Composable
+fun AHComposerScrimOverlay(
+    modifier: Modifier = Modifier.fillMaxSize(),
+    state: AHComposerBackdropState? = LocalComposerBackdropState.current,
+    interceptWhenFocused: Boolean = false,
+) {
+    if (state == null) return
+    val colors = AskHumanTheme.colors
+    val reduceMotion = LocalReduceMotion.current
+    val active = state.focused || state.expandProgress > 0.001f
+    val focusFade by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = if (reduceMotion) snap() else tween(180),
+        label = "composer-scrim-fade",
+    )
+    val liveAlpha = computeComposerScrimAlpha(
+        focused = state.focused,
+        expandProgress = state.expandProgress,
+        dismissFraction = state.dismissFraction,
+        isDark = colors.isDark,
+    )
+    val effectiveAlpha = if (state.expandProgress > 0.001f || state.dismissFraction > 0.001f) {
+        liveAlpha
+    } else {
+        val focusBase = if (colors.isDark) 0.28f else 0.14f
+        focusBase * focusFade
+    }
+    if (effectiveAlpha <= 0.001f) return
+
+    val shouldIntercept = state.expandProgress > 0.05f || (interceptWhenFocused && state.focused)
+    val tapMod = if (shouldIntercept) {
+        Modifier.pointerInput(state) {
+            detectTapGestures(onTap = { state.dismiss() })
+        }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = effectiveAlpha))
+            .then(tapMod)
+            .semantics { testTag = COMPOSER_SCRIM_TAG },
+    )
+}
 
 /** Asymptotic rubber-band curve for gentle overscroll and pull-to-dismiss feedback. */
 internal fun rubberBandOffset(excessPx: Float, maxPx: Float): Float {
@@ -812,11 +943,38 @@ fun AHComposerDock(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = AskHumanTheme.colors
-    val dockScrim = Brush.verticalGradient(
-        0f to colors.groupedBackground.copy(alpha = 0f),
-        0.28f to colors.groupedBackground.copy(alpha = 0.88f),
-        1f to colors.groupedBackground,
+    val reduceMotion = LocalReduceMotion.current
+    val backdrop = LocalComposerBackdropState.current
+    val backdropActive = backdrop != null && (backdrop.focused || backdrop.expandProgress > 0.001f)
+    val focusFade by animateFloatAsState(
+        targetValue = if (backdropActive) 1f else 0f,
+        animationSpec = if (reduceMotion) snap() else tween(180),
+        label = "composer-dock-scrim-fade",
     )
+    val dimAlpha = if (backdrop == null) {
+        0f
+    } else if (backdrop.expandProgress > 0.001f || backdrop.dismissFraction > 0.001f) {
+        computeComposerScrimAlpha(
+            focused = backdrop.focused,
+            expandProgress = backdrop.expandProgress,
+            dismissFraction = backdrop.dismissFraction,
+            isDark = colors.isDark,
+        )
+    } else {
+        (if (colors.isDark) 0.28f else 0.14f) * focusFade
+    }
+    val dockScrim = if (dimAlpha > 0.001f) {
+        Brush.verticalGradient(
+            0f to Color.Black.copy(alpha = dimAlpha),
+            1f to Color.Black.copy(alpha = dimAlpha),
+        )
+    } else {
+        Brush.verticalGradient(
+            0f to colors.groupedBackground.copy(alpha = 0f),
+            0.28f to colors.groupedBackground.copy(alpha = 0.88f),
+            1f to colors.groupedBackground,
+        )
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -932,6 +1090,7 @@ fun AHComposerCard(
     val latestSheetExpanded by rememberUpdatedState(sheetExpanded)
     val expandThresholdPx = with(density) { COMPOSER_EXPAND_DRAG_THRESHOLD.toPx() }
     val dismissThresholdPx = with(density) { COMPOSER_DISMISS_DRAG_THRESHOLD.toPx() }
+    val pullThroughDismissThresholdPx = with(density) { COMPOSER_PULL_THROUGH_DISMISS_THRESHOLD.toPx() }
     val flingVelocityPx = with(density) { COMPOSER_FLING_VELOCITY_THRESHOLD.toPx() }
     val overscrollMaxPx = with(density) { COMPOSER_OVERSCROLL_MAX.toPx() }
     val dismissOffsetMaxPx = with(density) { COMPOSER_DISMISS_OFFSET_MAX.toPx() }
@@ -942,13 +1101,21 @@ fun AHComposerCard(
     val expandedLabel = stringResource(R.string.expanded)
     val collapsedLabel = stringResource(R.string.collapsed)
 
-    fun animateSheetExpanded(next: Boolean, hapticOnChange: Boolean) {
+    fun animateSheetExpanded(
+        next: Boolean,
+        hapticOnChange: Boolean,
+        releaseVelocityYPx: Float = 0f,
+    ) {
         val changed = next != latestSheetExpanded
         sheetExpanded = next
         if (changed && hapticOnChange) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
         val target = if (next) 1f else 0f
+        val travelPx = (lastFullInputHeightPx - lastNaturalInputHeightPx)
+            .coerceAtLeast(minTravelPx)
+            .toFloat()
+        val progressVelocity = (-releaseVelocityYPx / travelPx).coerceIn(-8f, 8f)
         coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (reduceMotion) {
                 dismissOffsetPx.snapTo(0f)
@@ -957,12 +1124,13 @@ fun AHComposerCard(
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     dismissOffsetPx.animateTo(
                         targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 460f),
                     )
                 }
                 expandProgress.animateTo(
                     targetValue = target,
-                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = 380f),
+                    initialVelocity = progressVelocity,
                 )
             }
         }
@@ -980,6 +1148,53 @@ fun AHComposerCard(
         )
     } else {
         Modifier
+    }
+
+    val backdrop = LocalComposerBackdropState.current
+    if (backdrop != null && showHandle) {
+        LaunchedEffect(backdrop, focused, isCollapsedPill) {
+            backdrop.focused = focused && !isCollapsedPill
+        }
+        LaunchedEffect(backdrop, dismissOffsetMaxPx) {
+            snapshotFlow { expandProgress.value to dismissOffsetPx.value }.collect { (progress, dismissPx) ->
+                backdrop.expandProgress = progress.coerceIn(0f, 1f)
+                backdrop.dismissFraction = if (dismissOffsetMaxPx > 0f) {
+                    (dismissPx / dismissOffsetMaxPx).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+            }
+        }
+        DisposableEffect(backdrop) {
+            backdrop.onDismissRequest = {
+                sheetExpanded = false
+                isDraggingHandle = false
+                coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    dismissOffsetPx.snapTo(0f)
+                    if (reduceMotion) {
+                        expandProgress.snapTo(0f)
+                    } else {
+                        expandProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f),
+                        )
+                    }
+                }
+                val custom = latestOnCollapse
+                if (custom != null) {
+                    custom()
+                } else {
+                    keyboard?.hide()
+                    focusManager.clearFocus(force = false)
+                }
+            }
+            onDispose {
+                backdrop.focused = false
+                backdrop.expandProgress = 0f
+                backdrop.dismissFraction = 0f
+                backdrop.onDismissRequest = null
+            }
+        }
     }
 
     CompositionLocalProvider(
@@ -1034,7 +1249,7 @@ fun AHComposerCard(
                                 .fillMaxWidth()
                                 .height(32.dp)
                                 .onGloballyPositioned { handleCoords = it }
-                                .pointerInput(expandThresholdPx, dismissThresholdPx, flingVelocityPx) {
+                                .pointerInput(expandThresholdPx, dismissThresholdPx, pullThroughDismissThresholdPx, flingVelocityPx) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         val startRootY = handleCoords?.localToRoot(down.position)?.y ?: down.position.y
@@ -1044,6 +1259,8 @@ fun AHComposerCard(
                                         velocityTracker.addPosition(down.uptimeMillis, Offset(0f, startRootY))
                                         var lastMoveUptimeMs = down.uptimeMillis
                                         var totalDragY = 0f
+                                        var lastDownExcessPx = 0f
+                                        var crossedDismissDetent = false
                                         var dragged = false
                                         val touchSlop = viewConfiguration.touchSlop
                                         try {
@@ -1080,14 +1297,19 @@ fun AHComposerCard(
                                                             velocityYPx = velocityY,
                                                             dismissThresholdPx = dismissThresholdPx,
                                                             flingVelocityPx = flingVelocityPx,
+                                                            downExcessPx = lastDownExcessPx,
+                                                            pullThroughDismissThresholdPx = pullThroughDismissThresholdPx,
                                                         )
                                                         isDraggingHandle = false
                                                         if (dismiss) {
+                                                            sheetExpanded = false
                                                             coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
                                                                 dismissOffsetPx.snapTo(0f)
                                                                 expandProgress.snapTo(0f)
                                                             }
-                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            if (!crossedDismissDetent) {
+                                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
                                                             val custom = latestOnCollapse
                                                             if (custom != null) {
                                                                 custom()
@@ -1096,7 +1318,11 @@ fun AHComposerCard(
                                                                 focusManager.clearFocus(force = false)
                                                             }
                                                         } else {
-                                                            animateSheetExpanded(next, hapticOnChange = next != startExpanded)
+                                                            animateSheetExpanded(
+                                                                next = next,
+                                                                hapticOnChange = next != startExpanded,
+                                                                releaseVelocityYPx = velocityY,
+                                                            )
                                                         }
                                                     } else {
                                                         animateSheetExpanded(!startExpanded, hapticOnChange = true)
@@ -1119,18 +1345,30 @@ fun AHComposerCard(
                                                     val rawProgress = startProgress + (-totalDragY / travelPx)
                                                     val clampedProgress = when {
                                                         rawProgress > 1f -> {
-                                                            val excessPx = (rawProgress - 1f) * travelPx
+                                                            val excessPx = (rawProgress - 1f) * travelPx * 0.55f
                                                             1f + rubberBandOffset(excessPx, overscrollMaxPx) / overscrollMaxPx
                                                         }
                                                         rawProgress < 0f -> 0f
                                                         else -> rawProgress
                                                     }
-                                                    val downExcessPx = if (!startExpanded && rawProgress < 0f) {
+                                                    val downExcessPx = if (rawProgress < 0f) {
                                                         -rawProgress * travelPx
                                                     } else {
                                                         0f
                                                     }
-                                                    val targetDismissPx = rubberBandOffset(downExcessPx, dismissOffsetMaxPx)
+                                                    lastDownExcessPx = downExcessPx
+                                                    val activeDismissThreshold = if (startExpanded) {
+                                                        pullThroughDismissThresholdPx
+                                                    } else {
+                                                        dismissThresholdPx
+                                                    }
+                                                    if (!crossedDismissDetent && downExcessPx >= activeDismissThreshold) {
+                                                        crossedDismissDetent = true
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    } else if (crossedDismissDetent && downExcessPx < activeDismissThreshold * 0.80f) {
+                                                        crossedDismissDetent = false
+                                                    }
+                                                    val targetDismissPx = rubberBandOffset(downExcessPx * 0.72f, dismissOffsetMaxPx)
                                                     coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
                                                         expandProgress.snapTo(clampedProgress)
                                                         dismissOffsetPx.snapTo(targetDismissPx)

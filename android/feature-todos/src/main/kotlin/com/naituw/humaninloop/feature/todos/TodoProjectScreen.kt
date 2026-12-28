@@ -110,8 +110,10 @@ import com.naituw.humaninloop.engine.EngineEvent
 import com.naituw.humaninloop.feature.todos.R as TodoR
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerBackdropHost
 import com.naituw.humaninloop.design.AHComposerCard
 import com.naituw.humaninloop.design.AHComposerDock
+import com.naituw.humaninloop.design.AHComposerScrimOverlay
 import com.naituw.humaninloop.design.AHComposerSendButton
 import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHDetailTopHeader
@@ -320,10 +322,11 @@ fun TodoProjectScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .semantics { testTag = "todo-project-screen" },
+    AHComposerBackdropHost {
+        Scaffold(
+            modifier = modifier
+                .fillMaxSize()
+                .semantics { testTag = "todo-project-screen" },
         containerColor = colors.groupedBackground,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -364,19 +367,23 @@ fun TodoProjectScreen(
             }
         },
     ) { innerPadding ->
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = {
-                scope.launch {
-                    loadProject(isPullRefresh = true)
-                    todosStore.refresh()
-                }
-            },
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .dismissKeyboardOnTapOutside(),
+                .padding(innerPadding),
         ) {
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    scope.launch {
+                        loadProject(isPullRefresh = true)
+                        todosStore.refresh()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dismissKeyboardOnTapOutside(),
+            ) {
             val headerLines = buildProjectHeaderLines(
                 row = target.row,
                 macName = if (engineState.macs.size > 1) macName else null,
@@ -644,6 +651,9 @@ fun TodoProjectScreen(
                     }
                 }
             }
+            AHComposerScrimOverlay()
+        }
+        }
         }
     }
 

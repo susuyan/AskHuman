@@ -101,10 +101,12 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHAnchoredComposerMenu
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerBackdropHost
 import com.naituw.humaninloop.design.AHComposerCard
 import com.naituw.humaninloop.design.AHComposerDock
 import com.naituw.humaninloop.design.AHComposerMenuItem
 import com.naituw.humaninloop.design.AHComposerPlusButton
+import com.naituw.humaninloop.design.AHComposerScrimOverlay
 import com.naituw.humaninloop.design.AHComposerSendButton
 import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHDetailTopHeader
@@ -228,9 +230,10 @@ fun AgentDetailScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = colors.groupedBackground,
+    AHComposerBackdropHost {
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            containerColor = colors.groupedBackground,
         topBar = {
             AHDetailTopHeader(
                 title = agent?.view?.title?.ifBlank { agent.view.kindLabel }
@@ -377,16 +380,20 @@ fun AgentDetailScreen(
             return@Scaffold
         }
 
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .dismissKeyboardOnTapOutside()
-                .dismissKeyboardOnUserDrag(),
-            contentPadding = PaddingValues(horizontal = AskHumanSpacing.pageMargin, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(innerPadding),
         ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dismissKeyboardOnTapOutside()
+                    .dismissKeyboardOnUserDrag(),
+                contentPadding = PaddingValues(horizontal = AskHumanSpacing.pageMargin, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             actionError?.let { message ->
                 item(key = "action-error") {
                     Text(message, color = colors.dangerInk, modifier = Modifier.clickable { actionError = null })
@@ -441,6 +448,9 @@ fun AgentDetailScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
+            AHComposerScrimOverlay()
+        }
+    }
     }
 }
 

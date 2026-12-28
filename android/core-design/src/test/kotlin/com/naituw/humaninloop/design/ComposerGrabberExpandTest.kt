@@ -130,6 +130,74 @@ class ComposerGrabberExpandTest {
         assertTrue("Dragging down from normal card should invoke onCollapse", collapsed)
     }
 
+    @Test
+    fun pullingAllTheWayDownFromExpandedDismissesInOneSwipe() {
+        var collapsed = false
+        setComposer(onCollapse = { collapsed = true })
+
+        compose.onNodeWithTag(COMPOSER_GRABBER_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Collapse").assertIsDisplayed()
+
+        compose.onNodeWithTag(COMPOSER_GRABBER_TAG).performTouchInput {
+            swipe(
+                start = center,
+                end = Offset(center.x, center.y + 440f),
+                durationMillis = 220,
+            )
+        }
+        compose.waitForIdle()
+
+        assertTrue("Pulling through past normal from expanded should dismiss in one swipe", collapsed)
+        compose.onNodeWithContentDescription("Expand").assertIsDisplayed()
+    }
+
+    @Test
+    fun tappingDimmedBackdropScrimCollapsesExpandedComposer() {
+        var collapsed = false
+        compose.setContent {
+            AskHumanTheme(darkTheme = true, reduceMotion = true) {
+                AHComposerBackdropHost {
+                    Box(Modifier.fillMaxSize()) {
+                        AHComposerScrimOverlay()
+                        AHComposerCard(
+                            focused = true,
+                            onCollapse = { collapsed = true },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(12.dp),
+                        ) {
+                            AHComposerTextField(
+                                value = "",
+                                onValueChange = {},
+                                placeholder = "Message",
+                                minLines = 1,
+                                maxLines = 6,
+                                modifier = Modifier.semantics { testTag = "composer-field" },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag(COMPOSER_GRABBER_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Collapse").assertIsDisplayed()
+        compose.onNodeWithTag(COMPOSER_SCRIM_TAG).assertIsDisplayed()
+
+        // Tap near the top of the dimmed scrim above the expanded card.
+        compose.onNodeWithTag(COMPOSER_SCRIM_TAG).performTouchInput {
+            down(Offset(center.x, 12f))
+            up()
+        }
+        compose.waitForIdle()
+
+        assertTrue("Tapping the dimmed scrim should collapse/dismiss the composer", collapsed)
+        compose.onNodeWithContentDescription("Expand").assertIsDisplayed()
+    }
+
     private fun setComposer(onCollapse: (() -> Unit)? = null) {
         compose.setContent {
             AskHumanTheme(darkTheme = true, reduceMotion = true) {
