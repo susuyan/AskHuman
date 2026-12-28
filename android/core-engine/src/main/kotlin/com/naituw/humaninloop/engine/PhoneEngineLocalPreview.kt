@@ -83,8 +83,8 @@ internal suspend fun PhoneEngine.openLocalPreviewImpl(macId: String, broker: Boo
         if (!broker && !hasActiveDirectLink(macId)) {
             throw LocalPreviewException.NoDirectPath()
         }
-        finishPage(macId)
-        val id = Bytes.newMsgId()
+        finishPageLocked(macId)
+        val id = Bytes.newId()
         val output = Channel<LocalPreviewChannel.Event>(capacity = 64)
         val page = PageSession(id = id, broker = broker, output = output)
         pages[macId] = page
@@ -100,7 +100,7 @@ internal suspend fun PhoneEngine.openLocalPreviewImpl(macId: String, broker: Boo
                 sendTyped(PreviewStart.serializer(), PreviewStart(id = id, broker = false), macId)
             }
             if (!sent) {
-                mutex.withLock { finishPage(macId, id) }
+                mutex.withLock { finishPageLocked(macId, id) }
             }
         }
         LocalPreviewChannel(
@@ -123,24 +123,38 @@ internal suspend fun PhoneEngine.ensureDirectPeerReady(macId: String): Boolean {
 }
 
 internal suspend fun PhoneEngine.ensureDirectAccel(macId: String): Boolean {
-    mutex.withLock { maybeStartDirectAccelLocked(macId) }
+    mutex.withLock { maybeStartDirectAccelLocked(macId, explicit = true) }
     repeat(40) {
-        if (mutex.withLock { directAccel[macId]?.connection != null }) return true
+        val status = mutex.withLock {
+            val accel = directAccel[macId]
+            when {
+                accel?.connection != null -> true
+                accel == null -> false
+                else -> null
+            }
+        }
+        if (status != null) return status
         delay(100)
     }
     return mutex.withLock { directAccel[macId]?.connection != null }
 }
 
-internal fun PhoneEngine.readyPage(macId: String, id: String) {
-    val page = pages[macId] ?: return
-    if (page.id != id || page.ready) return
-    page.readyTimer?.cancel()
-    page.readyTimer = null
-    page.ready = true
-    page.output.trySend(LocalPreviewChannel.Event.Ready)
+internal suspend fun PhoneEngine.readyPage(macId: String, id: String) {
+    mutex.withLock {
+        val page = pages[macId] ?: return
+        if (page.id != id || page.ready) return
+        page.readyTimer?.cancel()
+        page.readyTimer = null
+        page.ready = true
+        page.output.trySend(LocalPreviewChannel.Event.Ready)
+    }
 }
 
-internal fun PhoneEngine.finishPage(macId: String, id: String? = null) {
+internal suspend fun PhoneEngine.finishPage(macId: String, id: String? = null) {
+    mutex.withLock { finishPageLocked(macId, id) }
+}
+
+internal fun PhoneEngine.finishPageLocked(macId: String, id: String? = null) {
     val page = pages[macId] ?: return
     if (id != null && page.id != id) return
     page.readyTimer?.cancel()
@@ -149,14 +163,14 @@ internal fun PhoneEngine.finishPage(macId: String, id: String? = null) {
     page.output.close()
 }
 
-internal fun PhoneEngine.finishAllPages() {
-    for (id in pages.keys.toList()) finishPage(id)
+internal fun PhoneEngine.finishAllPagesLocked() {
+    for (id in pages.keys.toList()) finishPageLocked(id)
 }
 
 internal fun PhoneEngine.stopPageLocked(macId: String, id: String) {
     val page = pages[macId] ?: return
     if (page.id != id) return
-    finishPage(macId, id)
+    finishPageLocked(macId, id)
 }
 
 internal suspend fun PhoneEngine.sendPreviewEnd(macId: String, id: String, broker: Boolean) {
@@ -174,12 +188,12 @@ internal suspend fun PhoneEngine.receivePage(
         val page = pages[macId] ?: return
         if (page.id != head.id) return
         if (page.broker != fromBroker || !page.ready || data == null) {
-            finishPage(macId, page.id)
+            finishPageLocked(macId, page.id)
             return@withLock true
         }
         if (head.seq < page.received) return
         if (head.seq != page.received || !page.output.trySend(LocalPreviewChannel.Event.Data(data)).isSuccess) {
-            finishPage(macId, page.id)
+            finishPageLocked(macId, page.id)
             return@withLock true
         }
         page.received += 1L

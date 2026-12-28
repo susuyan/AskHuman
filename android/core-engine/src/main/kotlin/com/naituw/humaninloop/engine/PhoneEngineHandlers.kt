@@ -262,6 +262,10 @@ private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
         val nextIcon = DeviceIcon.fromWireValue(ack.macIcon)?.wireValue ?: prevRecord.macIcon
         rt.record = prevRecord.copy(macName = nextName, macIcon = nextIcon, caps = ack.caps)
         rememberDirectEndpointLocked(macId, ack)
+        if (!rt.record.isDirect) {
+            dropDirectAccelLocked(macId)
+            directAccelUnreachable.remove(macId)
+        }
         val activating = rt === candidateRuntime
         if (activating) {
             if (!activateCandidateLocked(rt)) return

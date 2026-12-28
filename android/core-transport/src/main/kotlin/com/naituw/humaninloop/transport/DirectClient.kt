@@ -313,6 +313,7 @@ class RealDirectConnection(
     override suspend fun readFrame(): ByteArray? = withContext(Dispatchers.IO) {
         while (!closed.get()) {
             try {
+                runCatching { socket.soTimeout = readTimeoutMs.toInt() }
                 val length = input.readInt()
                 lastReceivedElapsedMs = elapsedRealtimeMs()
                 if (length == 0) continue

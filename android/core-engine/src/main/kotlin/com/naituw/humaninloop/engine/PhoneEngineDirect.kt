@@ -264,12 +264,26 @@ internal suspend fun PhoneEngine.sendDirectPlain(plain: Plain, macId: String, fo
             !shouldKeepOnBroker(plain) -> directAccel[macId]?.connection
             else -> null
         } ?: return false
-        conn to wire
+        Triple(conn, wire, rt.record.isDirect)
     }
     return try {
         sealed.first.sendFrame(sealed.second, priority = true)
         true
     } catch (_: Exception) {
+        if (!sealed.third) {
+            val closedId = mutex.withLock {
+                if (directAccel[macId]?.connection === sealed.first) {
+                    dropDirectAccelLocked(macId, markUnreachable = true)?.also { publishLocked() }
+                } else {
+                    null
+                }
+            }
+            if (closedId != null) {
+                scope.launch {
+                    sendTyped(DirectRequest.serializer(), DirectRequest(id = closedId, close = true), macId)
+                }
+            }
+        }
         false
     }
 }
@@ -287,13 +301,18 @@ internal fun PhoneEngine.rememberDirectEndpointLocked(macId: String, ack: HelloA
     storage.savePairing(rt.record)
 }
 
-internal fun PhoneEngine.maybeStartDirectAccelLocked(macId: String) {
+internal fun PhoneEngine.maybeStartDirectAccelLocked(macId: String, explicit: Boolean = false) {
     val rt = macs[macId] ?: return
-    if (rt.record.isDirect || !uiForeground) return
+    if (rt.record.isDirect || (!explicit && !uiForeground)) return
+    if (!rt.online || !rt.isHandshaken) return
     if (!rt.caps.localTransfer || !rt.caps.binary) return
-    if (rt.record.directPort !in 1..65535 && rt.record.directHosts.isEmpty()) return
+    if (explicit) {
+        directAccelUnreachable.remove(macId)
+    } else if (macId in directAccelUnreachable) {
+        return
+    }
     if (directAccel[macId] != null) return
-    val linkId = com.naituw.humaninloop.crypto.Bytes.newMsgId()
+    val linkId = com.naituw.humaninloop.crypto.Bytes.newId()
     val runtime = DirectAccelRuntime(macId, linkId)
     directAccel[macId] = runtime
     runtime.offerTimer = scope.launch {
@@ -301,15 +320,27 @@ internal fun PhoneEngine.maybeStartDirectAccelLocked(macId: String) {
         mutex.withLock {
             if (directAccel[macId] === runtime && runtime.connection == null) {
                 directAccel.remove(macId)
+                directAccelUnreachable.add(macId)
             }
         }
     }
-    scope.launch { sendTyped(DirectRequest.serializer(), DirectRequest(id = linkId), macId) }
+    scope.launch {
+        val sent = sendTyped(DirectRequest.serializer(), DirectRequest(id = linkId), macId)
+        if (!sent) {
+            mutex.withLock {
+                if (directAccel[macId] === runtime && runtime.connection == null) {
+                    runtime.offerTimer?.cancel()
+                    directAccel.remove(macId)
+                }
+            }
+        }
+    }
 }
 
 internal suspend fun PhoneEngine.handleDirectOffer(macId: String, offer: DirectOffer) {
-    val runtime = mutex.withLock { directAccel[macId] } ?: return
-    if (offer.id != runtime.linkId) return
+    val runtime = mutex.withLock {
+        directAccel[macId]?.takeIf { it.linkId == offer.id && it.dialJob == null && it.connection == null }
+    } ?: return
     runtime.dialJob = scope.launch {
         val dialed = directDialer.dialOffer(offer, allowLoopback = config.allowPlainLoopback)
         mutex.withLock {
@@ -320,9 +351,13 @@ internal suspend fun PhoneEngine.handleDirectOffer(macId: String, offer: DirectO
             runtime.offerTimer?.cancel()
             if (dialed == null) {
                 directAccel.remove(macId)
+                directAccelUnreachable.add(macId)
+                publishLocked()
                 return@withLock
             }
+            directAccelUnreachable.remove(macId)
             runtime.connection = dialed.connection
+            publishLocked()
             runtime.readerJob = scope.launch {
                 try {
                     while (isActive) {
@@ -333,11 +368,17 @@ internal suspend fun PhoneEngine.handleDirectOffer(macId: String, offer: DirectO
                     throw cancelled
                 } catch (_: Exception) {
                 }
-                mutex.withLock {
+                val notifyClose = mutex.withLock {
                     if (directAccel[macId] === runtime) {
-                        runtime.connection?.close()
-                        directAccel.remove(macId)
+                        dropDirectAccelLocked(macId, markUnreachable = true)
+                        publishLocked()
+                        subscribed
+                    } else {
+                        false
                     }
+                }
+                if (notifyClose) {
+                    sendTyped(DirectRequest.serializer(), DirectRequest(id = runtime.linkId, close = true), macId)
                 }
             }
         }
@@ -371,6 +412,42 @@ internal suspend fun PhoneEngine.receiveAccelFrame(macId: String, payload: ByteA
     dispatchMacMessage(macId, plain, blobBytes, fromDirect = true)
 }
 
+internal fun PhoneEngine.dropDirectAccelLocked(macId: String, markUnreachable: Boolean = false): String? {
+    val accel = directAccel.remove(macId) ?: return null
+    accel.offerTimer?.cancel()
+    accel.dialJob?.cancel()
+    accel.readerJob?.cancel()
+    accel.connection?.close()
+    if (markUnreachable) {
+        directAccelUnreachable.add(macId)
+    }
+    if (pages[macId]?.broker == false) {
+        finishPageLocked(macId)
+    }
+    return accel.linkId
+}
+
+internal fun PhoneEngine.closeAllDirectAccelLocked(markUnreachable: Boolean = false): List<Pair<String, String>> {
+    val closed = mutableListOf<Pair<String, String>>()
+    for (macId in directAccel.keys.toList()) {
+        val linkId = dropDirectAccelLocked(macId, markUnreachable = markUnreachable)
+        if (linkId != null) closed += macId to linkId
+    }
+    return closed
+}
+
+internal fun PhoneEngine.dropDirectForMacLocked(macId: String) {
+    directPeers.remove(macId)?.let { peer ->
+        peer.dialJob?.cancel()
+        peer.retryJob?.cancel()
+        peer.readerJob?.cancel()
+        peer.connection?.close()
+    }
+    dropDirectAccelLocked(macId)
+    directAccelUnreachable.remove(macId)
+    finishPageLocked(macId)
+}
+
 internal fun PhoneEngine.stopAllDirectLocked() {
     pairingDirectJob?.cancel()
     pairingDirectJob = null
@@ -383,13 +460,8 @@ internal fun PhoneEngine.stopAllDirectLocked() {
         peer.connection?.close()
     }
     directPeers.clear()
-    for (accel in directAccel.values) {
-        accel.dialJob?.cancel()
-        accel.readerJob?.cancel()
-        accel.offerTimer?.cancel()
-        accel.connection?.close()
-    }
-    directAccel.clear()
+    closeAllDirectAccelLocked()
+    directAccelUnreachable.clear()
 }
 
 internal fun PhoneEngine.hasActiveDirectLink(macId: String): Boolean =

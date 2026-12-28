@@ -22,6 +22,7 @@ import com.naituw.humaninloop.protocol.Caps
 import com.naituw.humaninloop.protocol.ConfirmAck
 import com.naituw.humaninloop.protocol.ConfirmDecide
 import com.naituw.humaninloop.protocol.DeviceIcon
+import com.naituw.humaninloop.protocol.DirectRequest
 import com.naituw.humaninloop.protocol.EnvelopeException
 import com.naituw.humaninloop.protocol.ErrorBody
 import com.naituw.humaninloop.protocol.FollowEvent
@@ -277,6 +278,7 @@ class PhoneEngine(
     internal var candidateRuntime: MacRuntime? = null
     internal val directPeers = HashMap<String, DirectPeerRuntime>()
     internal val directAccel = HashMap<String, DirectAccelRuntime>()
+    internal val directAccelUnreachable = HashSet<String>()
     internal val pages = HashMap<String, PageSession>()
     internal val previewBrokerBucket = BrokerRateBucket { clock.nowMs() }
     internal var pairingDirectConnection: DirectConnection? = null
@@ -480,7 +482,7 @@ class PhoneEngine(
             failAllMailboxesLocked(BackendException.Cancelled())
         }
         mutex.withLock {
-            finishAllPages()
+            finishAllPagesLocked()
             stopAllDirectLocked()
         }
         connection.stop(publishOfflinePresence = false)
@@ -499,6 +501,9 @@ class PhoneEngine(
             val pendingActions = mutableListOf<suspend () -> Unit>()
 
             if (foreground) {
+                for (peer in directPeers.values) {
+                    peer.connection?.setBackgroundKeepalive(false)
+                }
                 val awayMs = backgroundedAtMonoMs?.let { (clock.monoMs() - it).coerceAtLeast(0L) }
                 backgroundedAtMonoMs = null
                 if (!wasWanting && nowWants) {
@@ -506,9 +511,12 @@ class PhoneEngine(
                 } else if (nowWants && phase is ConnectionPhase.Backoff && lastNetworkPath?.first != false) {
                     pendingActions += { connection.wakeBackoff() }
                 } else if (subscribed) {
-                    // UI returned while Foreground Service kept MQTT alive: reopen open watches & todo watches.
+                    // UI returned while Foreground Service kept MQTT alive: reopen open watches, todo watches & LAN direct accel.
                     for ((macId, rt) in macs) {
                         if (rt.sync == SyncPhase.SYNCED) {
+                            if (!rt.record.isDirect) {
+                                maybeStartDirectAccelLocked(macId)
+                            }
                             pendingActions += { reopenWatchesForMac(macId) }
                             if (macId in wantedTodoWatches) {
                                 pendingActions += { sendTyped(TodoWatch.serializer(), TodoWatch(on = true), macId) }
@@ -522,6 +530,17 @@ class PhoneEngine(
                 }
             } else {
                 backgroundedAtMonoMs = clock.monoMs()
+                for (peer in directPeers.values) {
+                    peer.connection?.setBackgroundKeepalive(serviceActive)
+                }
+                val closedAccel = closeAllDirectAccelLocked()
+                if (subscribed) {
+                    for ((macId, linkId) in closedAccel) {
+                        pendingActions += {
+                            sendTyped(DirectRequest.serializer(), DirectRequest(id = linkId, close = true), macId)
+                        }
+                    }
+                }
                 // UI left foreground: ALWAYS close live watch streams & todo watches to save bandwidth!
                 if (subscribed) {
                     for (watchId in wantedWatches.toList()) {
@@ -638,13 +657,28 @@ class PhoneEngine(
         val action: (suspend () -> Unit)? = mutex.withLock {
             val prev = lastNetworkPath
             if (prev != null && prev.first == satisfied && prev.second == interfaceFingerprint) return
+            val interfaceChanged = prev == null || prev.second != interfaceFingerprint
             lastNetworkPath = satisfied to interfaceFingerprint
-            if (!satisfied || !wantsConnectionLocked()) return
+            if (interfaceChanged) {
+                directAccelUnreachable.clear()
+            }
+            if (!satisfied) {
+                if (closeAllDirectAccelLocked().isNotEmpty()) publishLocked()
+                return
+            }
+            if (!wantsConnectionLocked()) return
             when (phase) {
                 is ConnectionPhase.Backoff -> { { connection.wakeBackoff() } }
                 ConnectionPhase.Idle -> { { connection.reconnectNow() } }
                 is ConnectionPhase.Connected -> {
                     if (subscribed && prev != null && prev.second != interfaceFingerprint) {
+                        if (uiForeground) {
+                            for ((macId, rt) in macs) {
+                                if (!rt.record.isDirect && rt.sync == SyncPhase.SYNCED) {
+                                    maybeStartDirectAccelLocked(macId)
+                                }
+                            }
+                        }
                         { connection.probeLink(reconnectOnFailure = true) }
                     } else {
                         null
@@ -1118,6 +1152,7 @@ class PhoneEngine(
             }
             cleanup { storage.deleteMacData(macId) }
             cleanup { storage.deletePairing(macId) }
+            dropDirectForMacLocked(macId)
             macs.remove(macId)
             historyRevision += 1
             cancelMacTimersLocked(macId)
@@ -1575,11 +1610,17 @@ class PhoneEngine(
         submission: StoredOutboxItem? = null,
         muteKey: String? = null,
     ): Boolean {
-        val useDirect = mutex.withLock {
+        val directKind = mutex.withLock {
             val rt = handshakeMac(macId)
-            rt != null && (rt.record.isDirect || (!shouldKeepOnBroker(plain) && directAccel[macId]?.connection != null))
+            when {
+                rt == null -> 0
+                rt.record.isDirect -> 1
+                !shouldKeepOnBroker(plain) && directAccel[macId]?.connection != null -> 2
+                else -> 0
+            }
         }
-        if (useDirect) return sendDirectPlain(plain, macId, forceJson)
+        if (directKind == 1) return sendDirectPlain(plain, macId, forceJson)
+        if (directKind == 2 && sendDirectPlain(plain, macId, forceJson)) return true
         val target = mutex.withLock {
             val broker = activeBrokerSettingsLocked() ?: return false
             val rt = handshakeMac(macId) ?: return false
@@ -1778,6 +1819,11 @@ class PhoneEngine(
 
     internal fun resetMacSessionsLocked() {
         failAllMailboxesLocked(BackendException.MacOffline())
+        closeAllDirectAccelLocked()
+        directAccelUnreachable.clear()
+        for ((macId, rt) in macs) {
+            if (!rt.record.isDirect) finishPageLocked(macId)
+        }
         for (macId in macs.keys) cancelPendingForMacLocked(macId)
         for (rt in macs.values + listOfNotNull(candidateRuntime)) {
             rt.sync = SyncPhase.NONE
