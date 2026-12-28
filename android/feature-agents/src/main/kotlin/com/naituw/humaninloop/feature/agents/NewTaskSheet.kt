@@ -81,6 +81,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -920,17 +921,25 @@ private fun NewTaskFormContent(
                 .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp),
         ) {
             val macLabel = pinnedMac?.name ?: pinnedName.ifBlank { stringResource(DesignR.string.select_a_mac) }
-            val macMenuItems = remember(capableMacs, ownerId) {
+            val latestPromptText by rememberUpdatedState(promptText)
+            val latestSelectedAgentKind by rememberUpdatedState(selectedAgentKind)
+            val latestSelectedPermission by rememberUpdatedState(selectedPermission)
+            val latestPresetMark by rememberUpdatedState(presetMark)
+            val latestPicker by rememberUpdatedState(picker)
+            val macMenuItems = remember(capableMacs, ownerId, colors) {
                 capableMacs.map { mac ->
+                    val selected = mac.id == ownerId
                     AHComposerMenuItem(
                         label = mac.name,
                         icon = Icons.Rounded.Computer,
-                        iconTint = if (mac.id == ownerId) colors.accent else colors.secondaryForeground,
+                        iconTint = if (selected) colors.accent else colors.secondaryForeground,
+                        labelColor = if (selected) colors.accent else null,
+                        selected = selected,
                         onClick = {
                             if (mac.id != ownerId) {
-                                choices.save(ownerId, selectedAgentKind, selectedPermission, presetMark)
-                                seed = if (attachments.isNotEmpty() || promptText.isNotEmpty()) {
-                                    TaskSeed(NewTaskDraft(mac.id, text = promptText), attachments.toList())
+                                choices.save(ownerId, latestSelectedAgentKind, latestSelectedPermission, latestPresetMark)
+                                seed = if (attachments.isNotEmpty() || latestPromptText.isNotEmpty()) {
+                                    TaskSeed(NewTaskDraft(mac.id, text = latestPromptText), attachments.toList())
                                 } else null
                                 selectedMacId = mac.id
                             }
@@ -969,7 +978,7 @@ private fun NewTaskFormContent(
                                 label = photosLabel,
                                 icon = Icons.Rounded.PhotoLibrary,
                                 enabled = picker.enabled,
-                                onClick = picker.photo,
+                                onClick = { latestPicker.photo() },
                             ),
                         )
                         add(
@@ -977,7 +986,7 @@ private fun NewTaskFormContent(
                                 label = cameraLabel,
                                 icon = Icons.Rounded.PhotoCamera,
                                 enabled = picker.enabled,
-                                onClick = picker.camera,
+                                onClick = { latestPicker.camera() },
                             ),
                         )
                         add(
@@ -985,7 +994,7 @@ private fun NewTaskFormContent(
                                 label = filesLabel,
                                 icon = Icons.Rounded.AttachFile,
                                 enabled = picker.enabled,
-                                onClick = picker.file,
+                                onClick = { latestPicker.file() },
                             ),
                         )
                     }
@@ -1028,17 +1037,23 @@ private fun NewTaskFormContent(
             val askPermLabel = stringResource(DesignR.string.ask_before_acting)
             val skipPermLabel = stringResource(DesignR.string.skip_permission_prompts)
             val permMenuItems = remember(askPermLabel, skipPermLabel, selectedPermission, colors) {
+                val askSelected = selectedPermission == TaskCreate.PERMISSION_DEFAULT
+                val skipSelected = selectedPermission == TaskCreate.PERMISSION_YOLO
                 listOf(
                     AHComposerMenuItem(
                         label = askPermLabel,
                         icon = Icons.Rounded.GppGood,
-                        iconTint = if (selectedPermission == TaskCreate.PERMISSION_DEFAULT) colors.accent else colors.secondaryForeground,
+                        iconTint = if (askSelected) colors.accent else colors.secondaryForeground,
+                        labelColor = if (askSelected) colors.accent else null,
+                        selected = askSelected,
                         onClick = { selectedPermission = TaskCreate.PERMISSION_DEFAULT },
                     ),
                     AHComposerMenuItem(
                         label = skipPermLabel,
                         icon = Icons.Rounded.WarningAmber,
-                        iconTint = if (selectedPermission == TaskCreate.PERMISSION_YOLO) colors.warningInk else colors.secondaryForeground,
+                        iconTint = if (skipSelected) colors.warningInk else colors.secondaryForeground,
+                        labelColor = if (skipSelected) colors.warningInk else null,
+                        selected = skipSelected,
                         onClick = { selectedPermission = TaskCreate.PERMISSION_YOLO },
                     ),
                 )

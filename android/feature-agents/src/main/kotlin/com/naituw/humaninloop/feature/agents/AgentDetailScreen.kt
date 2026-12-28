@@ -72,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -1271,25 +1272,26 @@ fun InterjectBar(
             val photosLabel = stringResource(DesignR.string.photo_library)
             val cameraLabel = stringResource(DesignR.string.take_photo)
             val filesLabel = stringResource(DesignR.string.choose_file)
+            val latestPicker by rememberUpdatedState(picker)
             val menuItems = remember(photosLabel, cameraLabel, filesLabel, canInterject, picker.enabled) {
                 listOf(
                     AHComposerMenuItem(
                         label = photosLabel,
                         icon = Icons.Rounded.PhotoLibrary,
                         enabled = canInterject && picker.enabled,
-                        onClick = picker.photo,
+                        onClick = { latestPicker.photo() },
                     ),
                     AHComposerMenuItem(
                         label = cameraLabel,
                         icon = Icons.Rounded.PhotoCamera,
                         enabled = canInterject && picker.enabled,
-                        onClick = picker.camera,
+                        onClick = { latestPicker.camera() },
                     ),
                     AHComposerMenuItem(
                         label = filesLabel,
                         icon = Icons.Rounded.AttachFile,
                         enabled = canInterject && picker.enabled,
-                        onClick = picker.file,
+                        onClick = { latestPicker.file() },
                     ),
                 )
             }

@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1080,6 +1081,9 @@ internal fun CompactAttachmentMenuButton(
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val latestOnTakePhoto by rememberUpdatedState(onTakePhoto)
+    val latestOnPickPhotos by rememberUpdatedState(onPickPhotos)
+    val latestOnPickFiles by rememberUpdatedState(onPickFiles)
     val photosLabel = stringResource(DesignR.string.photo_library)
     val cameraLabel = stringResource(DesignR.string.take_photo)
     val filesLabel = stringResource(DesignR.string.choose_file)
@@ -1090,19 +1094,19 @@ internal fun CompactAttachmentMenuButton(
                 label = photosLabel,
                 icon = Icons.Rounded.PhotoLibrary,
                 enabled = enabled,
-                onClick = onPickPhotos,
+                onClick = { latestOnPickPhotos() },
             ),
             AHComposerMenuItem(
                 label = cameraLabel,
                 icon = Icons.Rounded.PhotoCamera,
                 enabled = enabled,
-                onClick = onTakePhoto,
+                onClick = { latestOnTakePhoto() },
             ),
             AHComposerMenuItem(
                 label = filesLabel,
                 icon = Icons.Rounded.AttachFile,
                 enabled = enabled,
-                onClick = onPickFiles,
+                onClick = { latestOnPickFiles() },
             ),
         )
     }

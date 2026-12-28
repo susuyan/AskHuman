@@ -1,5 +1,6 @@
 package com.naituw.humaninloop.design
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -47,6 +49,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
@@ -59,6 +62,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,6 +81,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -737,6 +742,7 @@ data class AHComposerMenuItem(
     val labelColor: Color? = null,
     val subtitle: String? = null,
     val enabled: Boolean = true,
+    val selected: Boolean = false,
     val dividerBefore: Boolean = false,
     val testTag: String? = null,
     val onClick: () -> Unit,
@@ -788,11 +794,43 @@ fun AHAnchoredComposerMenu(
     val colors = AskHumanTheme.colors
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val latestExpanded by rememberUpdatedState(expanded)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    var lastOutsideDismissUptimeMs by remember { mutableLongStateOf(Long.MIN_VALUE) }
 
     BackHandler(enabled = expanded, onBack = onDismiss)
 
     Box(modifier = modifier) {
-        anchor()
+        // Intercept anchor taps that occur while the menu is open (or in the exact same
+        // ACTION_DOWN frame as Popup's ACTION_OUTSIDE dismissal) so re-tapping the trigger button
+        // cleanly toggles the menu closed instead of dismissing on DOWN and re-opening on UP.
+        Box(
+            modifier = Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val dismissedThisPress = lastOutsideDismissUptimeMs != Long.MIN_VALUE &&
+                        abs(down.uptimeMillis - lastOutsideDismissUptimeMs) <= 120L
+                    if (latestExpanded || dismissedThisPress) {
+                        lastOutsideDismissUptimeMs = Long.MIN_VALUE
+                        if (latestExpanded) {
+                            latestOnDismiss()
+                        }
+                        down.consume()
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            change.consume()
+                            if (change.changedToUp() || !change.pressed) break
+                        }
+                    }
+                }
+            },
+        ) {
+            anchor()
+        }
 
         if (expanded && items.isNotEmpty()) {
             val menuBg = if (colors.isDark) Color(0xFF232428) else Color(0xFFFFFFFF)
@@ -801,6 +839,9 @@ fun AHAnchoredComposerMenu(
             val gapPx = with(density) { 8.dp.roundToPx() }
             val edgePx = with(density) { 12.dp.roundToPx() }
             val topSafePx = with(density) { 48.dp.roundToPx() }
+            val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+            val maxMenuHeight = (configuration.screenHeightDp.dp - imeBottomDp - 140.dp)
+                .coerceIn(180.dp, 320.dp)
 
             val positionProvider = remember(gapPx, edgePx, topSafePx) {
                 object : PopupPositionProvider {
@@ -826,7 +867,10 @@ fun AHAnchoredComposerMenu(
 
             Popup(
                 popupPositionProvider = positionProvider,
-                onDismissRequest = onDismiss,
+                onDismissRequest = {
+                    lastOutsideDismissUptimeMs = SystemClock.uptimeMillis()
+                    latestOnDismiss()
+                },
                 properties = PopupProperties(
                     focusable = false,
                     dismissOnBackPress = false,
@@ -860,9 +904,14 @@ fun AHAnchoredComposerMenu(
                             transformOrigin = TransformOrigin(0.15f, 1f)
                         }
                         .widthIn(min = 204.dp, max = 276.dp)
+                        .heightIn(max = maxMenuHeight)
                         .border(0.75.dp, menuBorder, menuShape),
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 6.dp),
+                    ) {
                         items.forEachIndexed { idx, item ->
                             if (item.dividerBefore && idx > 0) {
                                 HorizontalDivider(
@@ -878,7 +927,8 @@ fun AHAnchoredComposerMenu(
                                     enabled = item.enabled,
                                     role = Role.Button,
                                     onClick = {
-                                        onDismiss()
+                                        lastOutsideDismissUptimeMs = Long.MIN_VALUE
+                                        latestOnDismiss()
                                         item.onClick()
                                     },
                                 )
@@ -921,6 +971,14 @@ fun AHAnchoredComposerMenu(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                }
+                                if (item.selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = (item.iconTint ?: item.labelColor ?: colors.accent).copy(alpha = itemAlpha),
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
                         }

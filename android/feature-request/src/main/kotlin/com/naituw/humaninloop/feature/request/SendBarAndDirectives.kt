@@ -70,6 +70,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -429,8 +430,9 @@ internal fun DockedRequestComposer(
                     )
                     if (showDirectiveButton) {
                         DirectiveMenuButton(
-                            expanded = directiveMenuOpen && canUseMenu,
-                            enabled = canUseMenu,
+                            expanded = directiveMenuOpen && (canUseMenu || supportsAwayDirective),
+                            enabled = !isSending && !isEnded && (canUseMenu || supportsAwayDirective),
+                            canSendQuickReply = canUseMenu,
                             quickReplies = quickReplies,
                             directive = directive,
                             supportsAwayDirective = supportsAwayDirective,
@@ -714,8 +716,9 @@ internal fun SmartSendBar(
             ) {
                 if (!isEnded && (quickReplies.isNotEmpty() || supportsAwayDirective)) {
                     DirectiveMenuButton(
-                        expanded = directiveMenuOpen && canUseMenu,
-                        enabled = canUseMenu,
+                        expanded = directiveMenuOpen && (canUseMenu || supportsAwayDirective),
+                        enabled = !isSending && !isEnded && (canUseMenu || supportsAwayDirective),
+                        canSendQuickReply = canUseMenu,
                         quickReplies = quickReplies,
                         directive = directive,
                         supportsAwayDirective = supportsAwayDirective,
@@ -833,6 +836,7 @@ internal fun SmartSendBar(
 private fun DirectiveMenuButton(
     expanded: Boolean,
     enabled: Boolean,
+    canSendQuickReply: Boolean,
     quickReplies: List<String>,
     directive: AnswerDirectiveChoice?,
     supportsAwayDirective: Boolean,
@@ -842,6 +846,9 @@ private fun DirectiveMenuButton(
     onSelectDirective: (AnswerDirectiveChoice?) -> Unit,
 ) {
     val colors = AskHumanTheme.colors
+    val latestOnQuickReply by rememberUpdatedState(onQuickReply)
+    val latestOnSelectDirective by rememberUpdatedState(onSelectDirective)
+    val latestDirective by rememberUpdatedState(directive)
     val directiveIcon = when (directive?.kind) {
         AnswerDirectiveChoice.Kind.AWAY -> Icons.Rounded.DarkMode
         AnswerDirectiveChoice.Kind.MUTE -> Icons.Rounded.NotificationsOff
@@ -854,7 +861,16 @@ private fun DirectiveMenuButton(
     }
     val awayModeLabel = stringResource(DesignR.string.away_mode)
     val stopLabel = stringResource(DesignR.string.stop_using_askhuman)
-    val directiveMenuItems = remember(quickReplies, supportsAwayDirective, awayModeLabel, stopLabel, colors) {
+    val directiveKind = directive?.kind
+    val directiveMenuItems = remember(
+        quickReplies,
+        canSendQuickReply,
+        supportsAwayDirective,
+        directiveKind,
+        awayModeLabel,
+        stopLabel,
+        colors,
+    ) {
         buildList {
             quickReplies.forEach { reply ->
                 add(
@@ -862,18 +878,30 @@ private fun DirectiveMenuButton(
                         label = reply,
                         icon = Icons.Rounded.ChatBubbleOutline,
                         iconTint = colors.secondaryForeground,
-                        onClick = { onQuickReply(reply) },
+                        enabled = canSendQuickReply,
+                        onClick = { latestOnQuickReply(reply) },
                     ),
                 )
             }
             if (supportsAwayDirective) {
+                val awaySelected = directiveKind == AnswerDirectiveChoice.Kind.AWAY
+                val muteSelected = directiveKind == AnswerDirectiveChoice.Kind.MUTE
                 add(
                     AHComposerMenuItem(
                         label = awayModeLabel,
                         icon = Icons.Rounded.DarkMode,
                         iconTint = colors.awayTint,
+                        labelColor = if (awaySelected) colors.awayTint else null,
+                        selected = awaySelected,
                         dividerBefore = quickReplies.isNotEmpty(),
-                        onClick = { onSelectDirective(AnswerDirectiveChoice.Away) },
+                        onClick = {
+                            val next = if (latestDirective?.kind == AnswerDirectiveChoice.Kind.AWAY) {
+                                null
+                            } else {
+                                AnswerDirectiveChoice.Away
+                            }
+                            latestOnSelectDirective(next)
+                        },
                     ),
                 )
                 add(
@@ -881,7 +909,16 @@ private fun DirectiveMenuButton(
                         label = stopLabel,
                         icon = Icons.Rounded.NotificationsOff,
                         iconTint = colors.danger,
-                        onClick = { onSelectDirective(AnswerDirectiveChoice.Mute) },
+                        labelColor = if (muteSelected) colors.danger else null,
+                        selected = muteSelected,
+                        onClick = {
+                            val next = if (latestDirective?.kind == AnswerDirectiveChoice.Kind.MUTE) {
+                                null
+                            } else {
+                                AnswerDirectiveChoice.Mute
+                            }
+                            latestOnSelectDirective(next)
+                        },
                     ),
                 )
             }

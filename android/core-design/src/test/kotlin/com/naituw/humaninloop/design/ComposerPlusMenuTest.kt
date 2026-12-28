@@ -145,4 +145,54 @@ class ComposerPlusMenuTest {
         compose.onNodeWithText("Photo Library").assertIsDisplayed()
         compose.onNodeWithText("Choose File").assertIsDisplayed()
     }
+
+    @Test
+    fun retappingAnchorTogglesAnchoredMenuClosedWithoutReopening() {
+        compose.setContent {
+            AskHumanTheme(darkTheme = true, reduceMotion = true) {
+                var expanded by remember { mutableStateOf(false) }
+                Box(Modifier.fillMaxSize()) {
+                    AHComposerCard(
+                        focused = true,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(12.dp),
+                        bottomActions = {
+                            AHAnchoredComposerMenu(
+                                expanded = expanded,
+                                onDismiss = { expanded = false },
+                                items = listOf(
+                                    AHComposerMenuItem(
+                                        label = "Away mode",
+                                        selected = true,
+                                        onClick = {},
+                                    ),
+                                ),
+                            ) {
+                                AHComposerPlusButton(
+                                    onClick = { expanded = !expanded },
+                                    contentDescription = "Quick replies",
+                                    active = expanded,
+                                )
+                            }
+                        },
+                    ) {}
+                }
+            }
+        }
+
+        compose.onNodeWithContentDescription("Quick replies").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Away mode").assertIsDisplayed()
+
+        // Re-tapping the anchor while open must dismiss cleanly instead of re-opening.
+        compose.onNodeWithContentDescription("Quick replies").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Away mode").assertDoesNotExist()
+
+        // A subsequent tap opens it again cleanly.
+        compose.onNodeWithContentDescription("Quick replies").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Away mode").assertIsDisplayed()
+    }
 }
