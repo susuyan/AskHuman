@@ -700,6 +700,9 @@ struct PendingLaunchWatch {
     task_sha256: String,
     source_session_id: Option<String>,
     created_at: u64,
+    blocker: Option<crate::integrations::codex_startup::StartupBlocker>,
+    announced_blocker: Option<crate::integrations::codex_startup::StartupBlocker>,
+    rex_block: Option<(String, String)>,
 }
 
 /// The folder of the task a launch id names, while the task is still waiting for its agent.
@@ -3090,6 +3093,9 @@ async fn control_loop_from(
                         task_sha256,
                         source_session_id,
                         created_at: now_secs(),
+                        blocker: None,
+                        announced_blocker: None,
+                        rex_block: None,
                     });
                 let cleanup_state = state.clone();
                 tokio::spawn(async move {
@@ -8340,6 +8346,9 @@ mod tests {
             task_sha256: "hash-1".into(),
             source_session_id: None,
             created_at: 1,
+            blocker: None,
+            announced_blocker: None,
+            rex_block: None,
         };
         assert!(pending_launch_matches(
             &item,
@@ -8382,6 +8391,9 @@ mod tests {
             task_sha256: "hash-1".into(),
             source_session_id: None,
             created_at: 1,
+            blocker: None,
+            announced_blocker: None,
+            rex_block: None,
         }]);
         assert_eq!(
             pending_launch_cwd(&pending, AgentKind::Antigravity, "launch-1").as_deref(),
@@ -8410,6 +8422,9 @@ mod tests {
             task_sha256: "hash-1".into(),
             source_session_id: None,
             created_at: 1,
+            blocker: None,
+            announced_blocker: None,
+            rex_block: None,
         };
         assert!(pending_launch_matches(
             &item,

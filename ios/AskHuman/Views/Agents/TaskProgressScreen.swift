@@ -13,17 +13,6 @@ private extension TaskProgress {
         case nil: "Creating a session"
         }
     }
-
-    var unmatchedMessage: LocalizedStringKey {
-        switch launchLocation {
-        case .terminal: "No session appeared within a minute. Check the terminal on your Mac. The Agent may be waiting for input."
-        case .codexDesktop: "No session appeared within a minute. Check Codex Desktop on your Mac."
-        case .cursorAgents: "No session appeared within a minute. Check Cursor’s Agents window on your Mac."
-        case .antigravityApp: "No session appeared within a minute. Check the Antigravity app on your Mac."
-        case .connectedHarness: "No session appeared within a minute. Check the connected DeepSeek Harness on your Mac."
-        case nil: "No session appeared within a minute. Check whether the Agent started on your Mac."
-        }
-    }
 }
 
 /// Progress from sending a task to finding its Agent session.
@@ -148,7 +137,7 @@ struct TaskProgressScreen: View {
                 Label("The Agent has not reported in", systemImage: "questionmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.orange)
-                Text(task.unmatchedMessage)
+                Text(verbatim: TaskTexts.unmatched(task.reason, launchLocation: task.launchLocation))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -180,6 +169,19 @@ struct TaskProgressScreen: View {
                 }
             }
             .card()
+        } else if task.stage == "launched",
+                  let hint = TaskTexts.waitingHint(task.reason, launchLocation: task.launchLocation) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label {
+                    Text(verbatim: hint)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                }
+                .font(.footnote)
+                .foregroundStyle(.orange)
+            }
+            .card()
+            .accessibilityIdentifier("task-waiting-hint")
         }
     }
 

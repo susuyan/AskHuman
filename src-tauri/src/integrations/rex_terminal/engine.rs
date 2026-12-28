@@ -607,6 +607,7 @@ mod tests {
         let status = |state: &str, pid: Option<u32>| Status {
             state: state.into(),
             owner_pid: pid,
+            ..Status::default()
         };
         for mode in [Idle, Parked, WorkingSteer, WorkingSteerNoWake] {
             for state in ["idle", "error", "done"] {

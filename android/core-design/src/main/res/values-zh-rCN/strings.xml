@@ -148,6 +148,8 @@
     <string name="code">代码</string>
     <string name="codex_desktop_could_not_accept_the_message_your_3da5fe">Codex Desktop 未能接收消息。草稿已保留，请重试。</string>
     <string name="codex_desktop_is_disconnected_open_the_chat_on_your_2e9b24">Codex Desktop 已断开连接。请在 Mac 上打开原聊天后重试。</string>
+    <string name="codex_found_new_or_changed_hooks_and_is_waiting_for_2d9c1e">Codex 检测到新增或变更的 Hook，正在等待你在 Mac 终端中确认“Hooks need review”。</string>
+    <string name="codex_needs_you_to_confirm_folder_trust_and_hooks_ccd636">Codex 需要你先在 Mac 终端中依次确认目录信任与 Hooks 审核，确认后将自动继续。</string>
     <string name="collapse">收起</string>
     <string name="collapsed">已折叠</string>
     <string name="colour">颜色</string>
@@ -410,6 +412,10 @@
     <string name="no_session_appeared_within_a_minute_check_the_d84e27">一分钟内未检测到会话。请在 Mac 上检查已连接的 DeepSeek Harness。</string>
     <string name="no_session_appeared_within_a_minute_check_the_2c8905">一分钟内未检测到会话。请查看 Mac 上的终端窗口，Agent 可能在等待你输入。</string>
     <string name="no_session_appeared_within_a_minute_check_whether_7e83e8">一分钟内未检测到会话。请在 Mac 上检查 Agent 是否已启动。</string>
+    <string name="no_session_appeared_within_a_minute_codex_is_da712d">一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认目录信任与 Hooks 审核。</string>
+    <string name="no_session_appeared_within_a_minute_codex_is_859be8">一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认“Hooks need review”。</string>
+    <string name="no_session_appeared_within_a_minute_codex_is_8059e4">一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认“Trust this folder”。</string>
+    <string name="no_session_appeared_within_a_minute_the_terminal_on_a64df2">一分钟内未检测到会话。Mac 终端中的 Agent 正在等待你确认提示后才能启动。</string>
     <string name="no_skills_available">没有可用技能</string>
     <string name="no_todos_yet">还没有待办的项目</string>
     <string name="no_write_channel">暂无写入通道</string>
@@ -689,6 +695,7 @@
     <string name="the_agent_ended_this_turn_with_an_error">Agent 因错误结束了本轮运行。</string>
     <string name="the_agent_expands_the_first_skill_and_receives_04d3f6">Agent 会展开第一个技能，其余技能会附上简短的读取提示。</string>
     <string name="the_agent_has_not_reported_in">Agent 尚未报到</string>
+    <string name="the_agent_in_your_macs_terminal_is_waiting_for_b6b214">Mac 终端中的 Agent 正在等待你确认启动提示，确认后将自动继续。</string>
     <string name="the_agent_is_not_ready_on_the_mac">Mac 上的这个 Agent 还没准备好。</string>
     <string name="the_agent_is_not_working_right_now_messages_can_977f0d">Agent 现在没有在工作。只有它工作时才能发消息。</string>
     <string name="the_agent_is_running">Agent 正在运行。</string>
@@ -803,6 +810,7 @@
     <string name="this_task_is_gone">这个任务已不存在</string>
     <string name="this_video_could_not_be_read_or_prepared_choose_a9cf81">无法读取或处理这个视频，请选择其他视频。</string>
     <string name="this_video_may_exceed_10_mb_after_compression_trim_a60c78">这个视频压缩后可能仍超过 10 MB，请先裁短再添加。</string>
+    <string name="this_workspace_is_not_trusted_by_codex_yet_confirm_fa46c6">当前目录尚未加入 Codex 信任列表。请在 Mac 终端中确认“Trust this folder”，确认后将自动继续。</string>
     <string name="thread">讨论</string>
     <string name="title">标题</string>
     <string name="title_history">标题历史</string>

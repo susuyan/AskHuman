@@ -14,6 +14,9 @@ mod screen;
 #[cfg(test)]
 mod testkit;
 
+#[cfg(target_os = "macos")]
+pub(crate) use block::RexBlock;
+pub(crate) use block::{Block, Status};
 #[cfg(test)]
 pub(crate) use engine::DraftFate;
 pub(crate) use engine::{sanitize, DeliveryMode, Outcome, Reason};

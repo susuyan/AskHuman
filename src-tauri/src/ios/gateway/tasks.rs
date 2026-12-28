@@ -962,7 +962,9 @@ impl Actor {
                 let early = actor.live.task_early.remove(&id);
                 let launched = result.is_ok();
                 status.stage = if launched { "launched" } else { "failed" }.into();
-                status.reason = result.err().filter(|reason| !reason.is_empty());
+                if let Err(reason) = result {
+                    status.reason = (!reason.is_empty()).then_some(reason);
+                }
                 actor.send(&phone, &status);
                 actor.finish_journal(&id, t::TASK_STATUS, &status);
                 if launched {

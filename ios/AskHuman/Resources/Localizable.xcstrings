@@ -2259,6 +2259,26 @@
         }
       }
     },
+    "Codex found new or changed hooks and is waiting for “Hooks need review” confirmation in your Mac’s terminal." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codex 检测到新增或变更的 Hook，正在等待你在 Mac 终端中确认“Hooks need review”。"
+          }
+        }
+      }
+    },
+    "Codex needs you to confirm folder trust and hooks review in your Mac’s terminal before starting." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codex 需要你先在 Mac 终端中依次确认目录信任与 Hooks 审核，确认后将自动继续。"
+          }
+        }
+      }
+    },
     "Collapse" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4886,6 +4906,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "一分钟内未检测到会话。请在 Mac 上检查 Agent 是否已启动。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Codex is waiting for folder trust and hooks review confirmation in the terminal on your Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认目录信任与 Hooks 审核。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Codex is waiting for “Hooks need review” confirmation in the terminal on your Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认“Hooks need review”。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. Codex is waiting for “Trust this folder” confirmation in the terminal on your Mac." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认“Trust this folder”。"
+          }
+        }
+      }
+    },
+    "No session appeared within a minute. The terminal on your Mac is waiting for confirmation before the Agent can start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一分钟内未检测到会话。Mac 终端中的 Agent 正在等待你确认提示后才能启动。"
           }
         }
       }
@@ -7847,6 +7907,16 @@
         }
       }
     },
+    "The Agent in your Mac’s terminal is waiting for confirmation before starting." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac 终端中的 Agent 正在等待你确认启动提示，确认后将自动继续。"
+          }
+        }
+      }
+    },
     "The Agent is not ready on the Mac." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9029,6 +9099,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个视频压缩后可能仍超过 10 MB，请先裁短再添加。"
+          }
+        }
+      }
+    },
+    "This workspace is not trusted by Codex yet. Confirm “Trust this folder” in your Mac’s terminal to continue." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前目录尚未加入 Codex 信任列表。请在 Mac 终端中确认“Trust this folder”，确认后将自动继续。"
           }
         }
       }

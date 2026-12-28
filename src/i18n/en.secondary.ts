@@ -2085,6 +2085,26 @@ export default {
       unknownTitle: "No response yet",
       unmatchedTitle: "The Agent has not reported in",
       unmatchedBody: "No session appeared within a minute. Check whether the Agent is waiting for input.",
+      blockerHint: {
+        codexTrust:
+          "This workspace is not trusted by Codex yet. Confirm “Trust this folder” in the Mac terminal to continue.",
+        codexHooks:
+          "Codex found new or changed hooks and is waiting for “Hooks need review” confirmation in the Mac terminal.",
+        codexTrustAndHooks:
+          "Codex needs you to confirm folder trust and hooks review in the Mac terminal before starting.",
+        terminalBlocked:
+          "The Agent in the Mac terminal is waiting for a confirmation prompt before it can start.",
+      },
+      blockerUnmatched: {
+        codexTrust:
+          "No session appeared within a minute. Codex is waiting for “Trust this folder” confirmation in the Mac terminal.",
+        codexHooks:
+          "No session appeared within a minute. Codex is waiting for “Hooks need review” confirmation in the Mac terminal.",
+        codexTrustAndHooks:
+          "No session appeared within a minute. Codex is waiting for folder trust and hooks review confirmation in the Mac terminal.",
+        terminalBlocked:
+          "No session appeared within a minute. The Mac terminal is waiting for confirmation before the Agent can start.",
+      },
       retry: "Try again",
       backToEdit: "Edit task",
       remoteConnectionLost:

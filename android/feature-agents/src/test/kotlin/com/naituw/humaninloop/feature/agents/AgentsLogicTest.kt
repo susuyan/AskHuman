@@ -595,6 +595,24 @@ class AgentsLogicTest {
     }
 
     @Test
+    fun startupBlockerReasonsResolveSpecificWaitingAndUnmatchedStrings() {
+        assertNotNull(taskWaitingHintRes("codexTrust"))
+        assertNotNull(taskWaitingHintRes("codexHooks"))
+        assertNotNull(taskWaitingHintRes("codexTrustAndHooks"))
+        assertNotNull(taskWaitingHintRes("terminalBlocked"))
+        assertNull(taskWaitingHintRes(null))
+
+        assertTrue(
+            taskUnmatchedReasonRes("codexTrust", com.naituw.humaninloop.engine.TaskLaunchLocation.TERMINAL) !=
+                taskUnmatchedReasonRes(null, com.naituw.humaninloop.engine.TaskLaunchLocation.TERMINAL),
+        )
+        assertTrue(
+            taskUnmatchedReasonRes("codexHooks", com.naituw.humaninloop.engine.TaskLaunchLocation.TERMINAL) !=
+                taskUnmatchedReasonRes("codexTrust", com.naituw.humaninloop.engine.TaskLaunchLocation.TERMINAL),
+        )
+    }
+
+    @Test
     fun todoLaunchKeepsItsIntentUntilTheSelectedWorkspaceResolves() {
         val matching = listOf(TodoOption("initial", "Start here"))
         val other = listOf(TodoOption("other", "Unrelated"))

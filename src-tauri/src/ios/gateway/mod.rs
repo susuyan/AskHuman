@@ -911,6 +911,34 @@ impl IosGateway {
         })));
     }
 
+    /// Annotates an in-flight or waiting task launch with an advisory blocker reason (e.g.
+    /// `codexTrust`, `codexHooks`) before it either matches or times out.
+    pub fn task_launch_reason(&self, phone_id: &str, client_msg_id: &str, reason: &str) {
+        let (phone_id, id, reason) = (
+            phone_id.to_owned(),
+            client_msg_id.to_owned(),
+            reason.to_owned(),
+        );
+        let _ = self.cmd.send(Cmd::Run(Box::new(move |actor| {
+            if let Some(status) = actor.live.task_inflight.get_mut(&id) {
+                status.reason = Some(reason);
+                return;
+            }
+            if let Some(wait) = actor
+                .live
+                .task_waits
+                .iter_mut()
+                .find(|w| w.phone_id == phone_id && w.status.client_msg_id == id)
+            {
+                if wait.status.reason.as_deref() != Some(&reason) {
+                    wait.status.reason = Some(reason);
+                    let status = wait.status.clone();
+                    actor.send(&phone_id, &status);
+                }
+            }
+        })));
+    }
+
     /// The Agent session started for a task created from `phone_id` showed up.
     pub fn task_matched(&self, phone_id: &str, client_msg_id: &str, agent_key: &str) {
         let (phone_id, client_msg_id, agent_key) = (

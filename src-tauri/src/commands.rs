@@ -5479,6 +5479,47 @@ pub async fn new_task_skills(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn new_task_launch(
+    app: tauri::AppHandle,
+    workspace: String,
+    kind: String,
+    permission: String,
+    task: String,
+    todo_project: Option<String>,
+    todo_id: Option<String>,
+    todo_attachments: Option<Vec<crate::todo_attachments::TodoAttachmentSnapshot>>,
+    launch_target: Option<crate::codex_desktop::LaunchTarget>,
+    operation_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    speed: Option<crate::agents::model_catalog::TaskSpeed>,
+    allow_max: Option<bool>,
+    skills: Option<Vec<String>>,
+    mark: Option<crate::agents::session_marks::Mark>,
+) -> Result<(), String> {
+    new_task_launch_inner(
+        Some(app),
+        workspace,
+        kind,
+        permission,
+        task,
+        todo_project,
+        todo_id,
+        todo_attachments,
+        launch_target,
+        operation_id,
+        model,
+        effort,
+        speed,
+        allow_max,
+        skills,
+        mark,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn new_task_launch_inner(
+    app: Option<tauri::AppHandle>,
     workspace: String,
     kind: String,
     permission: String,
@@ -5666,8 +5707,9 @@ pub async fn new_task_launch(
     let kind = parsed_kind;
     let permission = permission_mode;
     let runtime = tokio::runtime::Handle::current();
+    let notice_op_id = operation_id.clone();
     // create_record 内部含 login-shell readiness 复检（≤2s 阻塞探测），放 blocking 线程。
-    let recheck = tokio::task::spawn_blocking(move || {
+    let (recheck, preflight_blocker, rex_block) = tokio::task::spawn_blocking(move || {
         let delivery_request_id = uuid::Uuid::new_v4().to_string();
         let mut delivery =
             if let (Some(project), Some(id)) = (todo_project.as_deref(), todo_id.as_deref()) {
@@ -5711,10 +5753,14 @@ pub async fn new_task_launch(
                 eprintln!("[askhuman] new task: the mark was not handed to the daemon: {error}");
             }
         }
-        if let Err(error) = crate::integrations::agent_launch::open_terminal(&record) {
-            crate::todo_attachments::cleanup_delivery(&delivery_request_id);
-            return Err(format!("{error:#}"));
-        }
+        let preflight_blocker = crate::integrations::codex_startup::inspect_record(&record);
+        let opened = match crate::integrations::agent_launch::open_terminal_with_target(&record) {
+            Ok(opened) => opened,
+            Err(error) => {
+                crate::todo_attachments::cleanup_delivery(&delivery_request_id);
+                return Err(format!("{error:#}"));
+            }
+        };
         // 成功后才出队（G7）；并发删除不报错（take 为 best-effort）。
         if let (Some(project), Some(id)) = (todo_project.as_deref(), todo_id.as_deref()) {
             if !project.is_empty() && !id.is_empty() {
@@ -5722,10 +5768,58 @@ pub async fn new_task_launch(
             }
         }
         // A Cursor task that kept Max off is watched for a while after it starts.
-        Ok::<_, String>(crate::agents::cursor_max::recheck::launch_of(&record))
+        Ok::<_, String>((
+            crate::agents::cursor_max::recheck::launch_of(&record),
+            preflight_blocker,
+            opened.rex_block,
+        ))
     })
     .await
     .map_err(|e| e.to_string())??;
+    if let (Some(app), Some(op_id)) = (app.as_ref(), notice_op_id.as_deref()) {
+        if let Some(blocker) = preflight_blocker {
+            let _ = app.emit(
+                "new-task-launch-notice",
+                serde_json::json!({
+                    "operationId": op_id,
+                    "reason": blocker.reason_code(),
+                }),
+            );
+        }
+        if let Some((sid, bid)) = rex_block {
+            let app_handle = app.clone();
+            let op_id = op_id.to_string();
+            crate::app::gui_host::hold_while(async move {
+                let mut current = preflight_blocker;
+                for delay_secs in [3u64, 4, 8] {
+                    tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
+                    let Some(detected) =
+                        crate::integrations::codex_startup::inspect_rex_block(kind, &sid, &bid)
+                            .await
+                    else {
+                        continue;
+                    };
+                    let next = match (current, detected) {
+                        (
+                            Some(crate::integrations::codex_startup::StartupBlocker::CodexTrustAndHooks),
+                            crate::integrations::codex_startup::StartupBlocker::CodexTrust,
+                        ) => crate::integrations::codex_startup::StartupBlocker::CodexTrustAndHooks,
+                        _ => detected,
+                    };
+                    if current != Some(next) {
+                        current = Some(next);
+                        let _ = app_handle.emit(
+                            "new-task-launch-notice",
+                            serde_json::json!({
+                                "operationId": &op_id,
+                                "reason": next.reason_code(),
+                            }),
+                        );
+                    }
+                }
+            });
+        }
+    }
     if let Some(launch) = recheck {
         // The window may be closed right after launching; the watch must outlive it.
         crate::app::gui_host::hold_while(crate::agents::cursor_max::recheck::after_launch(launch));
@@ -9874,7 +9968,8 @@ mod tests {
     #[tokio::test]
     async fn new_task_launch_rejects_invalid_input_before_side_effects() {
         let launch = |kind: &str, permission: &str, task: &str| {
-            new_task_launch(
+            new_task_launch_inner(
+                None,
                 "/tmp".to_string(),
                 kind.to_string(),
                 permission.to_string(),
@@ -9905,7 +10000,8 @@ mod tests {
     async fn new_task_launch_validates_body_and_skill_names_before_launch() {
         let fixture = tempfile::tempdir().unwrap();
         let launch = |task: String, skills: Option<Vec<String>>| {
-            new_task_launch(
+            new_task_launch_inner(
+                None,
                 fixture
                     .path()
                     .join("missing")

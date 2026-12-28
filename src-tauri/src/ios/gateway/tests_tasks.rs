@@ -1344,6 +1344,49 @@ async fn a_task_that_never_shows_up_is_reported_as_unmatched() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn launch_blocker_reason_propagates_while_waiting_and_on_timeout_and_clears_on_match() {
+    let (fx, mut phone) = with_agent().await;
+    load_options(&mut phone).await;
+    fx.host.task_delay_ms.store(500, Ordering::SeqCst);
+
+    // 1. Blocker reported while task_create is still in flight arrives on `launched` and persists on `unmatched`.
+    phone.send(&create("b1", "build it")).await;
+    assert_eq!(status(&mut phone).await.stage, "accepted");
+    fx.gateway
+        .task_launching(&phone.phone_id, "b1", LaunchTarget::Terminal);
+    fx.gateway
+        .task_launch_reason(&phone.phone_id, "b1", "codexTrustAndHooks");
+    assert_eq!(status(&mut phone).await.stage, "launching");
+    let launched = status(&mut phone).await;
+    assert_eq!(launched.stage, "launched");
+    assert_eq!(launched.reason.as_deref(), Some("codexTrustAndHooks"));
+
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let unmatched = status(&mut phone).await;
+    assert_eq!(unmatched.stage, "unmatched");
+    assert_eq!(unmatched.reason.as_deref(), Some("codexTrustAndHooks"));
+
+    // 2. Blocker updated after `launched` (e.g. from Rex program_status) updates the active phone card and clears when matched.
+    phone.send(&create("b2", "fix tests")).await;
+    assert_eq!(status(&mut phone).await.stage, "accepted");
+    fx.gateway
+        .task_launching(&phone.phone_id, "b2", LaunchTarget::Terminal);
+    assert_eq!(status(&mut phone).await.stage, "launching");
+    assert_eq!(status(&mut phone).await.stage, "launched");
+    fx.gateway
+        .task_launch_reason(&phone.phone_id, "b2", "codexHooks");
+    let hint = status(&mut phone).await;
+    assert_eq!(hint.stage, "launched");
+    assert_eq!(hint.reason.as_deref(), Some("codexHooks"));
+
+    fx.gateway.task_matched(&phone.phone_id, "b2", "codex:s2");
+    let watching = status(&mut phone).await;
+    assert_eq!(watching.stage, "watching");
+    assert_eq!(watching.reason, None);
+    assert_eq!(watching.agent_key.as_deref(), Some("codex:s2"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_full_follow_list_leaves_the_new_agent_unfollowed() {
     let (fx, mut phone) = with_agent().await;
     let many: Vec<_> = (0..5)

@@ -634,4 +634,60 @@ describe("Full-window New Task Sheet & Multi-Stage Launch Progress", () => {
     expect(w.find('[data-testid="nt-progress-unmatched"]').exists()).toBe(true);
     expect(w.find('[data-testid="nt-progress-err"]').exists()).toBe(false);
   });
+
+  it("shows live startup blocker hint on launched and specific text on unmatched", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const w = await mountConsole();
+
+    await w.get('.dev[data-host-id="mac-a"] .dev-head .plus-btn').trigger("click");
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    const opts = mocks.v7Sent.find((c) => c.op === "targetTask" && c.operation?.kind === "options")!;
+    mocks.emitV7({
+      event: "targetTaskResult",
+      hostId: "mac-a",
+      opId: opts.opId!,
+      generation: opts.generation!,
+      body: {
+        reqId: opts.operation?.reqId,
+        enabled: true,
+        permissionMode: "agentDefault",
+        workspaces: [{ id: "/remote/photo", label: "PhotoLab", subtitle: "/remote/photo", pinned: true }],
+        agents: [{ kind: "codex", label: "Codex", ready: true, models: [] }],
+      },
+    });
+    await flushPromises();
+
+    await w.get('[data-project-path="/remote/photo"]').trigger("click");
+    await flushPromises();
+    await w.get("#nt-input").setValue("check trust");
+    await flushPromises();
+    await w.get(".nt-btn-launch").trigger("click");
+    await flushPromises();
+
+    const createReq = mocks.v7Sent.find((c) => c.op === "targetTask" && c.operation?.kind === "create")!;
+    mocks.emitV7({
+      event: "targetTaskResult",
+      hostId: "mac-a",
+      opId: createReq.opId!,
+      generation: createReq.generation!,
+      body: {
+        clientMsgId: "m-trust",
+        stage: "launched",
+        launchTarget: "terminal",
+        reason: "codexTrust",
+      },
+    });
+    await flushPromises();
+
+    expect(w.find('[data-testid="nt-progress-hint"]').exists()).toBe(true);
+    expect(w.get('[data-testid="nt-progress-hint"]').text()).toContain("Trust this folder");
+
+    await vi.advanceTimersByTimeAsync(65_000);
+    await flushPromises();
+
+    expect(w.find('[data-testid="nt-progress-hint"]').exists()).toBe(false);
+    expect(w.find('[data-testid="nt-progress-unmatched"]').exists()).toBe(true);
+    expect(w.get('[data-testid="nt-progress-unmatched"]').text()).toContain("Trust this folder");
+  });
 });

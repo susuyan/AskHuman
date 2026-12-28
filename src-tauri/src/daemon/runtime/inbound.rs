@@ -1629,18 +1629,25 @@ async fn start_task_input_form(
                 }
             }
             // `dsh web` takes no prompt: the task is created on it once it is up.
-            Ok(Started::Terminal) if kind == AgentKind::Dsh => match lang {
+            Ok(Started::Terminal(_)) if kind == AgentKind::Dsh => match lang {
                 Lang::Zh => "已在电脑上打开新的终端窗口并启动 dsh web，任务会在它就绪后创建。",
                 Lang::En => {
                     "Opened a new terminal window and started dsh web; the task is created once it is up."
                 }
             }
             .to_string(),
-            Ok(Started::Terminal) => match lang {
-                Lang::Zh => "已在电脑上打开新的系统终端窗口并启动任务。",
-                Lang::En => "Opened a new system terminal window and started the task.",
+            Ok(Started::Terminal(outcome)) => {
+                let mut text = match lang {
+                    Lang::Zh => "已在电脑上打开新的终端窗口并启动任务。",
+                    Lang::En => "Opened a new terminal window and started the task.",
+                }
+                .to_string();
+                if let Some(blocker) = outcome.blocker {
+                    text.push('\n');
+                    text.push_str(&blocker.im_waiting_hint(lang));
+                }
+                text
             }
-            .to_string(),
             Err(StartError::Message(message)) => message,
             Err(StartError::Terminal(error)) => format!("Failed to launch task: {error:#}"),
             Err(StartError::MaxRequired(required)) => {

@@ -88,6 +88,7 @@ impl Sim {
             statuses: vec![Status {
                 state: "idle".into(),
                 owner_pid: Some(pid),
+                ..Status::default()
             }],
             draft: String::new(),
             folded: false,

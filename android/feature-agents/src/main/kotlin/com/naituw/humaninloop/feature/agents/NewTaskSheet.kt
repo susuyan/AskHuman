@@ -2655,9 +2655,17 @@ fun TaskProgressScreen(
                 )
             }
 
+            if (created && !task.foundAgent && !task.unmatched) {
+                taskWaitingHintRes(task.reason)?.let { hintRes ->
+                    Text(
+                        stringResource(hintRes),
+                        color = colors.warningInk,
+                    )
+                }
+            }
             if (task.unmatched) {
                 Text(
-                    stringResource(DesignR.string.no_session_appeared_within_a_minute_check_whether_7e83e8),
+                    stringResource(taskUnmatchedReasonRes(task.reason, task.launchLocation)),
                     color = colors.warningInk,
                 )
             }

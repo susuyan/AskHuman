@@ -1613,6 +1613,8 @@ interface LaunchProgressModel {
   prompt: string;
   steps: LaunchProgressStep[];
   outcome: LaunchProgressOutcome;
+  hintMessage: string;
+  blockerReason: string | null;
   errorMessage: string;
   canRetry: boolean;
   canEdit: boolean;
@@ -1664,6 +1666,24 @@ function clearProgressTimers(): void {
 function formatElapsed(ms: number): string {
   const secs = Math.max(0.1, ms / 1000);
   return `${secs.toFixed(1)}s`;
+}
+
+function launchBlockerMessage(reason: string | null | undefined, unmatched: boolean): string {
+  if (!reason) return "";
+  const group = unmatched ? "blockerUnmatched" : "blockerHint";
+  const key = `newTask.progress.${group}.${reason}`;
+  return te(key) ? t(key) : "";
+}
+
+function markProgressUnmatched(reason?: string | null): void {
+  const model = progressState.value;
+  if (!model) return;
+  const waitStep = model.steps.find((item) => item.id === "wait");
+  if (waitStep) waitStep.state = "failed";
+  const resolved = reason ?? model.blockerReason;
+  model.outcome = "unmatched";
+  model.hintMessage = "";
+  model.errorMessage = launchBlockerMessage(resolved, true) || t("newTask.progress.unmatchedBody");
 }
 
 function resolveLaunchRouteTitle(kind: AgentKind, launchTarget?: string | null): string {
@@ -1867,6 +1887,8 @@ async function launch(): Promise<void> {
             },
           ],
       outcome: "running",
+      hintMessage: "",
+      blockerReason: null,
       errorMessage: "",
       canRetry: true,
       canEdit: true,
@@ -1948,6 +1970,10 @@ async function launch(): Promise<void> {
                   }
                   markStepDone("create");
                   setStepRunning("wait");
+                  if (s.reason) {
+                    progressState.value.blockerReason = s.reason;
+                    progressState.value.hintMessage = launchBlockerMessage(s.reason, false);
+                  }
                   if (!remoteAlreadyLaunched) {
                     remoteAlreadyLaunched = true;
                     unansweredCreate = null;
@@ -1982,10 +2008,7 @@ async function launch(): Promise<void> {
         if (attemptGen === launchAttemptGen && progressState.value) {
           markStepDone("send", false);
           markStepDone("create", false);
-          const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-          if (waitStep) waitStep.state = "failed";
-          progressState.value.outcome = "unmatched";
-          progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
+          markProgressUnmatched(status.reason);
         }
         return;
       }
@@ -2070,10 +2093,7 @@ async function launch(): Promise<void> {
           localUnmatchedTimer = null;
           if (disposed || attemptGen !== launchAttemptGen || !progressState.value) return;
           if (progressState.value.outcome !== "running") return;
-          const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-          if (waitStep) waitStep.state = "failed";
-          progressState.value.outcome = "unmatched";
-          progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
+          markProgressUnmatched(null);
         }, LOCAL_MATCH_TIMEOUT_MS);
         return;
       }
@@ -2082,10 +2102,7 @@ async function launch(): Promise<void> {
     if (err instanceof RemoteOutcomeUnknown) {
       if (useProgressView && remoteAlreadyLaunched && attemptGen === launchAttemptGen && progressState.value) {
         // The remote Mac already confirmed `launched`; timing out on `watching` means the session has not reported in.
-        const waitStep = progressState.value.steps.find((item) => item.id === "wait");
-        if (waitStep) waitStep.state = "failed";
-        progressState.value.outcome = "unmatched";
-        progressState.value.errorMessage = t("newTask.progress.unmatchedBody");
+        markProgressUnmatched(null);
         return;
       }
       launchUnknown.value = true;
@@ -2261,6 +2278,19 @@ onMounted(async () => {
     subscribe("todos-updated", () => {
       if (!isRemoteHost.value) void loadTodosFor(selectedProject.value);
     }),
+    subscribe<{ operationId?: string; reason?: string }>("new-task-launch-notice", ({ payload }) => {
+      if (
+        !disposed &&
+        progressState.value &&
+        progressState.value.outcome === "running" &&
+        payload?.operationId &&
+        payload.operationId === progressState.value.handoff.opId &&
+        payload.reason
+      ) {
+        progressState.value.blockerReason = payload.reason;
+        progressState.value.hintMessage = launchBlockerMessage(payload.reason, false);
+      }
+    }),
   ]).catch((err) => console.warn("new-task listener failed", err));
 
   defaults = (props.init ?? newTaskInit()).then((init) => {
@@ -2345,6 +2375,7 @@ onBeforeUnmount(() => {
         :prompt="progressState.prompt"
         :steps="progressState.steps"
         :outcome="progressState.outcome"
+        :hint-message="progressState.hintMessage"
         :error-message="progressState.errorMessage"
         :can-retry="progressState.canRetry"
         :can-edit="progressState.canEdit"

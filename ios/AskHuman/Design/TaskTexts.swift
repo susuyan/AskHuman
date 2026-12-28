@@ -40,6 +40,51 @@ enum TaskTexts {
         }
     }
 
+    /// Advisory explanation shown while waiting for a launched terminal session to report in.
+    static func waitingHint(_ reason: String?, launchLocation: TaskLaunchLocation?) -> String? {
+        switch reason {
+        case "codexTrust":
+            String(localized: "This workspace is not trusted by Codex yet. Confirm “Trust this folder” in your Mac’s terminal to continue.")
+        case "codexHooks":
+            String(localized: "Codex found new or changed hooks and is waiting for “Hooks need review” confirmation in your Mac’s terminal.")
+        case "codexTrustAndHooks":
+            String(localized: "Codex needs you to confirm folder trust and hooks review in your Mac’s terminal before starting.")
+        case "terminalBlocked":
+            String(localized: "The Agent in your Mac’s terminal is waiting for confirmation before starting.")
+        default:
+            nil
+        }
+    }
+
+    /// Explanation when no session appeared within a minute.
+    static func unmatched(_ reason: String?, launchLocation: TaskLaunchLocation?) -> String {
+        switch reason {
+        case "codexTrust":
+            String(localized: "No session appeared within a minute. Codex is waiting for “Trust this folder” confirmation in the terminal on your Mac.")
+        case "codexHooks":
+            String(localized: "No session appeared within a minute. Codex is waiting for “Hooks need review” confirmation in the terminal on your Mac.")
+        case "codexTrustAndHooks":
+            String(localized: "No session appeared within a minute. Codex is waiting for folder trust and hooks review confirmation in the terminal on your Mac.")
+        case "terminalBlocked":
+            String(localized: "No session appeared within a minute. The terminal on your Mac is waiting for confirmation before the Agent can start.")
+        default:
+            switch launchLocation {
+            case .terminal:
+                String(localized: "No session appeared within a minute. Check the terminal on your Mac. The Agent may be waiting for input.")
+            case .codexDesktop:
+                String(localized: "No session appeared within a minute. Check Codex Desktop on your Mac.")
+            case .cursorAgents:
+                String(localized: "No session appeared within a minute. Check Cursor’s Agents window on your Mac.")
+            case .antigravityApp:
+                String(localized: "No session appeared within a minute. Check the Antigravity app on your Mac.")
+            case .connectedHarness:
+                String(localized: "No session appeared within a minute. Check the connected DeepSeek Harness on your Mac.")
+            case nil:
+                String(localized: "No session appeared within a minute. Check whether the Agent started on your Mac.")
+            }
+        }
+    }
+
     static func skillScope(_ scope: SkillScope) -> String {
         switch scope {
         case .project: String(localized: "Project")

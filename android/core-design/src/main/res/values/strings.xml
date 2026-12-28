@@ -148,6 +148,8 @@
     <string name="code">Code</string>
     <string name="codex_desktop_could_not_accept_the_message_your_3da5fe">Codex Desktop could not accept the message. Your draft is kept; try again.</string>
     <string name="codex_desktop_is_disconnected_open_the_chat_on_your_2e9b24">Codex Desktop is disconnected. Open the chat on your Mac and try again.</string>
+    <string name="codex_found_new_or_changed_hooks_and_is_waiting_for_2d9c1e">Codex found new or changed hooks and is waiting for “Hooks need review” confirmation in your Mac’s terminal.</string>
+    <string name="codex_needs_you_to_confirm_folder_trust_and_hooks_ccd636">Codex needs you to confirm folder trust and hooks review in your Mac’s terminal before starting.</string>
     <string name="collapse">Collapse</string>
     <string name="collapsed">Collapsed</string>
     <string name="colour">Colour</string>
@@ -410,6 +412,10 @@
     <string name="no_session_appeared_within_a_minute_check_the_d84e27">No session appeared within a minute. Check the connected DeepSeek Harness on your Mac.</string>
     <string name="no_session_appeared_within_a_minute_check_the_2c8905">No session appeared within a minute. Check the terminal on your Mac. The Agent may be waiting for input.</string>
     <string name="no_session_appeared_within_a_minute_check_whether_7e83e8">No session appeared within a minute. Check whether the Agent started on your Mac.</string>
+    <string name="no_session_appeared_within_a_minute_codex_is_da712d">No session appeared within a minute. Codex is waiting for folder trust and hooks review confirmation in the terminal on your Mac.</string>
+    <string name="no_session_appeared_within_a_minute_codex_is_859be8">No session appeared within a minute. Codex is waiting for “Hooks need review” confirmation in the terminal on your Mac.</string>
+    <string name="no_session_appeared_within_a_minute_codex_is_8059e4">No session appeared within a minute. Codex is waiting for “Trust this folder” confirmation in the terminal on your Mac.</string>
+    <string name="no_session_appeared_within_a_minute_the_terminal_on_a64df2">No session appeared within a minute. The terminal on your Mac is waiting for confirmation before the Agent can start.</string>
     <string name="no_skills_available">No skills available</string>
     <string name="no_todos_yet">No todos yet</string>
     <string name="no_write_channel">No write channel</string>
@@ -689,6 +695,7 @@
     <string name="the_agent_ended_this_turn_with_an_error">The Agent ended this turn with an error.</string>
     <string name="the_agent_expands_the_first_skill_and_receives_04d3f6">The Agent expands the first skill and receives reading instructions for the rest.</string>
     <string name="the_agent_has_not_reported_in">The Agent has not reported in</string>
+    <string name="the_agent_in_your_macs_terminal_is_waiting_for_b6b214">The Agent in your Mac’s terminal is waiting for confirmation before starting.</string>
     <string name="the_agent_is_not_ready_on_the_mac">The Agent is not ready on the Mac.</string>
     <string name="the_agent_is_not_working_right_now_messages_can_977f0d">The Agent is not working right now. Messages can only be sent while it works.</string>
     <string name="the_agent_is_running">The Agent is running.</string>
@@ -803,6 +810,7 @@
     <string name="this_task_is_gone">This task is gone</string>
     <string name="this_video_could_not_be_read_or_prepared_choose_a9cf81">This video could not be read or prepared. Choose another video.</string>
     <string name="this_video_may_exceed_10_mb_after_compression_trim_a60c78">This video may exceed 10 MB after compression. Trim it before attaching.</string>
+    <string name="this_workspace_is_not_trusted_by_codex_yet_confirm_fa46c6">This workspace is not trusted by Codex yet. Confirm “Trust this folder” in your Mac’s terminal to continue.</string>
     <string name="thread">Thread</string>
     <string name="title">Title</string>
     <string name="title_history">Title History</string>

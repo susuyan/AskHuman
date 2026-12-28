@@ -2007,6 +2007,7 @@ select.nt-select:disabled { opacity: 0.55; }
 .ntc-prog-outcome.ok .ntc-prog-outcome-head { color: var(--accent-green, #34c759); }
 .ntc-prog-outcome.warn .ntc-prog-outcome-head { color: var(--accent-orange, #ff9500); }
 .ntc-prog-outcome.err .ntc-prog-outcome-head { color: var(--accent-red, #ff3b30); }
+.ntc-prog-hint .ntc-prog-outcome-head { font-weight: 550; line-height: 1.45; }
 .ntc-prog-outcome-msg {
   margin: 0;
   font-size: 12px;

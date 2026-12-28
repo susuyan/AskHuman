@@ -1649,11 +1649,46 @@ pub fn create_test_record(
     write_private_record(record)
 }
 
+/// Terminal selected for a launch, plus the Rex block IDs when launched into Rex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedTerminal {
+    pub name: &'static str,
+    pub rex_block: Option<(String, String)>,
+}
+
 /// Open a new terminal window/tab for an existing launch record (Terminal.app or Rex on macOS).
 /// This never starts an Agent in the current process; the one-time helper in the new terminal
 /// claims the record first.
 pub fn open_terminal(record: &LaunchRecord) -> Result<()> {
-    open_terminal_named(record).map(|_| ())
+    open_terminal_with_target(record).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_terminal_with_target(record: &LaunchRecord) -> Result<OpenedTerminal> {
+    let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
+    if agent_tasks.effective_terminal() == crate::config::AgentTaskTerminal::Rex {
+        let block = crate::integrations::rex::open_task_terminal_target(
+            record,
+            agent_tasks.rex_session_mode,
+            rex_launch_focus(record),
+        )?;
+        return Ok(OpenedTerminal {
+            name: "Rex",
+            rex_block: block.map(|b| (b.session_id, b.block_id)),
+        });
+    }
+    open_system_terminal_named(record).map(|name| OpenedTerminal {
+        name,
+        rex_block: None,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn open_terminal_with_target(record: &LaunchRecord) -> Result<OpenedTerminal> {
+    open_terminal_named(record).map(|name| OpenedTerminal {
+        name,
+        rex_block: None,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -1827,15 +1862,11 @@ fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunc
 
 #[cfg(target_os = "macos")]
 pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
-    let agent_tasks = crate::config::AppConfig::load_without_secrets().agent_tasks;
-    if agent_tasks.effective_terminal() == crate::config::AgentTaskTerminal::Rex {
-        crate::integrations::rex::open_task_terminal(
-            record,
-            agent_tasks.rex_session_mode,
-            rex_launch_focus(record),
-        )?;
-        return Ok("Rex");
-    }
+    open_terminal_with_target(record).map(|opened| opened.name)
+}
+
+#[cfg(target_os = "macos")]
+fn open_system_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
     // Remote launches (iOS / IM / Dev) open a background tab silently; local Mac GUI launches
     // select the new tab inside Terminal.app without activating it over AskHuman.
     let focus = record.source.channel == "gui" || record.launch_mode == LaunchMode::Test;

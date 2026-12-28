@@ -386,6 +386,24 @@ pub(crate) fn parse_session_list(raw: &[u8]) -> Result<Vec<RexSession>> {
 pub(crate) struct CreatedTarget {
     pub session_id: Option<String>,
     pub window_id: Option<String>,
+    pub block_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreatedBlock {
+    pub session_id: String,
+    pub block_id: String,
+}
+
+fn first_block_id(value: &serde_json::Value) -> Option<String> {
+    value
+        .get("block_ids")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 pub(crate) fn parse_created_target(raw: &[u8]) -> CreatedTarget {
@@ -393,6 +411,7 @@ pub(crate) fn parse_created_target(raw: &[u8]) -> CreatedTarget {
         return CreatedTarget {
             session_id: None,
             window_id: None,
+            block_id: None,
         };
     };
     let session_id = value
@@ -401,29 +420,34 @@ pub(crate) fn parse_created_target(raw: &[u8]) -> CreatedTarget {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let initial_window = value
+        .get("initial_windows")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first());
+    let window_obj = value.get("window");
     let window_id = value
         .get("window_id")
         .and_then(|v| v.as_str())
         .or_else(|| {
-            value
-                .get("initial_windows")
-                .and_then(|v| v.as_array())
-                .and_then(|arr| arr.first())
+            initial_window
                 .and_then(|w| w.get("window_id"))
                 .and_then(|v| v.as_str())
         })
         .or_else(|| {
-            value
-                .get("window")
+            window_obj
                 .and_then(|w| w.get("window_id"))
                 .and_then(|v| v.as_str())
         })
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let block_id = first_block_id(&value)
+        .or_else(|| initial_window.and_then(first_block_id))
+        .or_else(|| window_obj.and_then(first_block_id));
     CreatedTarget {
         session_id,
         window_id,
+        block_id,
     }
 }
 
@@ -603,13 +627,13 @@ impl RexLaunchFocus {
     }
 }
 
-/// Open a CLI Agent launch record in Rex.
+/// Open a CLI Agent launch record in Rex and return the created session/block ids when reported.
 #[cfg(target_os = "macos")]
-pub fn open_task_terminal(
+pub(crate) fn open_task_terminal_target(
     record: &LaunchRecord,
     mode: RexSessionMode,
     focus: RexLaunchFocus,
-) -> Result<()> {
+) -> Result<Option<CreatedBlock>> {
     let rex_bin = resolve_binary()
         .ok_or_else(|| anyhow!("Rex CLI is unavailable. Install or open Rex.app first."))?;
     let cwd = Path::new(&record.cwd);
@@ -632,7 +656,7 @@ pub fn open_task_terminal(
 
     let focus_flag = focus.window_focus_flag();
 
-    let (session_id, window_id) = match plan {
+    let (session_id, window_id, block_id) = match plan {
         SessionPlan::Reuse(sid) => {
             let out = run_rex(
                 &rex_bin,
@@ -656,7 +680,7 @@ pub fn open_task_terminal(
                 "window new",
             )?;
             let created = parse_created_target(&out);
-            (sid, created.window_id)
+            (sid, created.window_id, created.block_id)
         }
         SessionPlan::ReuseAndBind {
             session_id: sid,
@@ -692,7 +716,7 @@ pub fn open_task_terminal(
                 bind_shared,
             );
             let created = parse_created_target(&out);
-            (sid, created.window_id)
+            (sid, created.window_id, created.block_id)
         }
         SessionPlan::Create {
             label,
@@ -730,7 +754,7 @@ pub fn open_task_terminal(
                 bind_workspace.as_deref(),
                 bind_shared,
             );
-            (sid, created.window_id)
+            (sid, created.window_id, created.block_id)
         }
     };
 
@@ -756,7 +780,10 @@ pub fn open_task_terminal(
             );
         }
     }
-    Ok(())
+    Ok(block_id.map(|block_id| CreatedBlock {
+        session_id,
+        block_id,
+    }))
 }
 
 /// Open a plain interactive shell tab in Rex for a project directory (used by popup "Open in
@@ -1000,11 +1027,11 @@ pub fn test_terminal() -> Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn open_task_terminal(
+pub(crate) fn open_task_terminal_target(
     _record: &LaunchRecord,
     _mode: RexSessionMode,
     _focus: RexLaunchFocus,
-) -> Result<()> {
+) -> Result<Option<CreatedBlock>> {
     Err(anyhow!("Rex terminal launch is only supported on macOS"))
 }
 
@@ -1254,10 +1281,13 @@ mod tests {
         );
         assert_eq!(from_session.session_id.as_deref(), Some("session:1"));
         assert_eq!(from_session.window_id.as_deref(), Some("window:1"));
+        assert_eq!(from_session.block_id.as_deref(), Some("block:1"));
 
-        let from_window = parse_created_target(br#"{"window_id":"window:2","block_ids":[]}"#);
+        let from_window =
+            parse_created_target(br#"{"window_id":"window:2","block_ids":["block:2"]}"#);
         assert_eq!(from_window.session_id, None);
         assert_eq!(from_window.window_id.as_deref(), Some("window:2"));
+        assert_eq!(from_window.block_id.as_deref(), Some("block:2"));
     }
 
     #[test]

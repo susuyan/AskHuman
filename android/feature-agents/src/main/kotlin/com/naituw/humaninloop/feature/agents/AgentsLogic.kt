@@ -9,6 +9,7 @@ import com.naituw.humaninloop.engine.EngineState
 import com.naituw.humaninloop.engine.MacLink
 import com.naituw.humaninloop.engine.MacState
 import com.naituw.humaninloop.engine.TaskDraft
+import com.naituw.humaninloop.engine.TaskLaunchLocation
 import com.naituw.humaninloop.engine.TaskOptionsState
 import com.naituw.humaninloop.engine.TaskProgress
 import com.naituw.humaninloop.engine.TaskSkillsKey
@@ -696,4 +697,31 @@ internal fun taskFailureReasonRes(reason: String?): Int? = when (reason) {
     "invalid", "empty" -> DesignR.string.the_mac_did_not_accept_this_task
     null, "" -> DesignR.string.the_agent_could_not_be_started
     else -> null
+}
+
+/** Advisory explanation shown while waiting for a launched terminal session to report in. */
+@StringRes
+internal fun taskWaitingHintRes(reason: String?): Int? = when (reason) {
+    "codexTrust" -> DesignR.string.this_workspace_is_not_trusted_by_codex_yet_confirm_fa46c6
+    "codexHooks" -> DesignR.string.codex_found_new_or_changed_hooks_and_is_waiting_for_2d9c1e
+    "codexTrustAndHooks" -> DesignR.string.codex_needs_you_to_confirm_folder_trust_and_hooks_ccd636
+    "terminalBlocked" -> DesignR.string.the_agent_in_your_macs_terminal_is_waiting_for_b6b214
+    else -> null
+}
+
+/** Explanation when no session appeared within a minute, matching iOS `TaskTexts.unmatched`. */
+@StringRes
+internal fun taskUnmatchedReasonRes(reason: String?, location: TaskLaunchLocation?): Int = when (reason) {
+    "codexTrust" -> DesignR.string.no_session_appeared_within_a_minute_codex_is_8059e4
+    "codexHooks" -> DesignR.string.no_session_appeared_within_a_minute_codex_is_859be8
+    "codexTrustAndHooks" -> DesignR.string.no_session_appeared_within_a_minute_codex_is_da712d
+    "terminalBlocked" -> DesignR.string.no_session_appeared_within_a_minute_the_terminal_on_a64df2
+    else -> when (location) {
+        TaskLaunchLocation.TERMINAL -> DesignR.string.no_session_appeared_within_a_minute_check_the_2c8905
+        TaskLaunchLocation.CODEX_DESKTOP -> DesignR.string.no_session_appeared_within_a_minute_check_codex_777876
+        TaskLaunchLocation.CURSOR_AGENTS -> DesignR.string.no_session_appeared_within_a_minute_check_cursors_365194
+        TaskLaunchLocation.ANTIGRAVITY_APP -> DesignR.string.no_session_appeared_within_a_minute_check_the_b407d0
+        TaskLaunchLocation.CONNECTED_HARNESS -> DesignR.string.no_session_appeared_within_a_minute_check_the_d84e27
+        null -> DesignR.string.no_session_appeared_within_a_minute_check_whether_7e83e8
+    }
 }

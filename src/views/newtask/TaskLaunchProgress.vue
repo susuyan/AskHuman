@@ -26,6 +26,7 @@ const props = defineProps<{
   prompt: string;
   steps: readonly LaunchProgressStep[];
   outcome: LaunchProgressOutcome;
+  hintMessage?: string;
   errorMessage?: string;
   canRetry?: boolean;
   canEdit?: boolean;
@@ -98,6 +99,13 @@ watch(
         </span>
         <span class="ntc-prog-label">{{ step.label }}</span>
         <span v-if="step.elapsedText" class="ntc-prog-time">{{ step.elapsedText }}</span>
+      </div>
+    </div>
+
+    <div v-if="outcome === 'running' && hintMessage" class="ntc-prog-outcome warn ntc-prog-hint" role="status" data-testid="nt-progress-hint">
+      <div class="ntc-prog-outcome-head">
+        <span class="ntc-prog-warn-ico" aria-hidden="true">!</span>
+        <span>{{ hintMessage }}</span>
       </div>
     </div>
 

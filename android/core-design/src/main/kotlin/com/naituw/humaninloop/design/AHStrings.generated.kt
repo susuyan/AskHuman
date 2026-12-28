@@ -17,12 +17,12 @@ import androidx.annotation.StringRes
  * - Permission descriptions: `perm_camera_usage`, `perm_biometric_usage`, `perm_photo_library_add_usage`.
  */
 object AHStrings {
-    const val totalStringCount: Int = 956
+    const val totalStringCount: Int = 964
     const val totalPluralCount: Int = 32
 
     /** Maps exact iOS main localization key -> Android @StringRes ID. */
     val mainByIosKey: Map<String, Int> by lazy {
-        HashMap<String, Int>(1874).apply {
+        HashMap<String, Int>(1890).apply {
             put("%@ %@", R.string.arg_arg)
             put("%@ (%lld)", R.string.arg_arg_5b4acc)
             put("%@ (offline)", R.string.arg_offline)
@@ -170,6 +170,8 @@ object AHStrings {
             put("Code", R.string.code)
             put("Codex Desktop could not accept the message. Your draft is kept; try again.", R.string.codex_desktop_could_not_accept_the_message_your_3da5fe)
             put("Codex Desktop is disconnected. Open the chat on your Mac and try again.", R.string.codex_desktop_is_disconnected_open_the_chat_on_your_2e9b24)
+            put("Codex found new or changed hooks and is waiting for “Hooks need review” confirmation in your Mac’s terminal.", R.string.codex_found_new_or_changed_hooks_and_is_waiting_for_2d9c1e)
+            put("Codex needs you to confirm folder trust and hooks review in your Mac’s terminal before starting.", R.string.codex_needs_you_to_confirm_folder_trust_and_hooks_ccd636)
             put("Collapse", R.string.collapse)
             put("Collapsed", R.string.collapsed)
             put("Colour", R.string.colour)
@@ -432,6 +434,10 @@ object AHStrings {
             put("No session appeared within a minute. Check the connected DeepSeek Harness on your Mac.", R.string.no_session_appeared_within_a_minute_check_the_d84e27)
             put("No session appeared within a minute. Check the terminal on your Mac. The Agent may be waiting for input.", R.string.no_session_appeared_within_a_minute_check_the_2c8905)
             put("No session appeared within a minute. Check whether the Agent started on your Mac.", R.string.no_session_appeared_within_a_minute_check_whether_7e83e8)
+            put("No session appeared within a minute. Codex is waiting for folder trust and hooks review confirmation in the terminal on your Mac.", R.string.no_session_appeared_within_a_minute_codex_is_da712d)
+            put("No session appeared within a minute. Codex is waiting for “Hooks need review” confirmation in the terminal on your Mac.", R.string.no_session_appeared_within_a_minute_codex_is_859be8)
+            put("No session appeared within a minute. Codex is waiting for “Trust this folder” confirmation in the terminal on your Mac.", R.string.no_session_appeared_within_a_minute_codex_is_8059e4)
+            put("No session appeared within a minute. The terminal on your Mac is waiting for confirmation before the Agent can start.", R.string.no_session_appeared_within_a_minute_the_terminal_on_a64df2)
             put("No skills available", R.string.no_skills_available)
             put("No todos yet", R.string.no_todos_yet)
             put("No write channel", R.string.no_write_channel)
@@ -711,6 +717,7 @@ object AHStrings {
             put("The Agent ended this turn with an error.", R.string.the_agent_ended_this_turn_with_an_error)
             put("The Agent expands the first skill and receives reading instructions for the rest.", R.string.the_agent_expands_the_first_skill_and_receives_04d3f6)
             put("The Agent has not reported in", R.string.the_agent_has_not_reported_in)
+            put("The Agent in your Mac’s terminal is waiting for confirmation before starting.", R.string.the_agent_in_your_macs_terminal_is_waiting_for_b6b214)
             put("The Agent is not ready on the Mac.", R.string.the_agent_is_not_ready_on_the_mac)
             put("The Agent is not working right now. Messages can only be sent while it works.", R.string.the_agent_is_not_working_right_now_messages_can_977f0d)
             put("The Agent is running.", R.string.the_agent_is_running)
@@ -825,6 +832,7 @@ object AHStrings {
             put("This task is gone", R.string.this_task_is_gone)
             put("This video could not be read or prepared. Choose another video.", R.string.this_video_could_not_be_read_or_prepared_choose_a9cf81)
             put("This video may exceed 10 MB after compression. Trim it before attaching.", R.string.this_video_may_exceed_10_mb_after_compression_trim_a60c78)
+            put("This workspace is not trusted by Codex yet. Confirm “Trust this folder” in your Mac’s terminal to continue.", R.string.this_workspace_is_not_trusted_by_codex_yet_confirm_fa46c6)
             put("Thread", R.string.thread)
             put("Title", R.string.title)
             put("Title History", R.string.title_history)

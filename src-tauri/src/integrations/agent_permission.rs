@@ -665,6 +665,30 @@ pub(crate) fn codex_marker_trusted(path: &Path, marker: &str) -> Result<bool> {
     codex_marker_trusted_at(path, &crate::paths::codex_config_toml(), marker)
 }
 
+fn current_hook_trusted_hash<'a>(
+    document: &'a toml_edit::DocumentMut,
+    key: &str,
+) -> Option<&'a str> {
+    document
+        .get("hooks")
+        .and_then(|hooks| hooks.get("state"))
+        .and_then(|state| state.get(key))
+        .and_then(|table| table.get("trusted_hash"))
+        .and_then(toml_edit::Item::as_str)
+}
+
+fn codex_hooks_disabled_in_toml(document: &toml_edit::DocumentMut) -> bool {
+    document
+        .get("features")
+        .and_then(|features| features.get("hooks"))
+        .and_then(toml_edit::Item::as_bool)
+        == Some(false)
+        || document
+            .get("allow_managed_hooks_only")
+            .and_then(toml_edit::Item::as_bool)
+            == Some(true)
+}
+
 /// [`codex_marker_trusted`] against an explicit `config.toml`.
 pub(crate) fn codex_marker_trusted_at(
     path: &Path,
@@ -681,15 +705,30 @@ pub(crate) fn codex_marker_trusted_at(
     }
     let config = std::fs::read_to_string(config_path).unwrap_or_default();
     let document = config.parse::<toml_edit::DocumentMut>()?;
-    Ok(entries.iter().all(|entry| {
-        document
-            .get("hooks")
-            .and_then(|hooks| hooks.get("state"))
-            .and_then(|state| state.get(&entry.key))
-            .and_then(|table| table.get("trusted_hash"))
-            .and_then(toml_edit::Item::as_str)
-            == Some(entry.hash.as_str())
-    }))
+    Ok(entries
+        .iter()
+        .all(|entry| current_hook_trusted_hash(&document, &entry.key) == Some(entry.hash.as_str())))
+}
+
+/// Returns `true` when `hooks_path` has at least one Codex command hook handler whose hash is not
+/// trusted in `config_path`'s `[hooks.state]`, causing Codex CLI to pause at `startup/hooks`.
+pub(crate) fn codex_has_untrusted_hooks_at(hooks_path: &Path, config_path: &Path) -> Result<bool> {
+    if !hooks_path.is_file() {
+        return Ok(false);
+    }
+    let config = std::fs::read_to_string(config_path).unwrap_or_default();
+    let document = config.parse::<toml_edit::DocumentMut>()?;
+    if codex_hooks_disabled_in_toml(&document) {
+        return Ok(false);
+    }
+    let hooks = std::fs::read_to_string(hooks_path)?;
+    let entries = trust_entries(hooks_path, &hooks)?;
+    if entries.is_empty() {
+        return Ok(false);
+    }
+    Ok(entries
+        .iter()
+        .any(|entry| current_hook_trusted_hash(&document, &entry.key) != Some(entry.hash.as_str())))
 }
 
 #[cfg(test)]

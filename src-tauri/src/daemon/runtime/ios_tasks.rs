@@ -938,6 +938,9 @@ fn register_pending(
             task_sha256: record.task_sha256.clone(),
             source_session_id: None,
             created_at: now_secs(),
+            blocker: None,
+            announced_blocker: None,
+            rex_block: None,
         });
 }
 
@@ -1153,7 +1156,7 @@ pub(super) async fn create(state: &Arc<ServerState>, launch: TaskLaunch) -> Resu
     .await;
     state.watch.notify.notify_one();
     match result {
-        Ok(Started::Terminal) => Ok(()),
+        Ok(Started::Terminal(_)) => Ok(()),
         Ok(Started::Desktop(answer)) => {
             // A desktop app or a connected host can name the session right away.
             if let (Some(sid), Some(gateway)) = (answer["sessionId"].as_str(), ios_gateway(state)) {

@@ -45,11 +45,17 @@ pub(crate) struct InputMode {
 }
 
 /// One OSC 7501 status record the programs in the block have reported.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Status {
     /// `idle`, `working`, `done`, `blocked`, `error`.
     pub state: String,
     pub owner_pid: Option<u32>,
+    /// Optional status identifier reported by the program (e.g. `startup/trust`, `startup/hooks`).
+    pub id: Option<String>,
+    /// Optional status category (e.g. `permission`).
+    pub kind: Option<String>,
+    /// Optional application name (e.g. `codex`).
+    pub app: Option<String>,
 }
 
 #[allow(async_fn_in_trait)]
@@ -107,6 +113,28 @@ mod live {
     }
 
     impl RexBlock {
+        /// Directly reference a known Rex `(session_id, block_id)` pair created by this process.
+        pub fn from_ids(
+            session: impl Into<String>,
+            block: impl Into<String>,
+        ) -> Result<RexBlock, IoError> {
+            use crate::integrations::terminal_focus::validate_rex_arg;
+            let session = validate_rex_arg(&session.into(), "session_id")
+                .map_err(IoError::new)?
+                .to_string();
+            let block = validate_rex_arg(&block.into(), "block_id")
+                .map_err(IoError::new)?
+                .to_string();
+            let rex = crate::integrations::rex::resolve_binary()
+                .ok_or_else(|| IoError::new("the rex command line is not installed"))?;
+            Ok(RexBlock {
+                rex,
+                server: None,
+                session,
+                block,
+            })
+        }
+
         /// The block the process `pid` runs in, found from its own environment and confirmed by
         /// Rex. Only a Rex on this Mac is used: a block of a remote server is not one this
         /// machine's processes and process ids can be checked against.
@@ -227,6 +255,15 @@ mod live {
             .to_string()
     }
 
+    fn text_opt(value: &Value, key: &str) -> Option<String> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
     impl Block for RexBlock {
         async fn process(&self) -> Result<ProcessInfo, IoError> {
             let reply = self.call("process", json!({})).await?;
@@ -296,6 +333,9 @@ mod live {
                         .and_then(|owner| owner.get("pid"))
                         .and_then(Value::as_u64)
                         .and_then(|pid| u32::try_from(pid).ok()),
+                    id: text_opt(record, "id"),
+                    kind: text_opt(record, "kind"),
+                    app: text_opt(record, "app"),
                 })
                 .collect())
         }

@@ -100,10 +100,15 @@ pub(super) struct TaskSpec {
     pub allow_max: bool,
 }
 
+/// Metadata captured when opening a terminal window/tab for a CLI task.
+pub(super) struct TerminalLaunch {
+    pub blocker: Option<crate::integrations::codex_startup::StartupBlocker>,
+}
+
 /// Where the task went.
 pub(super) enum Started {
     /// A new terminal window was opened.
-    Terminal,
+    Terminal(TerminalLaunch),
     /// The Codex App or Cursor's Agents window accepted it; the value is the app's answer
     /// (carries `sessionId`).
     Desktop(serde_json::Value),
@@ -635,11 +640,21 @@ async fn start_task_with_title(
             });
         }
     };
+    let preflight_blocker = crate::integrations::codex_startup::inspect_record(&record);
     on_pending(&record);
-    match agent_launch::open_terminal(&record) {
-        Ok(()) => {
+    match agent_launch::open_terminal_with_target(&record) {
+        Ok(opened) => {
             after_terminal_launch(&record);
-            Ok(Started::Terminal)
+            super::watch::record_launch_startup_state(
+                state,
+                &record.id,
+                preflight_blocker,
+                opened.rex_block,
+                crate::i18n::Lang::current(),
+            );
+            Ok(Started::Terminal(TerminalLaunch {
+                blocker: preflight_blocker,
+            }))
         }
         Err(error) => {
             if kind == AgentKind::Dsh {

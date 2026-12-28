@@ -1449,6 +1449,9 @@ pub(super) fn register_pending_launch_watch(
             task_sha256: record.task_sha256.clone(),
             source_session_id: record.launch_mode.source_session_id(),
             created_at: now_secs(),
+            blocker: None,
+            announced_blocker: None,
+            rex_block: None,
         });
     let state = state.clone();
     let config = config.clone();
@@ -1460,20 +1463,132 @@ pub(super) fn register_pending_launch_watch(
     );
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(60)).await;
-        let expired = {
+        let expired_item = {
             let mut pending = state.pending_launches.lock().unwrap();
-            let found = pending.iter().any(|item| item.id == id);
-            pending.retain(|item| item.id != id);
-            found
+            let pos = pending.iter().position(|item| item.id == id);
+            pos.map(|idx| pending.remove(idx))
         };
-        if expired {
-            let text = match (lang, is_fork) {
-                (Lang::Zh, true) => "Agent 已启动，但 60 秒内未匹配到分叉会话，无法记录父子关系或自动关注；任务不会被终止。",
-                (Lang::En, true) => "The Agent was started, but no forked session was matched within 60 seconds, so lineage and automatic watch could not be recorded. The task was not stopped.",
-                (Lang::Zh, false) => "Agent 已启动，但 60 秒内未检测到可关注的会话；任务不会被终止。",
-                (Lang::En, false) => "The Agent was started, but no watchable session was detected within 60 seconds. The task was not stopped.",
+        if let Some(item) = expired_item {
+            let blocker = if let (None, Some((sid, bid))) = (item.blocker, item.rex_block.as_ref())
+            {
+                crate::integrations::codex_startup::inspect_rex_block(item.kind, sid, bid).await
+            } else {
+                item.blocker
             };
-            let _ = reply_channel_text(&channel, &config, text).await;
+            let text = match blocker {
+                Some(blocker) => blocker.im_unmatched_hint(lang, is_fork),
+                None => match (lang, is_fork) {
+                    (Lang::Zh, true) => "Agent 已启动，但 60 秒内未匹配到分叉会话，无法记录父子关系或自动关注；任务不会被终止。",
+                    (Lang::En, true) => "The Agent was started, but no forked session was matched within 60 seconds, so lineage and automatic watch could not be recorded. The task was not stopped.",
+                    (Lang::Zh, false) => "Agent 已启动，但 60 秒内未检测到可关注的会话；任务不会被终止。",
+                    (Lang::En, false) => "The Agent was started, but no watchable session was detected within 60 seconds. The task was not stopped.",
+                }
+                .to_string(),
+            };
+            let _ = reply_channel_text(&channel, &config, &text).await;
+        }
+    });
+}
+
+/// Record static preflight blockers and Rex block handles on an active [`PendingLaunchWatch`],
+/// then run bounded Rex `program_status` checks if needed while waiting for `SessionStart`.
+pub(super) fn record_launch_startup_state(
+    state: &Arc<ServerState>,
+    launch_id: &str,
+    preflight_blocker: Option<crate::integrations::codex_startup::StartupBlocker>,
+    rex_block: Option<(String, String)>,
+    lang: Lang,
+) {
+    let mut updated_ios: Option<(String, String, &'static str)> = None;
+    let mut kind = None;
+    {
+        let mut pending = state.pending_launches.lock().unwrap();
+        if let Some(item) = pending.iter_mut().find(|item| item.id == launch_id) {
+            item.rex_block = rex_block.clone();
+            if let Some(blocker) = preflight_blocker {
+                item.blocker = Some(blocker);
+                item.announced_blocker = Some(blocker);
+                if let Some((phone_id, client_msg_id)) = item.ios.as_ref() {
+                    updated_ios = Some((
+                        phone_id.clone(),
+                        client_msg_id.clone(),
+                        blocker.reason_code(),
+                    ));
+                }
+            }
+            kind = Some(item.kind);
+        }
+    }
+    if let Some((phone_id, client_msg_id, reason)) = updated_ios {
+        if let Some(gateway) = ios_gateway(state) {
+            gateway.task_launch_reason(&phone_id, &client_msg_id, reason);
+        }
+    }
+    let (Some(kind), Some((sid, bid))) = (kind, rex_block) else {
+        return;
+    };
+    let state = state.clone();
+    let launch_id = launch_id.to_string();
+    tokio::spawn(async move {
+        // Bounded checkpoints over the 60s launch window (deliberately no tight loop).
+        // Final checkpoint at 58s ensures `tick_tasks` at 60s has any late Rex blocker reason.
+        for delay_secs in [3u64, 4, 8, 43] {
+            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+            let still_waiting = state
+                .pending_launches
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|item| item.id == launch_id);
+            if !still_waiting {
+                return;
+            }
+            let Some(detected) =
+                crate::integrations::codex_startup::inspect_rex_block(kind, &sid, &bid).await
+            else {
+                continue;
+            };
+            let mut ios_target: Option<(String, String, &'static str)> = None;
+            let mut im_target: Option<(String, String)> = None;
+            {
+                let mut pending = state.pending_launches.lock().unwrap();
+                let Some(item) = pending.iter_mut().find(|item| item.id == launch_id) else {
+                    return;
+                };
+                // Preserve combined `CodexTrustAndHooks` preflight warning while Codex is still at
+                // step 1 (`CodexTrust`); once Trust clears and `CodexHooks` arrives, advance to it.
+                let next_blocker = match (item.blocker, detected) {
+                    (
+                        Some(
+                            crate::integrations::codex_startup::StartupBlocker::CodexTrustAndHooks,
+                        ),
+                        crate::integrations::codex_startup::StartupBlocker::CodexTrust,
+                    ) => crate::integrations::codex_startup::StartupBlocker::CodexTrustAndHooks,
+                    _ => detected,
+                };
+                item.blocker = Some(next_blocker);
+                if item.announced_blocker != Some(next_blocker) {
+                    item.announced_blocker = Some(next_blocker);
+                    if let Some((phone_id, client_msg_id)) = item.ios.as_ref() {
+                        ios_target = Some((
+                            phone_id.clone(),
+                            client_msg_id.clone(),
+                            next_blocker.reason_code(),
+                        ));
+                    } else if let Some(channel) = item.channel.as_ref() {
+                        im_target = Some((channel.clone(), next_blocker.im_waiting_hint(lang)));
+                    }
+                }
+            }
+            if let Some((phone_id, client_msg_id, reason)) = ios_target {
+                if let Some(gateway) = ios_gateway(&state) {
+                    gateway.task_launch_reason(&phone_id, &client_msg_id, reason);
+                }
+            }
+            if let Some((channel, hint)) = im_target {
+                let config = state.config_snapshot();
+                let _ = reply_channel_text(&channel, &config, &hint).await;
+            }
         }
     });
 }

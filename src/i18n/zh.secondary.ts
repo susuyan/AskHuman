@@ -2059,6 +2059,26 @@ export default {
       unknownTitle: "未收到回复",
       unmatchedTitle: "Agent 尚未报到",
       unmatchedBody: "一分钟内未检测到新会话，请确认目标终端或应用中的 Agent 是否在等待输入。",
+      blockerHint: {
+        codexTrust:
+          "当前目录尚未加入 Codex 信任列表。请在 Mac 终端中确认“Trust this folder”，确认后将自动继续。",
+        codexHooks:
+          "Codex 检测到新增或变更的 Hook，正在等待你在 Mac 终端中确认“Hooks need review”。",
+        codexTrustAndHooks:
+          "Codex 需要你先在 Mac 终端中依次确认目录信任与 Hooks 审核，确认后将自动继续。",
+        terminalBlocked:
+          "Mac 终端中的 Agent 正在等待你确认启动提示，确认后将自动继续。",
+      },
+      blockerUnmatched: {
+        codexTrust:
+          "一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认“Trust this folder”。",
+        codexHooks:
+          "一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认“Hooks need review”。",
+        codexTrustAndHooks:
+          "一分钟内未检测到会话。Codex 正在 Mac 终端中等待你确认目录信任与 Hooks 审核。",
+        terminalBlocked:
+          "一分钟内未检测到会话。Mac 终端中的 Agent 正在等待你确认提示后才能启动。",
+      },
       retry: "重试",
       backToEdit: "返回修改",
       remoteConnectionLost:
