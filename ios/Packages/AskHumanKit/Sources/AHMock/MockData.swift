@@ -25,21 +25,23 @@ public enum MockData {
         annotations: Bool = false, attachmentAnnotations: Bool = false, htmlAnnotations: Bool = false,
         sessionHistoryMacs: Set<String> = [], historyPictureMacs: Set<String> = [],
         assetPreviewMacs: Set<String> = [], notes: Bool = false, taskSkills: Bool = true, taskWorkspacesManage: Bool = true, taskWorkspaceBrowse: Bool = true,
-        inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false
+        inlineAssets: Bool = false, messageRefs: Bool = false, sessionMarks: Bool = false, homeDirectMode: Bool = false
     ) -> [MacState] {
         [
             MacState(
-                id: homeMacId, name: "Home MacBook Pro", macName: "Home MacBook Pro", alias: nil, macIcon: DeviceIcon.macbook.rawValue, link: link,
+                id: homeMacId, name: "Home MacBook Pro", macName: "Home MacBook Pro", alias: nil, macIcon: DeviceIcon.macbook.rawValue,
+                link: homeDirectMode && link == .brokerDown ? .macOffline : link,
                 caps: Caps(
                     newTask: true, interject: true, watch: true, todos: knowTodos, answerTodos: knowTodos && pickTodos,
                     away: awayMode, annotations: annotations, attachmentAnnotations: attachmentAnnotations,
                     htmlAnnotations: htmlAnnotations, sessionHistory: sessionHistoryMacs.contains(homeMacId),
                     historyPictures: historyPictureMacs.contains(homeMacId), assetPreview: assetPreviewMacs.contains(homeMacId),
-                    notes: notes, taskSkills: taskSkills, taskWorkspacesManage: taskWorkspacesManage, taskWorkspaceBrowse: taskWorkspaceBrowse, inlineAssets: inlineAssets, messageRefs: messageRefs,
+                    notes: notes, batchNoteAck: true, taskSkills: taskSkills, taskWorkspacesManage: taskWorkspacesManage, taskWorkspaceBrowse: taskWorkspaceBrowse, inlineAssets: inlineAssets, messageRefs: messageRefs,
                     sessionMarks: sessionMarks
                 ),
                 slot: SlotInfo(active: false, autoActivation: true),
-                pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok"
+                pairedAt: now.addingTimeInterval(-86_400 * 12), lastSeenAt: now, pendingCount: 0, pushStatus: "ok",
+                directConnected: link == .online, isDirectMode: homeDirectMode
             ),
             MacState(
                 id: officeMacId, name: "Office iMac", macName: "dev's iMac", alias: "Office iMac", macIcon: DeviceIcon.imac.rawValue, link: link,
@@ -706,7 +708,7 @@ public enum MockData {
             ),
             HistoryEntry(
                 id: CachedRequest.key(officeMacId, elsewhere.id), macId: officeMacId, macName: "Office iMac", request: elsewhere,
-                outcome: .answeredElsewhere, by: "Mac 弹窗",
+                outcome: .answeredElsewhere, by: "桌面弹窗",
                 receivedAt: now.addingTimeInterval(-170_000), finishedAt: now.addingTimeInterval(-169_900)
             ),
         ]

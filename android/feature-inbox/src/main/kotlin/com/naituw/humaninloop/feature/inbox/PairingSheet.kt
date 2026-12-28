@@ -207,7 +207,7 @@ fun PairingSheet(
                         Spacer(modifier = Modifier.size(48.dp))
                     }
                     Text(
-                        text = stringResource(DesignR.string.pair_a_mac),
+                        text = stringResource(DesignR.string.add_a_computer),
                         color = colors.heading,
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center,
@@ -234,7 +234,7 @@ fun PairingSheet(
                     PairingInputContent(input) { code ->
                         val normalized = normalizePairingInput(code)
                         if (PairCode.decode(normalized) == null) {
-                            input.feedback = context.getString(DesignR.string.that_is_not_a_valid_pairing_code_copy_it_again_from_43e37e)
+                            input.feedback = context.getString(DesignR.string.that_is_not_a_valid_pairing_code_copy_it_again_from_954c2d)
                         } else {
                             perform { backend.startPairing(normalized) }
                         }
@@ -278,7 +278,7 @@ private fun PairingInputContent(
     var code by input.code
     var decodingImage by remember { mutableStateOf(false) }
 
-    val invalidCode = stringResource(DesignR.string.that_is_not_a_valid_pairing_code_copy_it_again_from_43e37e)
+    val invalidCode = stringResource(DesignR.string.that_is_not_a_valid_pairing_code_copy_it_again_from_954c2d)
     val wrongQrMsg = stringResource(R.string.inbox_pairing_wrong_qr)
     val imageNoQrMsg = stringResource(R.string.inbox_pairing_image_no_qr)
     val imageUnreadableMsg = stringResource(R.string.inbox_pairing_image_unreadable)
@@ -325,12 +325,12 @@ private fun PairingInputContent(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = stringResource(DesignR.string.scan_the_code_from_your_mac),
+                text = stringResource(DesignR.string.scan_the_code_from_your_computer),
                 color = colors.heading,
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = stringResource(DesignR.string.on_the_mac_open_askhuman_settings_remote_control_960d9c),
+                text = stringResource(DesignR.string.on_the_computer_open_askhuman_settings_remote_873afd),
                 color = colors.secondaryForeground,
                 style = AskHumanTextStyles.subheadline,
             )
@@ -526,7 +526,7 @@ private fun PairingInputContent(
         }
 
         Text(
-            text = stringResource(DesignR.string.the_code_works_once_and_expires_after_five_minutes_0a6fb0),
+            text = stringResource(DesignR.string.the_code_works_once_and_expires_after_five_minutes_30989b),
             color = colors.secondaryForeground,
             style = AskHumanTextStyles.footnote,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -626,7 +626,7 @@ private fun PairingActiveStage(
                     modifier = Modifier.semantics { testTag = "pairing-sas" },
                 )
                 Text(
-                    text = stringResource(DesignR.string.your_mac_shows_the_same_number_click_allow_on_the_0fb0c8),
+                    text = stringResource(DesignR.string.your_computer_shows_the_same_number_click_allow_on_73b08a),
                     color = colors.secondaryForeground,
                     style = AskHumanTextStyles.subheadline,
                     textAlign = TextAlign.Center,
@@ -681,7 +681,7 @@ private fun PairingActiveStage(
                 } else if (pairing.stage == PairingStage.Connecting) {
                     DesignR.string.connecting
                 } else {
-                    DesignR.string.asking_your_mac
+                    DesignR.string.asking_your_computer
                 },
             ),
             color = colors.heading,
@@ -690,9 +690,9 @@ private fun PairingActiveStage(
     }
 
     val statusText = when (pairing.stage) {
-        PairingStage.Connecting -> stringResource(DesignR.string.reaching_the_broker)
-        PairingStage.WaitingForMac -> stringResource(DesignR.string.waiting_for_your_mac)
-        PairingStage.MacConfirming -> stringResource(DesignR.string.waiting_for_you_to_allow_it_on_the_mac)
+        PairingStage.Connecting -> stringResource(DesignR.string.connecting)
+        PairingStage.WaitingForMac -> stringResource(DesignR.string.waiting_for_your_computer)
+        PairingStage.MacConfirming -> stringResource(DesignR.string.waiting_for_you_to_allow_it_on_the_computer)
         PairingStage.Finishing -> stringResource(DesignR.string.finishing)
         is PairingStage.Done, is PairingStage.Failed -> ""
     }
@@ -776,7 +776,7 @@ private fun PairingDoneStage(
         textAlign = TextAlign.Center,
     )
     Text(
-        text = stringResource(DesignR.string.questions_and_confirmations_from_this_mac_now_a8a0d6),
+        text = stringResource(DesignR.string.questions_and_confirmations_from_this_computer_now_05ec67),
         color = colors.secondaryForeground,
         style = AskHumanTextStyles.subheadline,
         textAlign = TextAlign.Center,
@@ -802,7 +802,7 @@ private fun PairingDoneStage(
                     )
                 }
                 Text(
-                    text = stringResource(DesignR.string.allow_notifications_so_a_new_question_reaches_you_0bdf91),
+                    text = stringResource(DesignR.string.allow_notifications_so_a_new_question_reaches_you_54b289),
                     color = colors.secondaryForeground,
                     style = AskHumanTextStyles.footnote,
                 )
@@ -865,9 +865,9 @@ private fun PairingFailedStage(
     val kind = classifyPairingFailure(failure)
     val message = when (kind) {
         PairingFailureKind.INVALID_CODE ->
-            stringResource(DesignR.string.that_is_not_a_valid_pairing_code_copy_it_again_from_43e37e)
+            stringResource(DesignR.string.that_is_not_a_valid_pairing_code_copy_it_again_from_954c2d)
         PairingFailureKind.EXPIRED ->
-            stringResource(DesignR.string.the_pairing_code_has_expired_create_a_new_one_on_f80b69)
+            stringResource(DesignR.string.the_pairing_code_has_expired_create_a_new_one_on_a02c9b)
         PairingFailureKind.DIFFERENT_BROKER ->
             stringResource(R.string.inbox_pairing_broker_import)
         PairingFailureKind.BROKER_UNREACHABLE ->
@@ -875,11 +875,11 @@ private fun PairingFailedStage(
         PairingFailureKind.AUTH_FAILED ->
             stringResource(DesignR.string.the_broker_refused_the_credentials_in_the_code)
         PairingFailureKind.REJECTED_CANCELLED ->
-            stringResource(DesignR.string.the_pairing_was_cancelled_on_the_mac)
+            stringResource(DesignR.string.the_pairing_was_cancelled_on_the_computer)
         PairingFailureKind.REJECTED_REFUSED ->
-            stringResource(DesignR.string.the_mac_refused_the_pairing)
+            stringResource(DesignR.string.the_computer_refused_the_pairing)
         PairingFailureKind.TIMEOUT ->
-            stringResource(DesignR.string.the_mac_did_not_answer_in_time_make_sure_askhuman_301309)
+            stringResource(DesignR.string.the_computer_did_not_answer_in_time_make_sure_542166)
         PairingFailureKind.GENERIC_FAILED -> {
             val raw = (failure as? PairingFailure.Failed)?.message?.trim().orEmpty()
             raw.ifEmpty { stringResource(R.string.inbox_pairing_unknown_error) }

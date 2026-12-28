@@ -4,6 +4,7 @@ import Foundation
 /// `src-tauri/src/ios/wire.rs`; `ios/Fixtures/wire-v1` holds the cross-language samples.
 public enum Wire {
     public static let proto = 1
+    public static let directUser = "direct"
     /// Key id of the pairing-channel ticket key.
     public static let kidTicket = 0
     /// Key id of the long-lived pair keys.
@@ -19,6 +20,7 @@ public enum Wire {
     public static let assetChunkBytes = 192 * 1024
     public static let maxAssetBytes = 10 * 1024 * 1024
     public static let maxReplyAttachments = 5
+    public static let maxNoteAckBatch = 64
     public static let maxTaskSkills = 8
     public static let maxAnswerTextChars = 64 * 1024
     public static let maxImageEdge = 2048
@@ -131,6 +133,11 @@ public enum Wire {
         public static let pushState = "push.state"
         public static let awayAgentSet = "away.agent.set"
         public static let awayMuteAck = "away.mute.ack"
+        public static let pushDeliver = "push.deliver"
+        public static let pushAck = "push.ack"
+        public static let pushUnregister = "push.unregister"
+        public static let pushProbe = "push.probe"
+        public static let pushProbeAck = "push.probe.ack"
     }
 }
 
@@ -195,7 +202,34 @@ public struct PairCode: Codable, Equatable, Sendable {
     /// Expiry, unix seconds.
     public var x: Int64
 
+    public var dm: Bool?
+    public var dh: [String]?
+    public var dp: UInt16?
+    public var df: String?
+    public var isDirect: Bool { dm == true }
+
     public static let prefix = "ahpair1."
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(v, forKey: .v)
+        try c.encode(h, forKey: .h)
+        try c.encode(p, forKey: .p)
+        try c.encode(w, forKey: .w)
+        try c.encode(u, forKey: .u)
+        try c.encode(pw, forKey: .pw)
+        try c.encode(r, forKey: .r)
+        try c.encode(m, forKey: .m)
+        try c.encode(mn, forKey: .mn)
+        try c.encode(t, forKey: .t)
+        try c.encode(ts, forKey: .ts)
+        try c.encode(ek, forKey: .ek)
+        try c.encode(x, forKey: .x)
+        if isDirect { try c.encode(true, forKey: .dm) }
+        if let dh, !dh.isEmpty { try c.encode(dh, forKey: .dh) }
+        if let dp, dp != 0 { try c.encode(dp, forKey: .dp) }
+        if let df, !df.isEmpty { try c.encode(df, forKey: .df) }
+    }
 
     public func encode() -> String {
         let json = try! AHJSON.encoder.encode(self)
@@ -211,9 +245,10 @@ public struct PairCode: Codable, Equatable, Sendable {
     }
 }
 
-/// Plaintext carried (encrypted) inside an APNs push; the notification extension decrypts it.
+/// Authenticated notification payload shared by MQTT and the push relay.
 public struct PushPlain: Codable, Equatable, Sendable {
-    /// `ask`, `confirm`, `follow.done`, `follow.waiting`, `follow.failed` or `resolved`.
+    public var eid: String?
+    /// `ask`, `confirm`, `follow.done`, `follow.waiting`, `follow.failed`, `resolved` or `probe`.
     public var k: String
     /// Request id (or agent key for follow events).
     public var rid: String?
@@ -230,8 +265,9 @@ public struct PushPlain: Codable, Equatable, Sendable {
 
     public init(
         k: String, rid: String? = nil, mac: String, agent: String, project: String, session: String? = nil, text: String,
-        ts: Int64
+        ts: Int64, eid: String? = nil
     ) {
+        self.eid = eid
         self.k = k
         self.rid = rid
         self.mac = mac

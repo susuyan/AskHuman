@@ -412,7 +412,7 @@ fun AwayStartSheet(
 
     val problemText = when {
         uiState.errorMacIds.isEmpty() -> null
-        uiState.allFailed -> stringResource(DesignR.string.the_mac_did_not_answer_try_again_when_it_is_online)
+        uiState.allFailed -> stringResource(DesignR.string.the_computer_did_not_answer_try_again_when_it_is_913039)
         else -> {
             val names = away.macs
                 .filter { it.id in uiState.errorMacIds }
@@ -469,7 +469,7 @@ fun AwayStartSheet(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text(
-                        text = stringResource(DesignR.string.once_it_is_on_an_agents_questions_get_an_automatic_e895fe),
+                        text = stringResource(DesignR.string.away_mode_automatically_tells_the_agent_youre_away_d01163),
                         color = colors.secondaryForeground,
                         style = AskHumanTextStyles.subheadline,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -484,7 +484,7 @@ fun AwayStartSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = stringResource(DesignR.string.macs_it_applies_to),
+                                    text = stringResource(DesignR.string.applies_to_these_computers),
                                     color = colors.heading,
                                     style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.SemiBold),
                                     modifier = Modifier.weight(1f),
@@ -538,7 +538,7 @@ fun AwayStartSheet(
                             Text(
                                 text = stringResource(
                                     if (muted) R.string.inbox_away_host_muted
-                                    else DesignR.string.no_mac_is_online_with_away_mode_right_now,
+                                    else DesignR.string.no_computer_is_online_with_away_mode_right_now,
                                 ),
                                 color = colors.warningInk,
                                 style = AskHumanTextStyles.footnote,
@@ -758,7 +758,7 @@ private fun AwayMacPickerRow(
     val colors = AskHumanTheme.colors
     val unavailable = awayMacUnavailableReason(mac)
     val subtitle = when (unavailable) {
-        AwayMacUnavailableReason.UPDATE_REQUIRED -> stringResource(DesignR.string.update_askhuman_on_this_mac_first)
+        AwayMacUnavailableReason.UPDATE_REQUIRED -> stringResource(DesignR.string.update_askhuman_on_this_computer_first)
         AwayMacUnavailableReason.OFFLINE -> stringResource(DesignR.string.offline_cannot_be_set_now)
         AwayMacUnavailableReason.HOST_MUTED -> stringResource(R.string.inbox_away_host_muted)
         null -> stringResource(DesignR.string.online)
@@ -812,7 +812,7 @@ private fun buildAwayStripDetail(away: AwayOverview, nowMs: Long): String {
         parts.add(pluralStringResource(DesignR.plurals.arg_automatic_replies, away.replies, away.replies))
     }
     if (away.globalMacs.size > 1) {
-        parts.add(pluralStringResource(DesignR.plurals.arg_macs, away.globalMacs.size, away.globalMacs.size))
+        parts.add(pluralStringResource(DesignR.plurals.arg_computers, away.globalMacs.size, away.globalMacs.size))
     }
     return parts.joinToString(" · ")
 }

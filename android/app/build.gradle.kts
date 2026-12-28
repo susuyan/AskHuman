@@ -139,6 +139,7 @@ dependencies {
     implementation(project(":feature-todos"))
     implementation(project(":feature-macs-settings"))
 
+    implementation(libs.androidx.webkit)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.biometric)

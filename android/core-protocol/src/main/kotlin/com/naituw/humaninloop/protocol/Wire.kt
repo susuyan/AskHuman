@@ -39,6 +39,8 @@ object Wire {
 
     // Default push relay base URL (mirrors `src-tauri/src/config.rs`).
     const val DEFAULT_RELAY_URL = "https://askhuman-relay.maipo.me"
+    const val DIRECT_USER = "direct"
+    const val MAX_NOTE_ACK_BATCH = 64
 
     // Todo limits.
     const val TODO_MAX_PENDING = 300
@@ -136,6 +138,11 @@ object Wire {
         const val UNPAIRED = "unpaired"
         const val PUSH_REGISTER = "push.register"
         const val PUSH_STATE = "push.state"
+        const val PUSH_DELIVER = "push.deliver"
+        const val PUSH_ACK = "push.ack"
+        const val PUSH_UNREGISTER = "push.unregister"
+        const val PUSH_PROBE = "push.probe"
+        const val PUSH_PROBE_ACK = "push.probe.ack"
 
         const val INBOX_SNAPSHOT = "inbox.snapshot"
         const val REQUEST_NEW = "request.new"
@@ -146,6 +153,8 @@ object Wire {
         const val REQUEST_RESOLVED = "request.resolved"
         const val ANSWER_SUBMIT = "answer.submit"
         const val ANSWER_ACK = "answer.ack"
+        const val NOTE_ACK_BATCH = "note.ackBatch"
+        const val NOTE_ACK_BATCH_ACK = "note.ackBatchAck"
         const val CONFIRM_DECIDE = "confirm.decide"
         const val CONFIRM_ACK = "confirm.ack"
 
@@ -221,6 +230,13 @@ object Wire {
         const val UPLOAD_CANCEL = "upload.cancel"
 
         const val TRAFFIC_USAGE = "traffic.usage"
+
+        const val DIRECT_REQUEST = "direct.request"
+        const val DIRECT_OFFER = "direct.offer"
+        const val PREVIEW_START = "preview.start"
+        const val PREVIEW_READY = "preview.ready"
+        const val PREVIEW_DATA = "preview.data"
+        const val PREVIEW_END = "preview.end"
     }
 }
 
@@ -265,7 +281,13 @@ data class PairCode(
     val ts: String,
     val ek: String,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val x: Long,
+    val dm: Boolean = false,
+    val dh: List<String> = emptyList(),
+    val dp: Int = 0,
+    val df: String? = null,
 ) {
+    val isDirect: Boolean get() = dm
+
     fun encode(): String {
         val jsonBytes = AhJson.encodeToString(serializer(), this).toByteArray(Charsets.UTF_8)
         return PREFIX + Bytes.b64u(jsonBytes)
@@ -292,6 +314,7 @@ data class PairCode(
  */
 @Serializable
 data class PushPlain(
+    val eid: String? = null,
     val k: String,
     val rid: String? = null,
     val mac: String,

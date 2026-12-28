@@ -40,8 +40,10 @@ public struct MacState: Identifiable, Sendable, Equatable {
     public var macIcon: String?
     /// Local override chosen on this phone for this Mac.
     public var iconOverride: String?
-    public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon, fallback: .imac) }
+    public var effectiveIcon: DeviceIcon { DeviceIcon.effective(override: iconOverride, reported: macIcon) }
     public var link: MacLink
+    public var isDirectMode: Bool = false
+    public var directConnected: Bool = false
     public var caps: Caps
     public var slot: SlotInfo?
     public var pairedAt: Date
@@ -56,7 +58,7 @@ public struct MacState: Identifiable, Sendable, Equatable {
     public init(
         id: String, name: String, macName: String, alias: String?, macIcon: String? = nil, iconOverride: String? = nil,
         link: MacLink, caps: Caps, slot: SlotInfo?, pairedAt: Date, lastSeenAt: Date?, pendingCount: Int,
-        pushStatus: String?, away: AwayState? = nil, update: String? = nil
+        pushStatus: String?, away: AwayState? = nil, update: String? = nil, directConnected: Bool = false, isDirectMode: Bool = false
     ) {
         self.update = update
         self.id = id
@@ -66,6 +68,8 @@ public struct MacState: Identifiable, Sendable, Equatable {
         self.macIcon = macIcon
         self.iconOverride = iconOverride
         self.link = link
+        self.directConnected = directConnected
+        self.isDirectMode = isDirectMode
         self.caps = caps
         self.slot = slot
         self.pairedAt = pairedAt
@@ -103,7 +107,9 @@ public enum ListReadiness: Sendable, Equatable {
 
 extension EngineState {
     public var syncStatus: SyncStatus {
-        guard !macs.isEmpty else { return .upToDate }
+        if macs.allSatisfy(\.isDirectMode) {
+            return macs.contains { $0.link == .connecting } ? .updating : .upToDate
+        }
         switch phase {
         case .refused: return .refused
         case .backoff: return .reconnecting
@@ -131,7 +137,7 @@ public enum RequestState: Sendable, Equatable {
     /// The last submission did not get through (timeout, rejected as invalid, …).
     case failed(clientMsgId: String, reason: String)
 
-    var submissionId: String? {
+    package var submissionId: String? {
         switch self {
         case .pending: nil
         case .sending(let id, _), .failed(let id, _): id
@@ -275,12 +281,15 @@ public struct PairingState: Sendable, Equatable {
     /// Six-digit check code, to compare with the one on the Mac.
     public var sas: String?
     public var expiresAt: Date
+    /// False while the irreversible pairing confirmation is being sent.
+    public var canCancel: Bool
 
-    public init(stage: PairingStage, macName: String, sas: String?, expiresAt: Date) {
+    public init(stage: PairingStage, macName: String, sas: String?, expiresAt: Date, canCancel: Bool = true) {
         self.stage = stage
         self.macName = macName
         self.sas = sas
         self.expiresAt = expiresAt
+        self.canCancel = canCancel
     }
 }
 
@@ -367,12 +376,29 @@ public struct EngineState: Sendable, Equatable {
     }
 }
 
+public struct RequestFinishedEvent: Equatable, Sendable {
+    public var macId: String
+    public var requestId: String
+    public var outcome: HistoryOutcome
+    public var by: String?
+    public var receivedOnly: Bool
+
+    public init(macId: String, requestId: String, outcome: HistoryOutcome, by: String?, receivedOnly: Bool = false) {
+        self.macId = macId
+        self.requestId = requestId
+        self.outcome = outcome
+        self.by = by
+        self.receivedOnly = receivedOnly
+    }
+}
+
 /// One-off happenings the UI reacts to (notifications to clear, toasts, haptics).
 public enum EngineEvent: Sendable, Equatable {
     /// A foreground delivery. Quiet notes only light the unread indicator. Snapshots never alert.
     /// The phone's monotonic receipt time lets the UI discard events queued before reactivation.
     case requestArrived(macId: String, requestId: String, glowOnly: Bool = false, observedAt: ContinuousClock.Instant = .now)
-    case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?)
+    case requestFinished(macId: String, requestId: String, outcome: HistoryOutcome, by: String?, receivedOnly: Bool = false)
+    case requestsFinished([RequestFinishedEvent])
     case submissionFailed(macId: String, requestId: String, reason: String)
     case macUnpaired(macId: String, macName: String)
     case pairingFinished(macId: String)
@@ -402,9 +428,9 @@ public enum BackendError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .macOffline: return "The Mac is offline."
+        case .macOffline: return "The computer is offline."
         case .unknownRequest: return "The request is no longer available."
-        case .unknownMac: return "Unknown Mac."
+        case .unknownMac: return "Unknown computer."
         case .tooLarge: return "The file is too large."
         case .invalid(let reason): return reason
         case .timedOut: return "Timed out."

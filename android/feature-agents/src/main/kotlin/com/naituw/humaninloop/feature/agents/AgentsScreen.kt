@@ -318,7 +318,7 @@ fun AgentsScreen(
                         item(key = "notice-refused") {
                             NoticeBanner(
                                 id = "agents-refused",
-                                text = stringResource(DesignR.string.connection_refused_check_the_connection_settings_on_a426c5),
+                                text = stringResource(DesignR.string.connection_refused_check_the_connection_settings_on_5ca919),
                                 icon = Icons.Rounded.WarningAmber,
                                 tint = colors.danger,
                                 modifier = Modifier.padding(horizontal = AskHumanSpacing.pageMargin, vertical = 4.dp),
@@ -346,7 +346,7 @@ fun AgentsScreen(
                             } else {
                                 EmptyStateView(
                                     title = stringResource(DesignR.string.no_agent_sessions),
-                                    description = stringResource(DesignR.string.agent_sessions_show_up_here_while_a_mac_is_connected),
+                                    description = stringResource(DesignR.string.agent_sessions_show_up_here_while_a_computer_is_20139d),
                                     icon = Icons.Rounded.SmartToy,
                                     actions = if (canStartTask) {
                                         {
@@ -664,7 +664,7 @@ private fun StartingTaskRow(
                             ?: task.reason?.takeIf { it.isNotBlank() }
                             ?: stringResource(DesignR.string.the_task_was_not_started)
                         !task.canRetry -> stringResource(R.string.agents_check_mac)
-                        !online -> stringResource(DesignR.string.mac_offline)
+                        !online -> stringResource(DesignR.string.computer_offline)
                         retryError != null -> retryError
                         created -> stringResource(R.string.agents_waiting_for_agent)
                         else -> stringResource(R.string.agents_task_unconfirmed)

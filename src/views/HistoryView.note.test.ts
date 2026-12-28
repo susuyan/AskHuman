@@ -123,7 +123,7 @@ describe("HistoryView notes", () => {
   });
 
   it.each([
-    ["en", "Phone", "Handled via Phone"],
+    ["en", "Mobile", "Handled via Mobile"],
     ["zh", "手机", "由 手机 处理"],
   ] as const)("names the mobile channel in the %s list, status and copied entry", async (locale, label, status) => {
     const writeText = vi.fn();

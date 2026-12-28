@@ -28,7 +28,7 @@ AskHuman 是你与 Agent 之间的 human-in-the-loop 界面。Agent 需要你做
 
 同一个请求会送达你开启的每个渠道：AskHuman 手机端（iOS 17+ 与基于原生 Kotlin + Jetpack Compose 的 Android 8.0+ / API 26+）、钉钉、飞书、Telegram 和 Slack。各渠道并行工作，先回答的为准。
 
-除了作答，在手机端和聊天软件里还可以查看 Agent 的进展、给运行中的会话发消息、新建任务。多台 Mac 可以互联，各自的提问汇总到同一个收件箱；Mac 与手机端之间的通信全程端到端加密。
+除了作答，在手机端和聊天软件里还可以查看 Agent 的进展、给运行中的会话发消息、新建任务。**多设备互联**可以把多台 macOS、Windows 和 Linux 电脑上的提问汇总到同一个收件箱。已配对设备之间的消息采用端到端加密。关联电脑需要 MQTT Broker。手机也可以通过同一 Wi-Fi 或私有网络使用**直连模式**，无需 Broker。
 
 <p align="center">
   <img src="assets/overview.webp" alt="AskHuman 连接 Agent 与人：Agent 的一次命令调用，送达 AskHuman 窗口与各聊天软件" width="900">
@@ -48,14 +48,15 @@ AskHuman "能用了吗？" -o! "能用" -o "不能用"  # 试问一句
 
 `AskHuman setup` 会接入你的 Agent，可选地配置在手机（iOS / Android）或聊天软件里作答，并在改动任何文件之前先列出会改哪些文件。想添加 Agent 或渠道时可以随时再运行一次；已经打开的 Agent 会话需要重启，才会加载新的指令。
 
-支持 macOS、Windows（x64）和 Linux（x64）。也可以从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载对应平台的压缩包，把 `AskHuman` 放进 `PATH`。Linux 上的窗口依赖 WebKitGTK（例如 `libwebkit2gtk-4.1`）。
+支持 macOS、Windows（x64）和 Linux（x64）。也可以从 [GitHub Releases](https://github.com/Naituw/AskHuman/releases) 下载对应平台的压缩包，把 `AskHuman` 放进 `PATH`。Linux 上的窗口依赖 WebKitGTK（例如 `libwebkit2gtk-4.1`）。在没有图形桌面的 Linux 服务器或 WSL 上，可以运行 `AskHuman setup --text` 完成设置。要远程启动交互式 Agent 任务，请安装 `tmux`。
 
 Nix 用户（`x86_64-linux` 与 `aarch64-darwin`）可直接运行 `nix run 'git+https://github.com/Naituw/AskHuman.git?lfs=1' -- setup` 或用 `nix profile install 'git+https://github.com/Naituw/AskHuman.git?lfs=1'` 安装。Flake、Overlay、Home Manager 与开发环境配置见 [Nix 指南](packaging/nix/README.md)。
 
 ## 文档
 
 - [设置](docs/wiki/settings.md) · [环境变量](docs/wiki/environment-variables.md)
-- 手机端（iOS 与 Android）：[接入](docs/wiki/ios-setup.md) · [使用说明](docs/wiki/ios-usage.md) · [Broker 指南](docs/wiki/ios-broker.md) · [iOS 下载](https://naituw.github.io/AskHuman/) · [Android APK](https://github.com/Naituw/AskHuman/releases/latest) · [Android 客户端说明](android/README.md)
+- 手机端（iOS 与 Android）：[接入](docs/wiki/ios-setup.md) · [使用说明](docs/wiki/ios-usage.md) · [Broker 指南](docs/wiki/ios-broker.md) · [iOS 下载](https://naituw.github.io/AskHuman/) · [Android APK](https://github.com/susuyan/AskHuman/releases/latest) · [Android 客户端说明](android/README.md)
+- [Android App 接入](docs/wiki/android-setup.md)
 - 聊天软件：[钉钉](docs/wiki/dingtalk-setup.md) · [飞书](docs/wiki/feishu-setup.md) · [Telegram](docs/wiki/telegram-setup.md) · [Slack](docs/wiki/slack-setup.md)
 - Agent：[Antigravity](docs/wiki/antigravity-setup.md) · [DeepSeek Harness](docs/wiki/deepseek-harness-setup.md)
 

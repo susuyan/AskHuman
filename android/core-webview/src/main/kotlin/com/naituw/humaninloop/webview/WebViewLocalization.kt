@@ -42,7 +42,7 @@ fun localizedWebMarkdownStrings(): WebMarkdownStrings = WebMarkdownStrings(
     todoClaimed = stringResource(DesignR.string.in_progress),
     todoWaiting = stringResource(DesignR.string.waiting_for_your_reply),
     todoDone = stringResource(DesignR.string.done),
-    todoGone = stringResource(DesignR.string.not_on_this_mac),
+    todoGone = stringResource(DesignR.string.not_on_this_computer),
 )
 
 /**
@@ -76,7 +76,7 @@ fun localizedWebMarkdownStrings(context: Context): WebMarkdownStrings = WebMarkd
     todoClaimed = context.getString(DesignR.string.in_progress),
     todoWaiting = context.getString(DesignR.string.waiting_for_your_reply),
     todoDone = context.getString(DesignR.string.done),
-    todoGone = context.getString(DesignR.string.not_on_this_mac),
+    todoGone = context.getString(DesignR.string.not_on_this_computer),
 )
 
 @Composable

@@ -25,4 +25,25 @@
     <string name="remove_restored_failed">Could not remove all pairings. Try again.</string>
     <string name="update_banner_title">AskHuman v%1$s available</string>
     <string name="update_banner_subtitle">Tap to download and install in Settings</string>
+    <string name="local_preview_close">Close</string>
+    <string name="local_preview_back">Back</string>
+    <string name="local_preview_refresh">Refresh</string>
+    <string name="local_preview_connecting">Connecting…</string>
+    <string name="local_preview_try_again">Try again</string>
+    <string name="local_preview_use_broker">Use broker connection</string>
+    <string name="local_preview_broker_note">A direct path is unavailable. The broker can carry this preview, and that traffic counts toward the monthly broker quota.</string>
+    <string name="local_preview_no_direct">No direct connection to this computer.</string>
+    <string name="local_preview_unsupported">This computer does not support localhost preview.</string>
+    <string name="local_preview_cannot_connect">Could not open this localhost page.</string>
+    <string name="local_preview_disconnected">The preview connection closed.</string>
+    <string name="local_preview_proxy_unsupported">This Android version cannot route WebView traffic through the preview proxy.</string>
+    <string name="local_preview_route_direct">Direct</string>
+    <string name="local_preview_route_broker">Broker · %1$s</string>
+    <string name="local_preview_allow_port_title">Allow localhost:%1$d on %2$s?</string>
+    <string name="local_preview_allow_port_body">This page asked to open another local port on the computer.</string>
+    <string name="local_preview_allow">Allow</string>
+    <string name="local_preview_dont_allow">Don\'t allow</string>
+    <string name="local_preview_open_browser">Open in browser</string>
+    <string name="local_preview_cancel">Cancel</string>
+    <string name="local_preview_open">Open</string>
 </resources>

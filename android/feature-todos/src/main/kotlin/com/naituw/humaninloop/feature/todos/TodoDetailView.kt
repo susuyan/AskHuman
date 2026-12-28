@@ -155,7 +155,7 @@ fun TodoDetailView(
     val listState = rememberLazyListState()
 
     val mac = remember(engineState.macs, macId) { engineState.macs.firstOrNull { it.id == macId } }
-    val defaultMacName = stringResource(R.string.the_mac)
+    val defaultMacName = stringResource(R.string.the_computer)
     val macName = mac?.name ?: defaultMacName
     val store = todosStore ?: remember(backend) { TodosStore(backend, scope) }
     val storeState by store.uiState.collectAsState()
@@ -698,7 +698,7 @@ private fun TodoStandingBadge(
             colors.success,
         )
         TodoStanding.GONE -> Quadruple(
-            stringResource(R.string.not_on_this_mac),
+            stringResource(R.string.not_on_this_computer),
             null,
             Icons.AutoMirrored.Rounded.HelpOutline,
             colors.secondaryForeground,
@@ -1115,7 +1115,7 @@ private fun TodoThreadEntryCard(
 private fun TodoGoneNoticeCard(macName: String) {
     AHCard(modifier = Modifier.semantics { testTag = "todo-detail-gone" }) {
         EmptyStateView(
-            title = stringResource(R.string.not_on_this_mac),
+            title = stringResource(R.string.not_on_this_computer),
             description = stringResource(R.string.it_was_removed_or_it_has_not_reached_arg_yet, macName),
             icon = Icons.AutoMirrored.Rounded.HelpOutline,
         )
@@ -1165,7 +1165,7 @@ private fun TodoNoteBar(
     AHComposerDock {
         if (!canWrite) {
             Text(
-                text = stringResource(R.string.notes_can_be_written_when_the_mac_is_reachable),
+                text = stringResource(R.string.notes_can_be_written_when_the_computer_is_reachable),
                 color = colors.secondaryForeground,
                 style = AskHumanTextStyles.footnote,
                 modifier = Modifier

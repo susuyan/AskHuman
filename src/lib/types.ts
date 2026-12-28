@@ -808,6 +808,8 @@ export interface RemoteSessionNoteReply {
 }
 
 export interface RemoteSessionExchange {
+  platform?: IosPhone["platform"];
+  deviceName?: string;
   id: string;
   at: number;
   /** Unix milliseconds the Agent originally asked the request; absent on legacy entries. */
@@ -1157,6 +1159,8 @@ export interface HistoryAnswer {
 
 /** One recorded reply (one per request: the winning terminal result). */
 export interface HistoryEntry {
+  platform?: IosPhone["platform"];
+  deviceName?: string;
   id: string;
   timestampMs: number;
   /** Unix milliseconds the Agent originally asked the request; absent on legacy entries. */
@@ -1381,6 +1385,15 @@ export interface AgentPendingRequestSummary {
   createdAt?: number | null;
 }
 
+export interface AgentCloseCapability {
+  supported: boolean;
+  closing: boolean;
+  needsConfirmation: boolean;
+  confirmReason?: "working" | "humanOwned";
+  closesPane: boolean;
+  processGen: number;
+}
+
 /** 单个被追踪 agent（一条 session）的快照记录。 */
 export interface AgentRecord {
   desktop?: {connected: boolean; canInterrupt?: boolean; error?: string};
@@ -1389,6 +1402,8 @@ export interface AgentRecord {
   kind: AgentKind;
   sessionId: string;
   pid?: number | null;
+  processGen?: number;
+  closeCapability?: AgentCloseCapability | null;
   title?: string | null;
   cwd?: string | null;
   /** Direct parent session for a branch created by AskHuman's native Fork flow. */
@@ -1397,11 +1412,14 @@ export interface AgentRecord {
   parentSessionId?: string | null;
   parentKind?: AgentKind | null;
   spawnLabel?: string | null;
+  spawnedByCollab?: boolean;
+  keepOpen?: boolean;
   silent?: boolean;
   spawnDepth?: number | null;
   /** Dynamic hot-swappable AskHuman supervision pointer (D3). */
   supervisorSessionId?: string | null;
   supervisorKind?: AgentKind | null;
+  supervisionSource?: "spawn" | "adopt" | null;
   /** Short terminal placement hint (e.g. `Rex · split`, `Terminal.app · tab`, D11). */
   placementLabel?: string | null;
   /** Pending AskHuman request routed to a Supervisor Agent instead of the human (Phase 3). */
@@ -1426,6 +1444,7 @@ export interface AgentRecord {
   /** 有待送达的插话消息（daemon 注入；驱动「待送达」徽标与撤回按钮）。 */
   pendingInterject?: boolean;
   pendingInterjectCount?: number;
+  pendingInterjectRevision?: number;
   /** 在途 AskHuman 提问的请求 id（daemon 注入，spec gui-agent-console C7/R2）：
    *  🙋 徽标 + 「去回答」精确聚焦对应弹窗。 */
   waitingRequestId?: string | null;
@@ -1732,8 +1751,12 @@ export interface SlackChannelConfig {
   userId: string;
 }
 
-/** iOS 渠道（docs/specs/ios-channel.md）：自备 MQTT broker + 推送中继。 */
+export type IosTransportMode = "broker" | "direct";
+
 export interface IosChannelConfig {
+  mode?: IosTransportMode;
+  directHost?: string;
+  directPort?: number;
   enabled: boolean;
   host: string;
   port: number;
@@ -1908,6 +1931,13 @@ export type RexSessionMode = "by-workspace" | "shared" | "per-task";
 
 export interface AgentTaskTerminalStatus {
   rexAvailable: boolean;
+  daemonService?: {
+    backend: "systemd" | "autostart" | "unsupported";
+    installed: boolean;
+    enabled: boolean;
+    supervised: boolean;
+    linger: boolean | null;
+  };
 }
 
 export interface AgentTasksConfig {
@@ -2048,6 +2078,7 @@ export interface AgentCollaborationConfig {
   maxDepth: number;
   maxChildrenPerParent: number;
   allowYoloSpawn: boolean;
+  autoCloseGraceSecs: number;
   rexPlacement: RexPlacementMode;
 }
 
@@ -2174,6 +2205,8 @@ export interface SecretActions {
 
 /** 已配对的手机（镜像 Rust `ios::gateway::PhoneView`）。 */
 export interface IosPhone {
+  pushTransport?: "apns" | "fcm_verified" | "fcm_unverified" | "unifiedpush_verified" | "unifiedpush_unverified" | "bg_mqtt" | "hybrid" | "none";
+  direct?: boolean;
   phoneId: string;
   name: string;
   aliasName?: string;
@@ -2197,6 +2230,8 @@ export interface IosPhone {
 
 /** 进行中的配对会话（镜像 Rust `PairingView`）。 */
 export interface IosPairing {
+  platform?: IosPhone["platform"];
+  pushTransport?: IosPhone["pushTransport"];
   ticketId: string;
   /** 配对码（含 broker 密码）：只用于生成二维码 / 供用户复制。 */
   code: string;
@@ -2278,8 +2313,11 @@ export interface IosMacJoin {
 
 export interface IosGatewayState {
   connected: boolean;
-  /** `tls` | `wss` | `tcp` */
+  /** `tls` | `wss` | `tcp` | `direct` */
   via?: string;
+  directPort?: number;
+  directHosts?: string[];
+  bonjour?: boolean;
   lastError?: string;
   macId: string;
   macName: string;
@@ -2290,6 +2328,8 @@ export interface IosGatewayState {
   macInvites?: IosMacInvite[];
   macJoins?: IosMacJoin[];
   pairing?: IosPairing;
+  lastPairedTicket?: string;
+  lastPairedPhoneName?: string;
   traffic?: IosTraffic;
   trafficRecords?: IosTrafficRecord[];
   usageRecords?: IosTrafficRecord[];
@@ -2335,8 +2375,14 @@ export interface IosConnectionFields {
   relayUrl: string;
 }
 
+/** Relay capabilities are omitted by older gateways and when no relay was checked. */
+export interface IosRelayHealth {
+  apns?: boolean;
+  fcm?: boolean;
+}
+
 /** Successful connection test result, with optional non-blocking warnings. */
-export interface IosTestResult {
+export interface IosTestResult extends IosRelayHealth {
   message: string;
   warnings: string[];
   /** Non-blocking warning when the MQTT broker succeeded but the optional iOS APNs push relay failed. */
@@ -2348,7 +2394,7 @@ export interface IosTestResult {
  * `rejected` 登录被拒，`noEcho` 登录成功但访问规则吞掉了测试消息，`timeout` 超时，
  * `relay` Broker 正常而推送中继不行，`other` 其它。`message` 本身是完整的一句话。
  */
-export interface IosTestError {
+export interface IosTestError extends IosRelayHealth {
   message: string;
   kind: "input" | "rejected" | "noEcho" | "timeout" | "relay" | "other";
   /** 失败之前已经查出的警告（先查 Broker，所以中继失败时仍带着它）。 */

@@ -106,8 +106,13 @@ data class PairingRecord(
     val lastEpoch: String? = null,
     val lastRev: Long? = null,
     val lastMarksRev: Long? = null,
+    val direct: Boolean = false,
+    val directHosts: List<String> = emptyList(),
+    val directPort: Int = 0,
+    val directFixedHost: String? = null,
 ) {
     val displayName: String get() = alias?.takeIf { it.isNotEmpty() } ?: macName
+    val isDirect: Boolean get() = direct
 
     val effectiveIcon: DeviceIcon
         get() = DeviceIcon.effective(override = iconOverride, reported = macIcon, fallback = DeviceIcon.IMAC)
@@ -128,7 +133,11 @@ data class PairingRecord(
             caps == other.caps &&
             lastEpoch == other.lastEpoch &&
             lastRev == other.lastRev &&
-            lastMarksRev == other.lastMarksRev
+            lastMarksRev == other.lastMarksRev &&
+            direct == other.direct &&
+            directHosts == other.directHosts &&
+            directPort == other.directPort &&
+            directFixedHost == other.directFixedHost
     }
 
     override fun hashCode(): Int {
@@ -146,6 +155,10 @@ data class PairingRecord(
         result = 31 * result + (lastEpoch?.hashCode() ?: 0)
         result = 31 * result + (lastRev?.hashCode() ?: 0)
         result = 31 * result + (lastMarksRev?.hashCode() ?: 0)
+        result = 31 * result + direct.hashCode()
+        result = 31 * result + directHosts.hashCode()
+        result = 31 * result + directPort
+        result = 31 * result + (directFixedHost?.hashCode() ?: 0)
         return result
     }
 }
@@ -158,6 +171,10 @@ data class PushRegistration(
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val expiresAt: Long,
     /** Lowercase hex SHA-256 of the push token this handle was issued for. */
     val tokenDigest: String,
+    val provider: String? = null,
+    val p256dh: String? = null,
+    val auth: String? = null,
+    val privateKeyPkcs8: String? = null,
 )
 
 /** Staged attachment file inside a draft's local attachment directory. */
@@ -360,6 +377,7 @@ data class AppPreferences(
     val language: String = "system",
     val developerMode: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val backgroundServiceEnabled: Boolean = true,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val unifiedPushEnabled: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val notificationsEnabled: Boolean = true,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val trafficReminderStepGb: Int = TrafficReminderStep.STANDARD.gigabytes,
     val closedTrafficReminder: String? = null,

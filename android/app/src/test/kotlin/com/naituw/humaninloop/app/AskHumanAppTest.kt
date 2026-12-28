@@ -27,23 +27,23 @@ class AskHumanAppTest {
     @Test
     fun sessionEditFailuresUseLocalizedReasonsAndNeverExposeBackendText() {
         assertEquals(
-            DesignR.string.the_mac_is_offline_try_again_when_it_is_back,
+            DesignR.string.the_computer_is_offline_try_again_when_it_is_back,
             sessionEditFailureRes(BackendException.MacOffline()),
         )
         assertEquals(
-            DesignR.string.this_mac_is_no_longer_paired,
+            DesignR.string.this_computer_is_no_longer_paired,
             sessionEditFailureRes(BackendException.UnknownMac()),
         )
         assertEquals(
-            DesignR.string.the_mac_did_not_answer_in_time,
+            DesignR.string.the_computer_did_not_answer_in_time,
             sessionEditFailureRes(BackendException.TimedOut()),
         )
         assertEquals(
-            DesignR.string.update_the_mac_to_edit_marks_and_titles,
+            DesignR.string.update_askhuman_on_the_computer_to_edit_marks_and_e19a8e,
             sessionEditFailureRes(BackendException.Rejected("unsupported")),
         )
         assertEquals(
-            DesignR.string.the_mac_could_not_save_that,
+            DesignR.string.the_computer_could_not_save_that,
             sessionEditFailureRes(BackendException.Rejected("other")),
         )
         assertEquals(

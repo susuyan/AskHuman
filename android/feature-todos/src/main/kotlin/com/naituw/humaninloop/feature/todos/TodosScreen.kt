@@ -448,7 +448,7 @@ private fun TodosListPane(
                                 actions = {
                                     if (failure == TodoFailure.NoMacs && onPairMac != null) {
                                         Button(onClick = onPairMac) {
-                                            Text(text = stringResource(R.string.pair_a_mac))
+                                            Text(text = stringResource(R.string.add_a_computer))
                                         }
                                     } else if (display.canRetry) {
                                         OutlinedButton(onClick = onRefresh) {
@@ -465,7 +465,7 @@ private fun TodosListPane(
                                 EmptyStateView(
                                     title = stringResource(R.string.no_projects_yet),
                                     description = stringResource(
-                                        R.string.projects_show_up_here_once_an_agent_has_worked_in_38e038,
+                                        R.string.projects_show_up_here_once_an_agent_has_worked_in_b26ac6,
                                     ),
                                     icon = Icons.Rounded.Checklist,
                                 )
@@ -503,10 +503,10 @@ private fun TodosListPane(
                             if (uiState.projects != null && uiState.loadState is TodoLoadState.Failed) {
                                 val failure = (uiState.loadState as TodoLoadState.Failed).failure
                                 item(key = "todo-stale-notice") {
-                                    val who = sourceTitle ?: servedMacName ?: stringResource(R.string.your_mac)
+                                    val who = sourceTitle ?: servedMacName ?: stringResource(R.string.your_computer)
                                     val staleText = when (failure) {
                                         TodoFailure.TimedOut -> stringResource(
-                                            R.string.the_mac_did_not_answer_this_is_the_last_state_it_2d4385,
+                                            R.string.the_computer_did_not_answer_this_is_the_last_state_e975c7,
                                         )
                                         else -> stringResource(
                                             R.string.arg_is_not_reachable_this_is_the_last_state_it_a6977d,
@@ -645,13 +645,13 @@ private fun TodosUnpairedEmptyState(onPairMac: (() -> Unit)?) {
         contentAlignment = Alignment.Center,
     ) {
         EmptyStateView(
-            title = stringResource(R.string.no_mac_paired),
-            description = stringResource(R.string.pair_a_mac_to_see_its_todos_here),
+            title = stringResource(R.string.no_computer_paired),
+            description = stringResource(R.string.add_a_computer_to_see_its_todos_here),
             icon = Icons.Rounded.Checklist,
             actions = if (onPairMac != null) {
                 {
                     Button(onClick = onPairMac) {
-                        Text(text = stringResource(R.string.pair_a_mac))
+                        Text(text = stringResource(R.string.add_a_computer))
                     }
                 }
             } else {

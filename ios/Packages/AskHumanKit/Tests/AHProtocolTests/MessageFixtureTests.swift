@@ -31,6 +31,26 @@ final class MessageFixtureTests: XCTestCase {
         XCTAssertEqual(seen, Set(MessageRegistry.all.map { $0.type }))
     }
 
+    func testBackgroundDeliveryAndRelayProbe() throws {
+        let fx = try Fixtures.json("messages.json")
+        let samples = try XCTUnwrap(fx["samples"] as? [[String: Any]])
+        let states = try samples.filter { $0["type"] as? String == PushState.type }.map {
+            try AHJSON.decoder.decode(PushState.self, from: JSONSerialization.data(withJSONObject: $0["body"] as Any))
+        }
+        XCTAssertNil(states.first?.probeStatus)
+        XCTAssertEqual(Set(states.compactMap(\.probeStatus)), ["sent", "accepted", "failed"])
+        for sample in samples where sample["type"] as? String == PushDeliver.type {
+            let data = try JSONSerialization.data(withJSONObject: sample["body"] as Any)
+            let delivery = try AHJSON.decoder.decode(PushDeliver.self, from: data)
+            XCTAssertEqual(delivery.eventId, delivery.payload.eid)
+        }
+        let data = try JSONSerialization.data(withJSONObject: fx["probePlain"] as Any)
+        let probe = try AHJSON.decoder.decode(PushPlain.self, from: data)
+        XCTAssertEqual(probe.k, "probe")
+        XCTAssertEqual(probe.text, "probe-1")
+        XCTAssertEqual(try AHJSON.tree(probe), try AHJSON.decoder.decode(JSONValue.self, from: data))
+    }
+
     /// `traffic.usage` is not in the registry the test above walks, so its samples are their own list: each decodes into the
     /// typed model and encodes back to the same JSON value, with `want` omitted when false.
     func testTrafficUsageSamplesRoundTrip() throws {
@@ -158,6 +178,24 @@ final class MessageFixtureTests: XCTestCase {
         let text = code.encode()
         XCTAssertTrue(text.hasPrefix("ahpair1."))
         XCTAssertEqual(PairCode.decode(text), code)
+        let json = Bytes.b64uDecode(String(text.dropFirst(PairCode.prefix.count)))!
+        let fields = try! JSONSerialization.jsonObject(with: json) as! [String: Any]
+        XCTAssertEqual(Set(fields.keys), Set(["v", "h", "p", "w", "u", "pw", "r", "m", "mn", "t", "ts", "ek", "x"]))
+        var empty = code
+        empty.dm = false
+        empty.dh = []
+        empty.dp = 0
+        empty.df = ""
+        XCTAssertEqual(PairCode.decode(empty.encode()), code)
+        var direct = code
+        direct.dm = true
+        direct.u = Wire.directUser
+        direct.h = ""
+        direct.dh = ["fd00::1"]
+        direct.dp = 45210
+        direct.df = "mac.example.invalid"
+        XCTAssertTrue(direct.isDirect)
+        XCTAssertEqual(PairCode.decode(direct.encode()), direct)
         XCTAssertEqual(PairCode.decode("  \(text)\n"), code)
         XCTAssertNil(PairCode.decode("ahpair1.@@@"))
         XCTAssertNil(PairCode.decode("other"))

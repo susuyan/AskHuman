@@ -737,6 +737,38 @@ data class AnswerAck(
 }
 
 @Serializable
+data class NoteAckBatch(
+    val clientMsgId: String,
+    val requestIds: List<String>,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.NOTE_ACK_BATCH
+    }
+}
+
+@Serializable
+data class NoteAckBatchItem(
+    val requestId: String,
+    val status: String,
+    val reason: String? = null,
+)
+
+@Serializable
+data class NoteAckBatchAck(
+    val clientMsgId: String,
+    val results: List<NoteAckBatchItem>,
+    val rev: Long? = null,
+) : WireMessage {
+    override val wireType: String get() = TYPE
+
+    companion object {
+        const val TYPE = Wire.T.NOTE_ACK_BATCH_ACK
+    }
+}
+
+@Serializable
 data class ConfirmDecide(
     val clientMsgId: String,
     val requestId: String,

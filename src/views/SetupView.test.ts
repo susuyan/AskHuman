@@ -39,6 +39,7 @@ const ipc = vi.hoisted(() => ({
   openInbox: vi.fn(),
   openPath: vi.fn(),
   iosOp: vi.fn(),
+  iosPairQr: vi.fn(),
   telegramTest: vi.fn(),
   agentTaskWorkspaces: vi.fn(),
   agentTaskReadiness: vi.fn(),
@@ -818,7 +819,7 @@ describe("setup wizard", () => {
       expect(text(w, "channel-row-feishu")).toContain("auth failed");
     });
 
-    describe("the iOS App tile", () => {
+    describe("the mobile app tile", () => {
       const tile = (w: VueWrapper) => get(w, "channel-row-ios");
       const stepClasses = (w: VueWrapper, n: number) => get(w, `ios-tile-step-${n}`).classes();
       const stepText = (w: VueWrapper, n: number) => text(w, `ios-tile-step-${n}`);
@@ -908,18 +909,30 @@ describe("setup wizard", () => {
         const w = await mountWizard("remote");
         expect(tile(w).text()).toContain("Mobile App (iOS & Android)");
         expect(text(w, "ios-tile-needs")).toContain(
-          "Needs an MQTT broker account · an iPhone (iOS 17+) or Android phone (Android 8.0+)",
+          "Needs Direct mode or an MQTT broker · an iPhone (iOS 17+) or Android phone (Android 8.0+)",
         );
         expect(text(w, "ios-tile-guide")).toContain("Setup guide");
         expect(stepClasses(w, 1)).toContain("current");
         expect(stepClasses(w, 2)).toContain("upcoming");
         expect(stepClasses(w, 3)).toContain("upcoming");
         expect(stepText(w, 1)).toContain(message("settings.channels.ios.step.broker"));
-        expect(stepText(w, 1)).toContain("Create an account");
+        expect(stepText(w, 1)).toContain("Direct or via a broker");
         expect(stepText(w, 2)).toContain(message("settings.channels.ios.step.app"));
         expect(stepText(w, 2)).toContain("TestFlight (iOS) or APK (Android)");
         expect(stepText(w, 3)).toContain(message("settings.channels.ios.step.pair"));
         expect(stepText(w, 3)).toContain("Scan, compare codes");
+      });
+
+      it("offers the same mobile installs without changing setup progress", async () => {
+        ipc.iosPairQr.mockResolvedValue('<svg id="qr"></svg>');
+        const w = await mountWizard("remote");
+        await click(w, "ios-tile-install");
+        expect(text(w, "ios-join")).toContain("TestFlight");
+        await click(w, "ios-join-platform-android");
+        expect(text(w, "ios-join")).toContain("Android 8.0");
+        expect(ipc.iosPairQr).toHaveBeenLastCalledWith("https://github.com/susuyan/AskHuman/releases/latest");
+        expect(find(w, "ios-join-done").exists()).toBe(false);
+        expect(stepClasses(w, 1)).toContain("current");
       });
 
       it("names what is still missing while the setup is incomplete", async () => {
@@ -939,6 +952,16 @@ describe("setup wizard", () => {
         expect(stepText(w, 2)).toContain("TestFlight (iOS) or APK (Android)");
         expect(stepClasses(w, 3)).toContain("upcoming");
         // Once it is set up there is nothing left to prepare.
+        expect(find(w, "ios-tile-needs").exists()).toBe(false);
+      });
+
+      it("shows a Direct listener as connected without broker credentials", async () => {
+        payload = settings({ ios: true });
+        payload.config.channels.ios.mode = "direct";
+        gatewayValue = gateway({ via: "direct", bonjour: true });
+        const w = await mountWizard("remote");
+        expect(stepText(w, 1)).toContain("Direct mode · Connected");
+        expect(stepClasses(w, 2)).toContain("current");
         expect(find(w, "ios-tile-needs").exists()).toBe(false);
       });
 

@@ -112,8 +112,11 @@ import com.naituw.humaninloop.protocol.WireMessage
 import com.naituw.humaninloop.transport.BrokerClient
 import com.naituw.humaninloop.transport.BrokerEvent
 import com.naituw.humaninloop.transport.ConnectionState
+import com.naituw.humaninloop.transport.DirectConnection
+import com.naituw.humaninloop.transport.DirectDialer
 import com.naituw.humaninloop.transport.ManagedBrokerConnection
 import com.naituw.humaninloop.transport.PublishRateLimiter
+import com.naituw.humaninloop.transport.RealDirectDialer
 import com.naituw.humaninloop.transport.SelfEchoProbe
 import com.naituw.humaninloop.transport.TrafficObserver
 import kotlinx.coroutines.CompletableDeferred
@@ -156,6 +159,7 @@ class PhoneEngine(
     internal val scope: CoroutineScope,
     internal val clock: EngineClock = SystemEngineClock,
     initialConfig: EngineConfig,
+    internal val directDialer: DirectDialer = RealDirectDialer(),
 ) : RemoteBackend {
     constructor(
         vault: com.naituw.humaninloop.store.Vault,
@@ -164,12 +168,14 @@ class PhoneEngine(
         scope: CoroutineScope,
         clock: EngineClock = SystemEngineClock,
         initialConfig: EngineConfig,
+        directDialer: DirectDialer = RealDirectDialer(),
     ) : this(
         storage = CoreStoreEngineStorage(vault = vault, localStore = localStore, clock = clock),
         brokerClient = brokerClient,
         scope = scope,
         clock = clock,
         initialConfig = initialConfig,
+        directDialer = directDialer,
     )
 
     internal val mutex = Mutex()
@@ -269,6 +275,12 @@ class PhoneEngine(
     internal var pairingSession: PairingSession? = null
     internal var candidate: PendingPairing? = null
     internal var candidateRuntime: MacRuntime? = null
+    internal val directPeers = HashMap<String, DirectPeerRuntime>()
+    internal val directAccel = HashMap<String, DirectAccelRuntime>()
+    internal val pages = HashMap<String, PageSession>()
+    internal val previewBrokerBucket = BrokerRateBucket { clock.nowMs() }
+    internal var pairingDirectConnection: DirectConnection? = null
+    internal var pairingDirectJob: Job? = null
     private var pairDoneJob: Job? = null
     internal var terminalPairing: PairingState? = null
     internal var historyRevision = 0
@@ -327,8 +339,10 @@ class PhoneEngine(
         var caps: Caps = record.caps
         var slot: SlotInfo? = null
         var presence: Presence? = null
+        var directOnline: Boolean = false
         var clockSkew: Boolean = false
         var pushStatus: String? = null
+        var pushGeneration: Long = 0L
         var away: AwayState? = null
         var awayRev: Long? = null
         var inboxRev: Long? = null
@@ -344,7 +358,7 @@ class PhoneEngine(
         val seenSent: HashSet<String> = HashSet()
         val replay: ReplayTable = ReplayTable()
 
-        val online: Boolean get() = presence?.o == 1
+        val online: Boolean get() = presence?.o == 1 || directOnline
         val isHandshaken: Boolean get() = sync == SyncPhase.ACKED || sync == SyncPhase.SYNCED
         val takesBinary: Boolean get() = isHandshaken && caps.binary
 
@@ -449,6 +463,7 @@ class PhoneEngine(
             if (wantsConnectionLocked()) {
                 connectLocked()
             }
+            startDirectPeersLocked()
             publishLocked()
         }
     }
@@ -463,6 +478,10 @@ class PhoneEngine(
             eventPumpJob = null
             statePumpJob = null
             failAllMailboxesLocked(BackendException.Cancelled())
+        }
+        mutex.withLock {
+            finishAllPages()
+            stopAllDirectLocked()
         }
         connection.stop(publishOfflinePresence = false)
         connection.close()
@@ -701,8 +720,10 @@ class PhoneEngine(
 
     internal fun wantsConnectionLocked(): Boolean {
         if (pairingSession != null || candidate != null) return true
-        val hasBroker = settings != null && macs.isNotEmpty()
-        if (!hasBroker) return false
+        val hasBroker = settings != null && macs.values.any { !it.record.isDirect }
+        val hasDirect = macs.values.any { it.record.isDirect }
+        if (!hasBroker && !hasDirect) return pairingSession != null || candidate != null
+        if (!hasBroker) return uiForeground || serviceActive || activeExports > 0
         return uiForeground || serviceActive || activeExports > 0
     }
 
@@ -720,6 +741,10 @@ class PhoneEngine(
         } ?: settings
 
     private suspend fun connectLocked() {
+        if (pairingSession?.code?.isDirect == true || (settings == null && macs.values.all { it.record.isDirect } && macs.isNotEmpty())) {
+            startDirectPeersLocked()
+            return
+        }
         val brokerSettings = activeBrokerSettingsLocked() ?: return
         currentBrokerHost = brokerSettings.host
         val phoneId = storage.phoneId()
@@ -960,7 +985,9 @@ class PhoneEngine(
                         active.port == session.code.p &&
                         active.wsPort == session.code.w &&
                         active.password == session.code.pw
-                    if (phase is ConnectionPhase.Connected && sameConn) {
+                    if (session.code.isDirect) {
+                        needReconnect = false
+                    } else if (phase is ConnectionPhase.Connected && sameConn) {
                         subscribeOnlyTopic = session.pairTopic
                     } else {
                         needReconnect = true
@@ -969,7 +996,9 @@ class PhoneEngine(
                 }
             }
         }
-        if (subscribeOnlyTopic != null) {
+        if (mutex.withLock { pairingSession?.code?.isDirect == true }) {
+            mutex.withLock { dialDirectPairingLocked() }
+        } else if (subscribeOnlyTopic != null) {
             connection.subscribe(listOf(subscribeOnlyTopic!!))
         } else if (needReconnect) {
             mutex.withLock { connectLocked() }
@@ -1151,6 +1180,10 @@ class PhoneEngine(
     private fun clearPairingLocked() {
         cancelTimerLocked("pairing")
         pairingSession?.let { connection.unsubscribe(listOf(it.pairTopic)) }
+        pairingDirectJob?.cancel()
+        pairingDirectJob = null
+        pairingDirectConnection?.close()
+        pairingDirectConnection = null
         pairingSession = null
         val pending = candidate
         candidate = null
@@ -1207,8 +1240,14 @@ class PhoneEngine(
 
     // MARK: Handshake & Sync
 
-    private fun canSendHelloLocked(rt: MacRuntime): Boolean =
-        subscribed && if (rt === candidateRuntime) pairDoneJob == null else rt.online
+    private fun canSendHelloLocked(rt: MacRuntime): Boolean {
+        val linkReady = if (rt.record.isDirect) {
+            directPeers[rt.record.macId]?.connection != null
+        } else {
+            subscribed
+        }
+        return linkReady && if (rt === candidateRuntime) pairDoneJob == null else rt.online
+    }
 
     internal suspend fun evaluateHello(macId: String) {
         val shouldSend = mutex.withLock {
@@ -1250,6 +1289,8 @@ class PhoneEngine(
                 deviceName = config.deviceName,
                 deviceIcon = DeviceIcon.fromWireValue(config.deviceIcon)?.wireValue,
                 platform = config.platform.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "android" },
+                bgMqttPush = true,
+                foreground = uiForeground,
                 trafficUsage = true,
                 lifecycleResults = true,
                 leanWatch = true,
@@ -1379,7 +1420,7 @@ class PhoneEngine(
         if (accepted != ReplayTable.Result.ACCEPTED) return
 
         if (plain.t == AssetChunk.TYPE || plain.t == HtmlChunk.TYPE) classifyAsset(false, payload.size)
-        dispatchMacMessage(macId, plain, blobBytes)
+        dispatchMacMessage(macId, plain, blobBytes, fromDirect = false)
     }
 
     private suspend fun handlePresence(deviceId: String, payload: ByteArray) {
@@ -1417,7 +1458,7 @@ class PhoneEngine(
         }
     }
 
-    private suspend fun handlePairTopicMessage(session: PairingSession, payload: ByteArray) {
+    internal suspend fun handlePairTopicMessage(session: PairingSession, payload: ByteArray) {
         mutex.withLock {
             if (pairingSession !== session) return
             when (session.handlePairTopic(payload, clock.nowMs())) {
@@ -1435,7 +1476,7 @@ class PhoneEngine(
         }
     }
 
-    private suspend fun handlePairAcceptCandidate(
+    internal suspend fun handlePairAcceptCandidate(
         session: PairingSession,
         downTopic: String,
         payload: ByteArray,
@@ -1468,6 +1509,10 @@ class PhoneEngine(
                 p2mKey = session.pairKeys.p2m,
                 caps = outcome.accept.caps,
                 pairedAtMs = clock.nowMs(),
+                direct = session.code.isDirect,
+                directHosts = session.code.dh,
+                directPort = session.code.dp,
+                directFixedHost = session.code.df,
             )
             val pending = PendingPairing(brokerSettings, record, clock.nowMs() + Wire.PAIR_DONE_TIMEOUT_SECS * 1_000L)
             try {
@@ -1493,7 +1538,14 @@ class PhoneEngine(
         pairDoneJob?.cancel()
         pairDoneJob = scope.launch {
             // A missing PUBACK cannot tell us whether the Mac activated the pairing.
-            connection.publishIf(topic, payload) { mutex.withLock { candidate === pending } }
+            if (pending.record.isDirect) {
+                val conn = pairingDirectConnection ?: directPeers[pending.record.macId]?.connection
+                if (conn != null && mutex.withLock { candidate === pending }) {
+                    runCatching { conn.sendFrame(payload, priority = true) }
+                }
+            } else {
+                connection.publishIf(topic, payload) { mutex.withLock { candidate === pending } }
+            }
             mutex.withLock {
                 if (candidate !== pending || pairDoneJob !== coroutineContext[Job]) return@launch
                 pairDoneJob = null
@@ -1523,6 +1575,11 @@ class PhoneEngine(
         submission: StoredOutboxItem? = null,
         muteKey: String? = null,
     ): Boolean {
+        val useDirect = mutex.withLock {
+            val rt = handshakeMac(macId)
+            rt != null && (rt.record.isDirect || (!shouldKeepOnBroker(plain) && directAccel[macId]?.connection != null))
+        }
+        if (useDirect) return sendDirectPlain(plain, macId, forceJson)
         val target = mutex.withLock {
             val broker = activeBrokerSettingsLocked() ?: return false
             val rt = handshakeMac(macId) ?: return false
@@ -1560,6 +1617,11 @@ class PhoneEngine(
         val month = utcMonth(clock.nowMs())
         val macStates = macs.values.map { rt ->
             val link = when {
+                rt.record.isDirect -> when {
+                    !rt.online -> MacLink.MAC_OFFLINE
+                    rt.sync == SyncPhase.SYNCED -> MacLink.ONLINE
+                    else -> MacLink.CONNECTING
+                }
                 phase is ConnectionPhase.Backoff || phase is ConnectionPhase.Refused || phase is ConnectionPhase.Idle ->
                     MacLink.BROKER_DOWN
                 phase is ConnectionPhase.Connecting || !subscribed || candidate?.record?.macId == rt.record.macId -> MacLink.CONNECTING
@@ -1585,6 +1647,8 @@ class PhoneEngine(
                 away = rt.away,
                 update = rt.presence?.u,
                 clockSkew = rt.clockSkew,
+                isDirect = rt.record.isDirect,
+                directConnected = hasActiveDirectLink(rt.record.macId),
             )
         }
 
@@ -1962,6 +2026,17 @@ class PhoneEngine(
     }
 
     override suspend fun refreshTraffic() = refreshTrafficImpl()
+
+    override suspend fun openLocalPreview(macId: String, broker: Boolean): LocalPreviewChannel =
+        openLocalPreviewImpl(macId, broker)
+
+    override suspend fun registerUnifiedPush(handle: String, p256dh: String, auth: String) =
+        registerUnifiedPushImpl(handle, p256dh, auth)
+
+    override suspend fun unregisterUnifiedPush() = unregisterUnifiedPushImpl()
+
+    override suspend fun ackUnifiedPushProbe(macId: String, probeNonce: String) =
+        ackUnifiedPushProbeImpl(macId, probeNonce)
 
     companion object {
         internal const val HELLO_NONCES_KEPT = 8

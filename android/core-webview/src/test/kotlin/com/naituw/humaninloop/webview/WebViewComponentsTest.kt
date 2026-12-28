@@ -93,8 +93,8 @@ class WebViewComponentsTest {
         assertTrue("annotator.js must be injected", annotatorIdx > 0)
         assertTrue("android-bridge.js must precede markdown-it.min.js", bridgeIdx < mdIdx)
         assertTrue("annotator.js must precede markdown-it.min.js", annotatorIdx < mdIdx)
-        assertTrue(indexHtml.contains("https://ah-html.invalid"))
-        assertTrue(indexHtml.contains("https://ah-inline.invalid"))
+        assertTrue(indexHtml.contains("https://sandbox.askhuman.invalid"))
+        assertTrue(indexHtml.contains("https://inline.askhuman.invalid"))
 
         // 2. android-bridge.js served via WebViewAssetLoader
         val bridgeResp = handler.shouldInterceptRequest(

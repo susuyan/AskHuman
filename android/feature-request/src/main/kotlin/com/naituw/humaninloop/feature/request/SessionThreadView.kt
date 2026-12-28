@@ -143,7 +143,7 @@ internal fun SessionHistoryPullRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = stringResource(DesignR.string.cant_reach_the_mac),
+                        text = stringResource(DesignR.string.cant_reach_the_computer),
                         color = colors.secondaryForeground,
                         style = AskHumanTextStyles.footnote,
                     )
@@ -792,7 +792,7 @@ private fun CopyableMonoRow(
 
 @Composable
 internal fun channelDisplayLabel(channel: String): String = when (channel.lowercase()) {
-    "popup", "mac" -> stringResource(DesignR.string.mac_popup)
+    "popup", "mac" -> stringResource(DesignR.string.desktop_popup)
     "dingtalk" -> stringResource(DesignR.string.dingtalk)
     "feishu", "lark" -> stringResource(DesignR.string.feishu)
     "telegram" -> "Telegram"
@@ -800,5 +800,5 @@ internal fun channelDisplayLabel(channel: String): String = when (channel.lowerc
     "away" -> stringResource(DesignR.string.away_mode)
     "mute" -> stringResource(DesignR.string.mute_mode)
     "ios", "android", "phone" -> "Mobile"
-    else -> channel.ifBlank { stringResource(DesignR.string.mac_popup) }
+    else -> channel.ifBlank { stringResource(DesignR.string.desktop_popup) }
 }

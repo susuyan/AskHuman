@@ -71,6 +71,8 @@ data class MacState(
     val away: AwayState? = null,
     val update: String? = null,
     val clockSkew: Boolean = false,
+    val isDirect: Boolean = false,
+    val directConnected: Boolean = false,
 ) {
     val isUpdating: Boolean get() = update == "updating" || update == "recovering"
     val effectiveIcon: DeviceIcon get() = DeviceIcon.effective(iconOverride, macIcon, DeviceIcon.IMAC)

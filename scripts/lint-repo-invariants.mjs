@@ -6,6 +6,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkVocabKotlin } from "./gen-session-mark-vocab-kotlin.mjs";
+import { syncMobileWeb } from "./sync-mobile-web.mjs";
 import { checkVocabSwift } from "./gen-session-mark-vocab-swift.mjs";
 import { checkPublicHygiene } from "./lint-public-hygiene.mjs";
 
@@ -369,10 +371,23 @@ export function checkRetiredEnvNames(root = REPO_ROOT, files = undefined) {
   return errors;
 }
 
-// The mark icons of the iOS asset catalog are generated from the shapes the desktop windows draw.
-export function checkIosMarkIcons(root = REPO_ROOT) {
-  const script = path.join(root, "ios/Tools/mark-icons/make-mark-icons.mjs");
-  if (!existsSync(script)) return [];
+function checkAndroidAgentLogos(root) {
+  const src = path.join(root, "ios/Tools/agent-logos");
+  const drawable = path.join(root, "android/core-design/src/main/res/drawable");
+  const errors = [];
+  if (!existsSync(src)) return ["ios/Tools/agent-logos is missing"];
+  for (const name of readdirSync(src).filter((entry) => entry.endsWith(".svg")).sort()) {
+    const id = name.slice(0, -4);
+    const file = path.join(drawable, `ic_agent_${id}.xml`);
+    if (!existsSync(file)) {
+      errors.push(`android/core-design/src/main/res/drawable/ic_agent_${id}.xml is missing`);
+    }
+  }
+  return errors;
+}
+
+// Both mobile catalogs are generated from the same TypeScript paths.
+function checkMarkIcons(root, script) {
   try {
     execFileSync(process.execPath, [script, "--check"], { cwd: root, encoding: "utf8", stdio: "pipe" });
     return [];
@@ -380,6 +395,11 @@ export function checkIosMarkIcons(root = REPO_ROOT) {
     const report = String(error.stderr || error.message).trim();
     return report.split(/\r?\n/).filter(Boolean);
   }
+}
+
+export function checkIosMarkIcons(root = REPO_ROOT) {
+  const script = path.join(root, "ios/Tools/mark-icons/make-mark-icons.mjs");
+  return existsSync(script) ? checkMarkIcons(root, script) : [];
 }
 
 export function checkRustfmt(root = REPO_ROOT) {
@@ -410,6 +430,14 @@ export function runAllChecks(root = REPO_ROOT, { includeCargoTree = true } = {})
     ["ios-mark-icons", () => checkIosMarkIcons(root)],
     ["public-hygiene", () => checkPublicHygiene(root)],
   ];
+  if (existsSync(path.join(root, "android"))) {
+    checks.push(
+      ["android-web-markdown-sync", () => syncMobileWeb(root).map(error => `${error}. Keep android/core-webview copying ios/AskHuman/Resources.`)],
+      ["android-session-mark-vocab", () => checkVocabKotlin(root)],
+      ["android-mark-icons", () => checkMarkIcons(root, path.join(root, "android/tools/make-mark-icons.mjs"))],
+      ["android-agent-logos", () => checkAndroidAgentLogos(root)],
+    );
+  }
   if (includeCargoTree) {
     checks.push(["ah-preview-opt-level", () => checkAhPreviewOptLevel(root)]);
     checks.push(["rustfmt", () => checkRustfmt(root)]);

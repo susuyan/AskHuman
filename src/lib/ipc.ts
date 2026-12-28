@@ -38,6 +38,7 @@ import type {
   IosOp,
   IosResult,
   IosTestResult,
+  IosTransportMode,
   NewTaskInit,
   NewTaskOptions,
   NewTaskProject,
@@ -304,10 +305,11 @@ export const popupRemoteDocumentImage = (
     refKey,
   });
 
-export const popupRemoteCachedImage = (requestId: string, index: number) =>
+export const popupRemoteCachedImage = (requestId: string, index: number, thumbnail?: boolean) =>
   invoke<{ token: string; width: number; height: number } | null>("popup_remote_cached_image", {
     requestId,
     index,
+    ...(thumbnail && { thumbnail }),
   });
 
 export const popupSessionHistory = (
@@ -350,8 +352,10 @@ export const popupDropLog = async (entry: DropLogEntry): Promise<void> => {
 };
 
 export const localImageCreateScope = () => invoke<string>("local_image_create_scope");
-export const localImagePrepare = (scope: string, path: string, requestId?: string, project?: string) =>
-  invoke<{ token: string; width: number; height: number }>("local_image_prepare", { scope, path, requestId, project });
+export const localImagePrepare = (scope: string, path: string, requestId?: string, project?: string, thumbnail?: boolean) =>
+  invoke<{ token: string; width: number; height: number }>("local_image_prepare", {
+    scope, path, requestId, project, ...(thumbnail && { thumbnail }),
+  });
 export const localImageReleaseScope = (scope: string) => invoke<void>("local_image_release_scope", { scope });
 export const localImageReleaseAsset = (scope: string, token: string) => invoke<void>("local_image_release_asset", { scope, token });
 export const htmlSandboxRegister = (html: string) => invoke<string>("html_sandbox_register", { html });
@@ -383,6 +387,9 @@ export const permissionRulesPanel = (op: PermissionRulesOp) =>
 /** iOS 渠道管理：配对 / 设备列表 / 撤销 / 改名，全部经 daemon 的网关完成。 */
 export const iosOp = (op: IosOp) => invoke<IosResult>("ios_op", { op });
 export const iosTest = (args: {
+  mode?: IosTransportMode;
+  directHost?: string;
+  directPort?: number;
   host: string;
   port: number;
   wsPort: number;
@@ -674,6 +681,21 @@ export const sessionMarksRemoteLoad = () =>
 
 export const collabDetachSession = (agent: AgentKind, sessionId: string) =>
   invoke<unknown>("collab_detach_session", { agent, sessionId });
+
+export const collabCloseSession = (agent: AgentId, sessionId: string, force = false, expectedProcessGen?: number) =>
+  invoke<{
+    ok: boolean;
+    action?: string;
+    code?: string;
+    reason?: string;
+    processClosed?: boolean;
+    paneClosed?: boolean;
+    partial?: boolean;
+    stage?: string;
+    processGen?: number;
+    auditError?: string;
+    confirmReason?: string;
+  }>("collab_close_session", { agent, sessionId, force, expectedProcessGen });
 
 export const collabAdoptSession = (
   targetAgent: AgentKind, targetSessionId: string, supervisorAgent: AgentKind, supervisorSessionId: string,

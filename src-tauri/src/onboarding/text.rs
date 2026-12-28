@@ -50,7 +50,7 @@ pub struct IosGateway {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IosRow {
     pub enabled: bool,
-    /// Host, user name, relay and the broker password are all there.
+    /// Direct mode or a complete broker configuration.
     pub configured: bool,
     /// `None` when the gateway cannot be asked: the daemon is not running, or the channel is off
     /// or incomplete.
@@ -812,9 +812,9 @@ impl Flow<'_> {
         }
     }
 
-    /// The mobile app's name wherever the flow lists it.
+    /// Short navigation label for the mobile and computer channel.
     fn ios_title(&self) -> String {
-        self.t("Mobile app", "手机 App")
+        self.t("Multi-Device", "多设备互联")
     }
 
     /// The iOS App's state: the channel's own, and, once it is enabled and complete, what the
@@ -843,9 +843,11 @@ impl Flow<'_> {
             "[2/3] 远程回答（可选，可跳过）",
         );
         self.say(
-            "While you are away, answer an Agent's question on your phone, in an IM app or the mobile app.",
-            "离开电脑时，也能在手机上收到 Agent 的提问并回复，IM 或手机 App 均可。",
+            "Answer an Agent's questions from your phone using IM or the AskHuman app.",
+            "离开电脑时，可以通过 IM 或 AskHuman 手机 App 回答 Agent 的提问。",
         );
+        let ios_title = self.ios_title();
+        let name_width = cells(&ios_title).max(9);
         loop {
             let rows = self.deps.channel_rows();
             for (index, id) in channels::ORDER.iter().enumerate() {
@@ -857,7 +859,7 @@ impl Flow<'_> {
                 let line = format!(
                     "  {}) {} {state}",
                     index + 1,
-                    pad_cells(channels::title(id, self.lang), 9)
+                    pad_cells(channels::title(id, self.lang), name_width)
                 );
                 self.io.say(&line);
             }
@@ -865,7 +867,7 @@ impl Flow<'_> {
             let ios = self.deps.ios_row();
             let line = format!(
                 "  {IOS_CHOICE}) {} {}",
-                pad_cells(&self.ios_title(), 9),
+                pad_cells(&ios_title, name_width),
                 self.ios_state(&ios)
             );
             self.io.say(&line);
@@ -942,12 +944,12 @@ impl Flow<'_> {
     /// shows), then how to go about it (`docs/specs/setup-ios-guidance.md` §4).
     fn ios_app(&mut self) -> Result<(), String> {
         self.say(
-            "The mobile app takes three steps: ① connect a broker  ② install the app on your phone  ③ pair a phone",
-            "手机 App 分三步：① 连接 Broker  ② 在手机上安装 App  ③ 配对手机",
+            "Multi-Device Interconnect — ① choose a connection  ② install the app  ③ pair your phone",
+            "多设备互联　① 选择连接方式　② 安装 App　③ 配对手机",
         );
         self.say(
-            "You need: an MQTT broker account · an iPhone (iOS 17+, TestFlight) or Android phone (Android 8+, APK)",
-            "需要：MQTT Broker 账号 · iPhone（iOS 17+，TestFlight）或 Android 手机（Android 8+，APK）",
+            "iOS and Android support Direct mode (no broker) or an MQTT broker. Linked computers require an MQTT broker account.",
+            "iOS 和 Android 均支持免 Broker 直连模式或 MQTT Broker。关联电脑需要 MQTT Broker 账号。",
         );
         let guide = ios_guide::setup_guide_url(self.lang);
         self.say(&format!("Guide: {guide}"), &format!("指南：{guide}"));
@@ -981,25 +983,17 @@ impl Flow<'_> {
         }
         if !self.deps.ios_row().enabled {
             self.say(
-                "  The mobile app is not enabled, so there is nothing to pair yet: turn it on with `AskHuman channel enable ios`.",
-                "  手机 App 渠道尚未启用，暂时无法配对：可用 `AskHuman channel enable ios` 启用。",
+                "  Enable Multi-Device Interconnect with `AskHuman channel enable ios` before pairing.",
+                "  请先用 `AskHuman channel enable ios` 启用多设备互联，再配对。",
             );
             return Ok(());
         }
         // Configuring was the first step; the phone needs the app before it can pair.
         let join = ios_guide::JOIN_URL;
-        let android = ios_guide::ANDROID_DOWNLOAD_URL;
+        let apk = ios_guide::ANDROID_APK_URL;
         self.say(
-            "Next: install AskHuman on your phone, then pair it with this Mac.",
-            "下一步，在手机上安装 AskHuman，然后与这台 Mac 配对。",
-        );
-        self.say(
-            &format!("  iOS (TestFlight) → {join}"),
-            &format!("  iOS（TestFlight）→ {join}"),
-        );
-        self.say(
-            &format!("  Android (APK attached when an Android release is published) → {android}"),
-            &format!("  Android（版本发布后可下载 APK 附件）→ {android}"),
+            &format!("Install AskHuman via TestFlight on iOS ({join}) or download the Android APK ({apk}), then pair your phone."),
+            &format!("请在 iOS 上通过 TestFlight（{join}）安装 AskHuman，或下载 Android APK（{apk}），然后配对手机。"),
         );
         if self.yes_no("Pair a phone now?", "现在配对手机？", false)? {
             // A pairing that does not finish, like a failed test, never stops the flow.
@@ -1197,8 +1191,8 @@ impl Flow<'_> {
                         tasks_started = true;
                         if !any_remote {
                             self.say(
-                                "  No remote channel is set up yet: add an IM channel or the mobile app in Settings, and it works from there.",
-                                "  尚未配置远程渠道：之后到「设置」中添加 IM 渠道或手机 App 即可使用。",
+                                "  No remote channel is set up yet. Add an IM channel or enable Multi-Device Interconnect in Settings.",
+                                "  尚未配置远程渠道。请在「设置」中添加 IM 渠道或启用多设备互联。",
                             );
                         }
                     }
@@ -1505,15 +1499,14 @@ impl TextDeps for RealDeps {
     }
 
     fn agent_tasks_supported(&mut self) -> bool {
-        // The same platforms as the settings page (a terminal the daemon can drive).
-        cfg!(any(target_os = "macos", target_os = "windows"))
+        cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        ))
     }
 
     fn install_daemon_login_item(&mut self) -> Result<(), String> {
-        // A Dev instance has no daemon login item of its own (Settings skips it too).
-        if crate::dev_instance::is_dev_instance_context() {
-            return Ok(());
-        }
         login_item::sync_daemon(true).map_err(|error| error.to_string())
     }
 

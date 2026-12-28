@@ -39,8 +39,7 @@ pub(crate) trait DeliveryAdapter: Copy {
     fn supports(self, target: &AgentMessenger) -> bool;
     async fn deliver<F: Future<Output = AdapterResult>>(
         self,
-        request: &MessageRequest,
-        queue: &InterjectStore,
+        hook: impl FnOnce(Self) -> DeliveryOutcome,
         immediate: &mut impl FnMut(Self) -> F,
     ) -> AdapterResult;
 }
@@ -110,13 +109,12 @@ impl DeliveryAdapter for Transport {
 
     async fn deliver<F: Future<Output = AdapterResult>>(
         self,
-        request: &MessageRequest,
-        queue: &InterjectStore,
+        hook: impl FnOnce(Self) -> DeliveryOutcome,
         immediate: &mut impl FnMut(Self) -> F,
     ) -> AdapterResult {
-        match self.send_hook(request, queue) {
-            Some(outcome) => AdapterResult::Final(outcome),
-            None => immediate(self).await,
+        match self {
+            Lossless | Deny => AdapterResult::Final(hook(self)),
+            _ => immediate(self).await,
         }
     }
 }
@@ -179,7 +177,7 @@ pub(crate) struct AgentMessenger {
 }
 
 impl AgentMessenger {
-    fn plan(&self, sender: &Sender) -> impl Iterator<Item = Transport> + '_ {
+    pub(crate) fn plan(&self, sender: &Sender) -> impl Iterator<Item = Transport> + '_ {
         let hooks_only = sender.is_notice()
             || self.state == EffectiveState::WaitingHuman
             || (self.kind == AgentKind::Cursor && !self.state.wakes());
@@ -197,11 +195,23 @@ impl AgentMessenger {
         })
     }
 
-    /// Only a definite non-submission permits the next adapter to run.
+    #[cfg(test)]
     pub async fn send<F: Future<Output = AdapterResult>>(
         &self,
         request: &MessageRequest,
         queue: &InterjectStore,
+        immediate: impl FnMut(Transport) -> F,
+    ) -> DeliveryOutcome {
+        self.send_with_hook_guard(request, queue, || Ok(()), immediate)
+            .await
+    }
+
+    /// Only a definite non-submission permits the next adapter to run.
+    pub async fn send_with_hook_guard<F: Future<Output = AdapterResult>>(
+        &self,
+        request: &MessageRequest,
+        queue: &InterjectStore,
+        hook_guard: impl Fn() -> Result<(), &'static str>,
         mut immediate: impl FnMut(Transport) -> F,
     ) -> DeliveryOutcome {
         // Replacing an existing draft edits the queue in place, even if a visible
@@ -228,11 +238,18 @@ impl AgentMessenger {
         if self.state.wakes() && !request.allow_wake {
             return DeliveryOutcome::rejected("notWorking");
         }
+        let hook = |adapter: Transport| match hook_guard() {
+            Ok(()) => adapter.enqueue(request, queue),
+            Err(reason) => DeliveryOutcome::rejected(reason),
+        };
         let mut reason = None;
         for adapter in self.plan(&request.sender) {
+            if !request.allow_hook && matches!(adapter, Lossless | Deny) {
+                continue;
+            }
             let tier = adapter.tier();
             let transport = adapter.name();
-            return match adapter.deliver(request, queue, &mut immediate).await {
+            return match adapter.deliver(hook, &mut immediate).await {
                 AdapterResult::NotSent(error) => {
                     reason = Some(error);
                     continue;
@@ -668,5 +685,46 @@ mod tests {
             crate::prompts::interject_lossless_context(&delivery.interjections()),
             request.visible_text()
         );
+    }
+
+    #[tokio::test]
+    async fn parked_immediate_wake_uses_visible_transport_and_skips_hook_fallback() {
+        let mut parked = target(AgentKind::Antigravity, EffectiveState::Parked);
+        let queue = InterjectStore::new();
+        let mut request = MessageRequest::new(
+            AgentKind::Antigravity,
+            "s",
+            Sender::Agent {
+                from_kind: AgentKind::Codex,
+                from_session_id: "child-1".into(),
+                from_title: None,
+            },
+            "[AskHuman Inbox] 1 pending",
+            vec![],
+        );
+        request.allow_hook = false;
+
+        let mut tried = Vec::new();
+        let outcome = parked
+            .send(&request, &queue, |adapter| {
+                tried.push(adapter);
+                std::future::ready(AdapterResult::NotSent("nativeUnavailable".into()))
+            })
+            .await;
+        assert_eq!(tried, [AntigravityLs, Rex]);
+        assert_eq!(outcome, DeliveryOutcome::rejected("nativeUnavailable"));
+        assert_eq!(queue.pending_count("s"), 0);
+
+        parked.antigravity_ls = false;
+        parked.rex = false;
+        let unavailable = parked
+            .send(&request, &queue, |_| {
+                panic!("no immediate transport should run");
+                #[allow(unreachable_code)]
+                std::future::ready(AdapterResult::Unknown)
+            })
+            .await;
+        assert_eq!(unavailable, DeliveryOutcome::rejected("idleUnsupported"));
+        assert_eq!(queue.pending_count("s"), 0);
     }
 }

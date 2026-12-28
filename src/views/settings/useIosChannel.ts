@@ -1,4 +1,4 @@
-// iOS App card state: gateway status polling, pairing session, device list actions and the
+// Mobile app card state: gateway status polling, pairing session, device list actions and the
 // broker connection helpers. Everything stateful about the gateway lives in the daemon; this
 // module only asks it (`ios_op`) and renders what comes back. The card's components share one
 // instance through `iosChannelContext.ts`.
@@ -12,9 +12,9 @@ import {
   iosServerchanTest,
   iosTest,
 } from "../../lib/ipc";
-import type { IosGatewayState, IosMacInvite, IosMacJoin, IosMacPeer, IosPhone, IosTestError } from "../../lib/types";
+import type { IosGatewayState, IosMacInvite, IosMacJoin, IosMacPeer, IosPhone, IosRelayHealth, IosTestError } from "../../lib/types";
 import { useSettingsContext } from "./context";
-import { brokerFill, detectBroker, isHintKind, type IosBrokerId, type IosTestHintKind } from "./iosBrokers";
+import { IOS_DIRECT_DEFAULT_PORT, brokerFill, detectBroker, isHintKind, type IosBrokerId, type IosTestHintKind } from "./iosBrokers";
 
 const IDLE_POLL_MS = 3000;
 const PAIRING_POLL_MS = 1000;
@@ -59,9 +59,12 @@ export function useIosChannel() {
   // name decides until the user picks one here, and then the pick stands. With no pick and no host
   // there is no service yet (`null`: no tile is selected), and "custom" is only what hints fall back to.
   const brokerPick = ref<IosBrokerId | null>(null);
-  const provider = computed<IosBrokerId | null>(
-    () => brokerPick.value ?? (ios.value.host.trim() ? detectBroker(ios.value.host) : null),
-  );
+  const isDirectMode = computed(() => ios.value.mode === "direct");
+  const provider = computed<IosBrokerId | null>(() => {
+    if (isDirectMode.value) return "direct";
+    if (brokerPick.value && brokerPick.value !== "direct") return brokerPick.value;
+    return ios.value.host.trim() ? detectBroker(ios.value.host) : null;
+  });
   const broker = computed<IosBrokerId>(() => provider.value ?? "custom");
 
   /** A password is typed now or already stored: either way the connection has one. */
@@ -72,12 +75,19 @@ export function useIosChannel() {
   /** Picking a service fills in its ports (and its host when it has one for everybody). */
   async function chooseBroker(id: IosBrokerId) {
     brokerPick.value = id;
-    const fill = brokerFill(id);
-    if (!fill) return;
-    if (fill.host) ios.value.host = fill.host;
-    ios.value.port = fill.port;
-    ios.value.wsPort = fill.wsPort;
+    const wasDirect = isDirectMode.value;
+    if (id === "direct") {
+      ios.value.mode = "direct";
+      ios.value.directPort ||= IOS_DIRECT_DEFAULT_PORT;
+    } else {
+      ios.value.mode = "broker";
+      const returningToSaved = wasDirect && ios.value.host.trim() !== "" && detectBroker(ios.value.host) === id;
+      const fill = returningToSaved ? null : brokerFill(id);
+      if (!fill && !wasDirect) return;
+      if (fill) Object.assign(ios.value, fill);
+    }
     await persist();
+    if (id === "direct" || wasDirect) refreshSoon();
   }
 
   const state = ref<IosGatewayState | null>(null);
@@ -218,7 +228,7 @@ export function useIosChannel() {
     refreshSoon();
   }
 
-  /** Only a new active record proves success. A heartbeat also changes lastSeenAt. */
+  /** A completed ticket also identifies a successful re-pair with an existing phone. */
   function settlePairing() {
     const local = pairing.value;
     if (!local) return;
@@ -228,12 +238,14 @@ export function useIosChannel() {
       if (live.stage !== "pending") local.deciding = false;
       return;
     }
+    const completed = state.value?.lastPairedTicket === local.ticketId;
     const paired = activePhones.value.find(
       (p) => (!local.phoneId || p.phoneId === local.phoneId) && knownPhones.get(p.phoneId) !== p.createdAt,
     );
     pairing.value = null;
-    pairNotice.value = paired
-      ? { kind: "done", name: paired.aliasName || paired.name }
+    const pairedName = completed ? state.value?.lastPairedPhoneName : undefined;
+    pairNotice.value = completed || paired
+      ? { kind: "done", name: pairedName || paired?.aliasName || paired?.name || "" }
       : { kind: "ended" };
   }
 
@@ -460,7 +472,8 @@ export function useIosChannel() {
 
   const testing = ref(false);
   const testMessage = ref<string | null>(null);
-  const testError = ref(false);
+  const testTone = ref<"ok" | "warn" | "err">("ok");
+  const testRelay = ref<IosRelayHealth>({});
   // Things that work but deserve a look (the account can reach outside its own namespace): shown under
   // the result, never blocking.
   const testWarnings = ref<string[]>([]);
@@ -469,26 +482,37 @@ export function useIosChannel() {
   // A hint for the service the test ran against, for the failures a wrong setting causes there.
   const testHint = ref<{ broker: IosBrokerId; kind: IosTestHintKind } | null>(null);
 
+  function clearTestResult() {
+    testMessage.value = null;
+    testRelay.value = {};
+    testWarnings.value = [];
+    testRelayWarning.value = null;
+    testHint.value = null;
+  }
+
+  watch(isDirectMode, clearTestResult);
+
   /** A failed test arrives as an `IosTestError`; anything else (a transport failure) is just its text. */
   function asTestError(e: unknown): IosTestError {
     if (e && typeof e === "object" && typeof (e as IosTestError).message === "string") {
       const failure = e as Partial<IosTestError> & { message: string };
-      return { message: failure.message, kind: failure.kind ?? "other", warnings: failure.warnings ?? [] };
+      return { ...failure, kind: failure.kind ?? "other", warnings: failure.warnings ?? [] };
     }
     return { message: String(e), kind: "other", warnings: [] };
   }
 
   async function runTest() {
     testing.value = true;
-    testMessage.value = null;
-    testWarnings.value = [];
-    testRelayWarning.value = null;
-    testHint.value = null;
+    clearTestResult();
     const c = ios.value;
     // The service is read now: the form may change while the test runs.
     const service = broker.value;
+    const mode = c.mode ?? "broker";
     try {
       const result = await iosTest({
+        mode,
+        directHost: c.directHost ?? "",
+        directPort: c.directPort ?? 0,
         host: c.host,
         port: c.port,
         wsPort: c.wsPort,
@@ -496,19 +520,31 @@ export function useIosChannel() {
         password: c.password,
         relayUrl: c.relayUrl,
       });
+      if (mode !== (ios.value.mode ?? "broker")) return;
       testMessage.value = result.message;
       testWarnings.value = result.warnings ?? [];
       testRelayWarning.value = result.relayWarning?.trim() || null;
-      testError.value = false;
+      testRelay.value = { apns: result.apns, fcm: result.fcm };
+      testTone.value = "ok";
       // The gateway is about to connect with these settings: do not wait for the next poll to say so.
       refreshSoon();
     } catch (e) {
+      if (mode !== (ios.value.mode ?? "broker")) return;
       const failure = asTestError(e);
       testMessage.value = failure.message;
       testWarnings.value = failure.warnings;
       testRelayWarning.value = null;
-      testHint.value = isHintKind(failure.kind) ? { broker: service, kind: failure.kind } : null;
-      testError.value = true;
+      testHint.value = service !== "direct" && isHintKind(failure.kind) ? { broker: service, kind: failure.kind } : null;
+      testRelay.value = { apns: failure.apns, fcm: failure.fcm };
+      const noRelayNeeded = activePhones.value.length > 0 && activePhones.value.every(
+        phone =>
+          phone.pushTransport === "bg_mqtt" ||
+          phone.pushTransport === "unifiedpush_verified" ||
+          phone.pushTransport === "unifiedpush_unverified" ||
+          phone.pushTransport === "none",
+      );
+      const optionalRelay = failure.kind === "relay" && (noRelayNeeded || failure.fcm || failure.apns);
+      testTone.value = optionalRelay ? "warn" : "err";
     } finally {
       testing.value = false;
     }
@@ -568,6 +604,7 @@ export function useIosChannel() {
 
   return {
     ios,
+    isDirectMode,
     provider,
     broker,
     chooseBroker,
@@ -625,7 +662,8 @@ export function useIosChannel() {
     setLocalMacIcon,
     testing,
     testMessage,
-    testError,
+    testTone,
+    testRelay,
     testWarnings,
     testRelayWarning,
     testHint,

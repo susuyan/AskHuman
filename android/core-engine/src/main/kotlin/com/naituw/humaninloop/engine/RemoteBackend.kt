@@ -244,4 +244,16 @@ interface RemoteBackend {
     // Push & Traffic
     suspend fun updatePushToken(token: ByteArray?)
     suspend fun refreshTraffic()
+
+    /** Opens a localhost preview tunnel to [macId]. Direct path is preferred; [broker] uses MQTT. */
+    suspend fun openLocalPreview(macId: String, broker: Boolean = false): LocalPreviewChannel {
+        throw LocalPreviewException.Unsupported()
+    }
+
+    /** Registers an optional UnifiedPush endpoint. MQTT keepalive remains the default delivery path. */
+    suspend fun registerUnifiedPush(handle: String, p256dh: String, auth: String) = Unit
+
+    suspend fun unregisterUnifiedPush() = Unit
+
+    suspend fun ackUnifiedPushProbe(macId: String, probeNonce: String) = Unit
 }

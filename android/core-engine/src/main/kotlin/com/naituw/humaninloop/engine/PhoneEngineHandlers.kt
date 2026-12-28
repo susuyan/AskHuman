@@ -25,6 +25,7 @@ import com.naituw.humaninloop.protocol.AwayState
 import com.naituw.humaninloop.protocol.ConfirmAck
 import com.naituw.humaninloop.protocol.ConfirmDecide
 import com.naituw.humaninloop.protocol.DeviceIcon
+import com.naituw.humaninloop.protocol.DirectOffer
 import com.naituw.humaninloop.protocol.EnvelopeException
 import com.naituw.humaninloop.protocol.ErrorBody
 import com.naituw.humaninloop.protocol.FollowEvent
@@ -47,6 +48,9 @@ import com.naituw.humaninloop.protocol.MarksState
 import com.naituw.humaninloop.protocol.Ping
 import com.naituw.humaninloop.protocol.Plain
 import com.naituw.humaninloop.protocol.Pong
+import com.naituw.humaninloop.protocol.PreviewData
+import com.naituw.humaninloop.protocol.PreviewEnd
+import com.naituw.humaninloop.protocol.PreviewReady
 import com.naituw.humaninloop.protocol.ProjectTodos
 import com.naituw.humaninloop.protocol.PushState
 import com.naituw.humaninloop.protocol.RequestAck
@@ -113,7 +117,12 @@ import java.io.ByteArrayOutputStream
 
 // Inbound wire message dispatch and outbound domain operations for PhoneEngine.
 
-internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain, blobBytes: ByteArray?) {
+internal suspend fun PhoneEngine.dispatchMacMessage(
+    macId: String,
+    plain: Plain,
+    blobBytes: ByteArray?,
+    fromDirect: Boolean = false,
+) {
     try {
         when (plain.t) {
             HelloAck.TYPE -> onHelloAck(macId, plain.body(HelloAck.serializer(), HelloAck.TYPE))
@@ -125,10 +134,12 @@ internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain,
             Pong.TYPE -> Unit
             MacInfo.TYPE -> onMacInfo(macId, plain.body(MacInfo.serializer(), MacInfo.TYPE))
             Unpaired.TYPE -> removeMacLocally(macId, remote = true)
+            DirectOffer.TYPE -> handleDirectOffer(macId, plain.body(DirectOffer.serializer(), DirectOffer.TYPE))
             PushState.TYPE -> {
                 val ps = plain.body(PushState.serializer(), PushState.TYPE)
                 mutex.withLock {
                     macs[macId]?.pushStatus = ps.status
+                    ps.regGeneration?.let { macs[macId]?.pushGeneration = it }
                     publishLocked()
                 }
             }
@@ -191,6 +202,15 @@ internal suspend fun PhoneEngine.dispatchMacMessage(macId: String, plain: Plain,
             SessionHistory.TYPE -> onSessionHistory(macId, plain.body(SessionHistory.serializer(), SessionHistory.TYPE))
             HistoryExchange.TYPE -> onHistoryExchange(macId, plain.body(HistoryExchange.serializer(), HistoryExchange.TYPE))
 
+            PreviewReady.TYPE -> readyPage(macId, plain.body(PreviewReady.serializer(), PreviewReady.TYPE).id)
+            PreviewData.TYPE -> receivePage(
+                macId,
+                plain.body(PreviewData.serializer(), PreviewData.TYPE),
+                blobBytes,
+                fromBroker = !fromDirect,
+                wireBytes = blobBytes?.size ?: 0,
+            )
+            PreviewEnd.TYPE -> finishPage(macId, plain.body(PreviewEnd.serializer(), PreviewEnd.TYPE).id)
             AssetLink.TYPE -> onAssetLink(plain.body(AssetLink.serializer(), AssetLink.TYPE))
             AssetChunk.TYPE -> onAssetChunk(macId, plain.body(AssetChunk.serializer(), AssetChunk.TYPE), blobBytes)
             HtmlChunk.TYPE -> onHtmlChunk(macId, plain.body(HtmlChunk.serializer(), HtmlChunk.TYPE), blobBytes)
@@ -241,6 +261,7 @@ private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
         val nextName = if (ack.macName.isNotEmpty()) ack.macName else prevRecord.macName
         val nextIcon = DeviceIcon.fromWireValue(ack.macIcon)?.wireValue ?: prevRecord.macIcon
         rt.record = prevRecord.copy(macName = nextName, macIcon = nextIcon, caps = ack.caps)
+        rememberDirectEndpointLocked(macId, ack)
         val activating = rt === candidateRuntime
         if (activating) {
             if (!activateCandidateLocked(rt)) return
@@ -277,6 +298,8 @@ private suspend fun PhoneEngine.onHelloAck(macId: String, ack: HelloAck) {
             if (supportsTraffic) {
                 flushTrafficIfDue(macId, want = false)
             }
+            mutex.withLock { maybeStartDirectAccelLocked(macId) }
+            sendUnifiedPushRegister(macId)
         }
     }
 }

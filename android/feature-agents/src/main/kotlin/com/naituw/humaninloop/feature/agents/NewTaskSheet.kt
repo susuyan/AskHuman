@@ -426,7 +426,7 @@ private fun NewTaskFormContent(
     val authCancelledMsg = stringResource(R.string.agents_auth_cancelled)
     val authRequiredMsg = stringResource(R.string.agents_auth_required)
     val biometricTitle = stringResource(DesignR.string.new_task)
-    val biometricSubtitle = stringResource(DesignR.string.confirm_that_it_is_you_before_an_agent_is_started_75159a)
+    val biometricSubtitle = stringResource(DesignR.string.confirm_that_it_is_you_before_an_agent_is_started_5233de)
 
     val payload = if (selectedWorkspace != null && selectedAgent != null) {
         TaskDraft(
@@ -842,7 +842,7 @@ private fun NewTaskFormContent(
                         if (readyOpts.permissionMode == "yolo") {
                             AHCard(tint = colors.warning, padding = 10.dp) {
                                 Text(
-                                    text = stringResource(DesignR.string.your_mac_lets_new_tasks_skip_permission_prompts),
+                                    text = stringResource(DesignR.string.your_computer_lets_new_tasks_skip_permission_prompts),
                                     style = AskHumanTextStyles.caption2,
                                     color = colors.warningInk,
                                 )
@@ -920,7 +920,7 @@ private fun NewTaskFormContent(
                 .fillMaxWidth()
                 .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp),
         ) {
-            val macLabel = pinnedMac?.name ?: pinnedName.ifBlank { stringResource(DesignR.string.select_a_mac) }
+            val macLabel = pinnedMac?.name ?: pinnedName.ifBlank { stringResource(DesignR.string.select_a_computer) }
             val latestPromptText by rememberUpdatedState(promptText)
             val latestSelectedAgentKind by rememberUpdatedState(selectedAgentKind)
             val latestSelectedPermission by rememberUpdatedState(selectedPermission)
@@ -1571,7 +1571,7 @@ private fun AgentOptionSelector(
         Spacer(modifier = Modifier.height(8.dp))
         if (agents.isEmpty()) {
             Text(
-                text = stringResource(DesignR.string.no_agent_on_this_mac_is_ready_to_start_tasks),
+                text = stringResource(DesignR.string.no_agent_on_this_computer_is_ready_to_start_tasks),
                 style = AskHumanTextStyles.footnote,
                 color = colors.secondaryForeground,
             )
@@ -2634,7 +2634,7 @@ fun TaskProgressScreen(
 
             AHCard {
                 TaskStageRow(
-                    title = stringResource(DesignR.string.sent_to_your_mac),
+                    title = stringResource(DesignR.string.sent_to_your_computer),
                     done = created || (!sending && !task.canRetry),
                     active = sending && !created,
                     failed = false,
@@ -2673,7 +2673,7 @@ fun TaskProgressScreen(
                 Text(
                     session.retryErrors[task.id] ?: stringResource(
                         when {
-                            !online -> DesignR.string.mac_offline
+                            !online -> DesignR.string.computer_offline
                             created -> R.string.agents_task_match_unconfirmed
                             else -> R.string.agents_task_unconfirmed
                         },

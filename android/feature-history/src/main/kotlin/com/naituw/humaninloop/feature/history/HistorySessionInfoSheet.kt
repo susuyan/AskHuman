@@ -356,7 +356,7 @@ fun HistorySessionInfoSheet(
 
             // Expandable Title History card
             if (timelineFailed) {
-                Text(stringResource(DesignR.string.cant_reach_the_mac), color = colors.secondaryForeground)
+                Text(stringResource(DesignR.string.cant_reach_the_computer), color = colors.secondaryForeground)
             }
             if (timeline != null && timeline.hasHistory) {
                 val allRows = timeline.rows

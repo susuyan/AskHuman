@@ -1,16 +1,24 @@
 //! Agent collaboration actions share one identity check and one delivery gate.
 use super::{
-    agent_control, now_ms, AgentKind, AppConfig, Lang, RenderOutcome, RequestEntry, ServerState,
-    TaskRequest,
+    agent_control, now_ms, now_secs, AgentKind, AppConfig, Lang, RenderOutcome, RequestEntry,
+    ServerState, TaskRequest,
 };
 use crate::agents::collab::{
     supervision::{
-        format_inbox_pointer, ChildNotice, ClosedReason, NoticeKind, PointerItem, Session,
-        INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
+        format_inbox_pointer, ChildNotice, ClosedReason, NoticeKind, PointerItem, Routing, Session,
+        SupervisorNoticesCheckpoint, INBOX_TAG, MAX_REWORK_ROUNDS, REWORK_LIMIT,
     },
     ReplyQuestionAnswer,
 };
 use crate::agents::messenger::{DeliveryOutcome, EffectiveState, Transport};
+use crate::agents::{
+    collab::close_coord::{CloseTrigger, DispatchedGuard, ProbeGuard},
+    registry::{
+        AgentRecord, AgentRegistry, AgentState, LaunchProcessOwnership, OwnedRexBlock,
+        SupervisionSource,
+    },
+    result::TurnOutcome,
+};
 use crate::agents::{
     collab::{
         policy::resolve_target, ActivityStatus, CollabAction, CollabCaller, CollabRequest,
@@ -21,6 +29,10 @@ use crate::agents::{
     transcript_full::{self, TranscriptEvent},
 };
 use crate::config::{AgentCollaborationConfig, CollabPolicy};
+use crate::integrations::{
+    launch_ctrl,
+    terminal_close::{self, CloseOutcome, ClosePlan, CloseStage, ProbeVerdict},
+};
 use crate::models::{AskRequest, ChannelAction, ChannelResult, OutputFormat, QuestionAnswer};
 #[cfg(test)]
 use crate::models::{OptionItem, Question};
@@ -96,7 +108,7 @@ impl VerifiedCaller {
     }
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 fn same_executable(peer_exe: &str, daemon_exe: &str) -> bool {
     if crate::path_identity::equivalent(peer_exe, daemon_exe) {
         return true;
@@ -118,7 +130,7 @@ fn verify(state: &ServerState, c: &CollabCaller) -> Option<VerifiedCaller> {
     }
     let process = detect::inspect_process(c.pid)?;
     // The CLI and the MCP server are roles of the same executable as this daemon.
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if !same_executable(process.executable.as_deref()?, &state.exe_path) {
         return None;
     }
@@ -135,7 +147,7 @@ fn verify(state: &ServerState, c: &CollabCaller) -> Option<VerifiedCaller> {
                 && c.session_id.is_none()
                 && c.antigravity_candidates.is_empty() =>
         {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
                 let env = detect::process_env(c.pid)?;
                 if detect::detect_running_agent_from(&env).is_some()
@@ -170,7 +182,7 @@ fn verify(state: &ServerState, c: &CollabCaller) -> Option<VerifiedCaller> {
                 if active.next().is_some() {
                     return None;
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if detect::antigravity_session_candidate(&detect::process_env(c.pid)?).as_ref()
                     != Some(id)
                 {
@@ -200,6 +212,66 @@ fn verify(state: &ServerState, c: &CollabCaller) -> Option<VerifiedCaller> {
         session_id,
         title,
     })
+}
+
+#[cfg(any(windows, test))]
+fn authenticated_windows_gui_host(
+    pid: u32,
+    peer_exe: Option<&str>,
+    daemon_exe: &str,
+    ancestry: Option<detect::CollabAncestry>,
+    gui_host_pid: Option<u32>,
+) -> bool {
+    pid != 0
+        && ancestry.is_none()
+        && gui_host_pid == Some(pid)
+        && peer_exe.is_some_and(|exe| same_executable(exe, daemon_exe))
+}
+
+pub(super) fn authenticated_gui_peer(state: &ServerState, pid: u32) -> bool {
+    // Both the GUI host and a local human script must pass the same OS identity checks.
+    if matches!(
+        verify(
+            state,
+            &CollabCaller {
+                pid,
+                human_script_candidate: true,
+                ..Default::default()
+            }
+        ),
+        Some(VerifiedCaller::HumanScript)
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // Windows retains an exited login launcher's PID (wscript.exe) as the parent of
+        // `--gui-host`, truncating the Toolhelp walk. Authenticate that peer by executable
+        // identity plus kernel ownership of this instance's `gui-host` named pipe.
+        let peer_exe = detect::inspect_process(pid).and_then(|p| p.executable);
+        let ancestry = detect::collab_ancestry(pid);
+        let gui_host_pid = ancestry
+            .is_none()
+            .then(|| crate::ipc::transport::role_server_pid("gui-host").ok())
+            .flatten();
+        authenticated_windows_gui_host(
+            pid,
+            peer_exe.as_deref(),
+            &state.exe_path,
+            ancestry,
+            gui_host_pid,
+        )
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+pub(super) fn authenticated_close_peer(state: &ServerState, pid: u32) -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux")) && authenticated_gui_peer(state, pid)
+}
+
+pub(super) fn unauthenticated_close() -> Value {
+    json!({"ok":false,"code":"unauthenticatedCaller","reason":"CloseSession requires an authenticated local GUI or human peer"})
 }
 
 pub(super) fn record_ask(state: &ServerState, entry: &super::RequestEntry, status: ActivityStatus) {
@@ -258,6 +330,7 @@ fn status(state: &ServerState, r: &Value) -> Value {
     let q = quiescence(state, r);
     json!({"kind":r["kind"],"sessionId":r["sessionId"],"title":r["title"],"cwd":r["cwd"],
         "silent":r["silent"].as_bool().unwrap_or(false),
+        "spawnedByCollab":r["spawnedByCollab"].as_bool().unwrap_or(false),
         "parentSessionId":r["parentSessionId"],"parentKind":r["parentKind"],"spawnLabel":r["spawnLabel"],
         "spawnDepth":r["spawnDepth"].as_u64().unwrap_or(0),"supervisorSessionId":r["supervisorSessionId"],
         "supervisorKind":r["supervisorKind"],"placementLabel":r["placementLabel"],
@@ -276,6 +349,7 @@ fn list(
     limit: usize,
 ) -> Value {
     let title = title.map(|s| s.to_lowercase());
+    let source = rows;
     let mut rows: Vec<_> = rows
         .iter()
         .filter(|r| {
@@ -290,6 +364,38 @@ fn list(
         })
         .collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r["lastActivity"].as_u64()));
+    if all && tree {
+        // Spend the limit on complete paths so a retained child always has its ancestors.
+        let by_id: HashMap<_, _> = source.iter().map(|r| (key(r), r)).collect();
+        let mut kept = HashSet::new();
+        let mut tree_rows = Vec::new();
+        for row in rows {
+            let mut path = Vec::new();
+            let mut node = Some(row);
+            while let Some(r) = node {
+                if kept.contains(&key(r)) || path.len() > AgentRegistry::MAX_GRAPH_DEPTH {
+                    break;
+                }
+                path.push(r);
+                node = r["parentKind"]
+                    .as_str()
+                    .and_then(AgentKind::parse)
+                    .zip(r["parentSessionId"].as_str())
+                    .and_then(|k| by_id.get(&k).copied());
+            }
+            if tree_rows.len() + path.len() <= limit {
+                for r in path.into_iter().rev() {
+                    if kept.insert(key(r)) {
+                        tree_rows.push(r);
+                    }
+                }
+            }
+            if tree_rows.len() == limit {
+                break;
+            }
+        }
+        rows = tree_rows;
+    }
     let counts = state.registry.pending_inbox_counts();
     let sessions: Vec<_> = rows
         .into_iter()
@@ -1238,8 +1344,8 @@ async fn send(
         return Ok(error("waitingHuman"));
     }
     let target = format!("{}:{id}", kind.as_str());
-    let plan = messenger.can_send(&sender);
     if dry_run {
+        let plan = agent_control::plan_send_dry_run(&messenger, &sender, id).await;
         let can_deliver = plan.is_ok();
         return Ok(
             json!({"ok":true,"dryRun":true,"target":target,"sender":sender,"quiescence":q.as_str(),
@@ -1265,6 +1371,9 @@ async fn send(
         action: "send".into(),
         summary,
         outcome: "denied".into(),
+        consumed_at: None,
+        consumed_hook_event: None,
+        consumed_thread_id: None,
         transport: None,
         reason: None,
     };
@@ -1275,7 +1384,7 @@ async fn send(
             .map_err(|e| e.to_string())?;
         return Ok(denied_error(None));
     }
-    if let Err(code) = plan {
+    if let Err(code) = messenger.can_send(&request.sender) {
         return Ok(error(code));
     }
     if let Err(e) =
@@ -1334,11 +1443,19 @@ async fn send(
         let gate = state.agent_controls.send_gate.lock().await;
         let outcome =
             agent_control::deliver_agent_message(&state, &request, messenger.state, gate).await;
+        let hook_queued = matches!(outcome, DeliveryOutcome::HookQueued { .. });
         let mut result = agent_control::console_receipt(outcome, lang);
         let accepted = result["status"] == "accepted";
         result["ok"] = json!(accepted);
         result["operationId"] = json!(audit.id);
-        audit.at = now_ms();
+        audit.at = if hook_queued {
+            state
+                .interject
+                .take_enqueued_at(&request.operation_id)
+                .unwrap_or_else(now_ms)
+        } else {
+            now_ms()
+        };
         audit.outcome = result["status"].as_str().unwrap().into();
         audit.transport = result["delivery"]["transport"]
             .as_str()
@@ -1350,13 +1467,13 @@ async fn send(
                     .activity_timeline
                     .message(k, sid, "sent", target, &audit.summary, audit.at);
             }
-            state.activity_timeline.message(
+            state.activity_timeline.message_received(
                 kind,
                 &request.session_id,
-                "received",
                 audit.from_label.clone(),
                 &audit.summary,
                 audit.at,
+                &request.operation_id,
             );
             state.watch.notify.notify_one();
         } else {
@@ -1376,8 +1493,12 @@ async fn send(
 }
 
 #[derive(Default)]
-pub(super) struct PendingSpawns(HashMap<String, PendingSpawn>);
+pub(super) struct PendingSpawns(
+    HashMap<String, PendingSpawn>,
+    HashMap<Session, std::sync::Weak<tokio::sync::Mutex<()>>>,
+);
 
+#[derive(Clone)]
 struct PendingSpawn {
     agent: AgentKind,
     cwd: String,
@@ -1389,7 +1510,10 @@ struct PendingSpawn {
     supervisor: Option<(AgentKind, String)>,
     placement_label: Option<String>,
     created_at: Instant,
-    resolved_session: Option<(AgentKind, String)>,
+    keep_open: bool,
+    process_ownership: Option<LaunchProcessOwnership>,
+    rex: Option<OwnedRexBlock>,
+    resolved_session: Option<(AgentKind, String, u64)>,
 }
 
 impl PendingSpawns {
@@ -1433,6 +1557,7 @@ impl PendingSpawns {
             .values()
             .filter(|p| {
                 p.parent_session_id.as_deref() == Some(parent)
+                    && p.created_at.elapsed() < Self::TTL
                     && (p.resolved_session.is_none() || p.placement_label.is_none())
             })
             .count()
@@ -1440,21 +1565,34 @@ impl PendingSpawns {
 }
 
 impl PendingSpawn {
-    fn bind(&self, state: &ServerState, sid: &str) -> bool {
-        if let (Some(kind), Some(id)) = (self.parent_kind, self.parent_session_id.as_deref()) {
-            if !state.agents.set_spawn_lineage(
-                self.agent,
-                sid,
-                kind,
-                id,
-                self.spawn_label.as_deref(),
-                self.spawn_depth,
-                self.supervisor.as_ref().map(|(k, s)| (*k, s.as_str())),
-                self.placement_label.as_deref(),
-            ) {
-                return false;
-            }
+    fn bind(&self, state: &ServerState, sid: &str, generation: u64) -> bool {
+        // The wrapper binds before starting its child. A hook without the socket
+        // means it continued in degraded mode and must never arm a deadline.
+        let ownership = self.process_ownership.clone();
+        #[cfg(unix)]
+        let ownership = ownership.map(|mut owner| {
+            use std::os::unix::fs::FileTypeExt;
+            owner.ctrl_socket_path = owner.ctrl_socket_path.filter(|path| {
+                std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
+            });
+            owner
+        });
+        if !state.agents.bind_collab_spawn(
+            self.agent,
+            sid,
+            Some(generation),
+            self.parent_kind.zip(self.parent_session_id.clone()),
+            self.spawn_label.clone(),
+            self.spawn_depth,
+            self.supervisor.clone(),
+            self.placement_label.clone(),
+            self.keep_open,
+            ownership,
+            self.rex.clone(),
+        ) {
+            return false;
         }
+        arm_auto_close(state, self.agent, sid);
         if let Some(title) = self.title.as_deref() {
             let baseline = state.agents.cached_session_title(self.agent, sid);
             if crate::agents::session_titles::set_with_baseline(
@@ -1485,11 +1623,15 @@ pub(super) fn observe_spawn(state: &ServerState, id: &str, kind: AgentKind, sid:
     if p.agent != kind || p.resolved_session.is_some() {
         return false;
     }
+    let Some(generation) = state.agents.process_gen_of(kind, sid) else {
+        return false;
+    };
     let ready = p.placement_label.is_some();
-    if ready && !p.bind(state, sid) {
+    if ready && !p.bind(state, sid, generation) {
+        pending.0.remove(id);
         return false;
     }
-    p.resolved_session = Some((kind, sid.into()));
+    p.resolved_session = Some((kind, sid.into(), generation));
     ready
 }
 
@@ -1500,14 +1642,14 @@ fn guardrails(
     permission: SpawnPermission,
 ) -> Result<u8, &'static str> {
     let depth = parent_depth.saturating_add(1);
-    if depth > cfg.max_depth || depth >= 16 {
+    if depth > cfg.max_depth || usize::from(depth) >= AgentRegistry::MAX_GRAPH_DEPTH {
         return Err("maxDepthExceeded");
-    }
-    if children >= cfg.max_children_per_parent as usize {
-        return Err("maxChildrenExceeded");
     }
     if permission == SpawnPermission::Yolo && !cfg.allow_yolo_spawn {
         return Err("yoloNotAllowed");
+    }
+    if children >= cfg.max_children_per_parent as usize {
+        return Err("maxChildrenExceeded");
     }
     Ok(depth)
 }
@@ -1519,7 +1661,7 @@ async fn wait_for_spawn(state: &ServerState, id: &str) -> Option<String> {
             {
                 let pending = state.pending_spawns.lock().unwrap();
                 let p = pending.0.get(id)?;
-                if let Some((_, sid)) = &p.resolved_session {
+                if let Some((_, sid, _)) = &p.resolved_session {
                     return Some(sid.clone());
                 }
             }
@@ -1528,6 +1670,269 @@ async fn wait_for_spawn(state: &ServerState, id: &str) -> Option<String> {
     })
     .await
     .unwrap_or_default()
+}
+
+struct SpawnReservation {
+    state: Arc<ServerState>,
+    key: String,
+    committed: bool,
+}
+
+impl Drop for SpawnReservation {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.state
+                .pending_spawns
+                .lock()
+                .unwrap()
+                .0
+                .remove(&self.key);
+        }
+    }
+}
+
+fn pressure_candidates(state: &ServerState, parent: &Session) -> Vec<AgentRecord> {
+    let cfg = state.config.lock().unwrap();
+    let mut candidates: Vec<_> = state
+        .agents
+        .active_children_supervised_by(&parent.1)
+        .into_iter()
+        .filter(|r| {
+            r.supervisor_kind == Some(parent.0)
+                && r.parent_kind == Some(parent.0)
+                && r.parent_session_id.as_ref() == Some(&parent.1)
+                && auto_candidate(r, &cfg.agent_collaboration)
+        })
+        .collect();
+    candidates.sort_by_key(|r| {
+        (
+            r.approved_end.as_ref().and_then(|a| a.completed_at),
+            r.started_at,
+            r.seq,
+        )
+    });
+    candidates
+}
+
+fn reserve_slot(
+    state: &Arc<ServerState>,
+    key: &str,
+    entry: &PendingSpawn,
+    permission: SpawnPermission,
+) -> Result<SpawnReservation, &'static str> {
+    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut pending = state.pending_spawns.lock().unwrap();
+    pending.prune();
+    let cfg = state.config.lock().unwrap();
+    let rules = &cfg.agent_collaboration;
+    if !rules.enabled {
+        return Err("agentCollaborationDisabled");
+    }
+    if close_blocked(state) {
+        return Err("daemonDraining");
+    }
+    if pending.0.len() >= 128
+        && !pending
+            .0
+            .values()
+            .any(|p| p.resolved_session.is_some() && p.placement_label.is_some())
+    {
+        return Err("tooManyPendingSpawns");
+    }
+    let mut entry = entry.clone();
+    if let Some((kind, id)) = entry.parent_kind.zip(entry.parent_session_id.as_deref()) {
+        if !state.agents.has_active_session(kind, id) {
+            return Err("supervisorNotActive");
+        }
+        if state.close_coord.is_dispatched(kind, id) {
+            return Err("sessionClosing");
+        }
+        entry.spawn_depth = guardrails(
+            rules,
+            state.agents.spawn_depth_of(id),
+            state.agents.active_children_count(id) + pending.count(id),
+            permission,
+        )?;
+        state.close_coord.invalidate_probe(kind, id);
+    }
+    pending.reserve(key.into(), entry)?;
+    Ok(SpawnReservation {
+        state: state.clone(),
+        key: key.into(),
+        committed: false,
+    })
+}
+
+async fn reserve_with_pressure<F: std::future::Future<Output = bool>>(
+    state: &Arc<ServerState>,
+    key: &str,
+    entry: &PendingSpawn,
+    permission: SpawnPermission,
+    reclaim: impl Fn(AgentRecord) -> F,
+) -> Result<SpawnReservation, &'static str> {
+    let reserve = || reserve_slot(state, key, entry, permission);
+    let Some(parent) = entry.parent_kind.zip(entry.parent_session_id.clone()) else {
+        return reserve();
+    };
+    // Serialize quota decisions for this parent only. A competing launch sees the reservation
+    // as soon as the reclaimed slot is occupied, before the terminal opens.
+    let gate = {
+        let mut pending = state.pending_spawns.lock().unwrap();
+        pending.1.retain(|_, gate| gate.strong_count() != 0);
+        let weak = pending.1.entry(parent.clone()).or_default();
+        let gate = weak.upgrade().unwrap_or_default();
+        *weak = Arc::downgrade(&gate);
+        gate
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let _quota = gate.lock().await;
+        match reserve() {
+            Err("maxChildrenExceeded") => {}
+            other => return other,
+        }
+        for candidate in pressure_candidates(state, &parent) {
+            reclaim(candidate).await;
+            match reserve() {
+                Err("maxChildrenExceeded") => {}
+                other => return other,
+            }
+        }
+        Err("maxChildrenExceeded")
+    })
+    .await
+    .unwrap_or(Err("maxChildrenExceeded"))
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn layout_candidates(
+    state: &ServerState,
+    parent: &Session,
+    window: &crate::integrations::terminal_placement::ParentRexWindow,
+    layers: &crate::integrations::terminal_placement::WindowLayerSnapshot,
+) -> Vec<AgentRecord> {
+    let mut candidates = pressure_candidates(state, parent);
+    candidates.retain(|r| {
+        r.owned_rex_block.as_ref().is_some_and(|b| {
+            b.server == window.server
+                && b.session_id == window.session_id
+                && b.window_id == window.window_id
+                && b.block_id != window.parent_block_id
+                && (layers.floating_children.contains(&b.block_id)
+                    || layers.tiled_children.contains(&b.block_id))
+        })
+    });
+    candidates.sort_by_key(|r| {
+        !layers
+            .floating_children
+            .contains(&r.owned_rex_block.as_ref().unwrap().block_id)
+    });
+    candidates
+}
+
+#[cfg(target_os = "macos")]
+async fn prepare_window(
+    state: &Arc<ServerState>,
+    parent: Option<Session>,
+    prepared: &super::task_launch::PreparedSpawn,
+) -> Option<super::task_launch::WindowPlacement> {
+    use crate::integrations::terminal_placement as placement;
+    let request = &prepared.spawn.request;
+    if prepared.record.is_none()
+        || request.parent_terminal.as_deref() != Some("rex")
+        || request.mode != crate::config::RexPlacementMode::Auto
+    {
+        return None;
+    }
+    let parent = parent?;
+    let pid = request.parent_pid?;
+    let window = tokio::task::spawn_blocking(move || placement::discover_parent_rex_window(pid))
+        .await
+        .ok()?
+        .ok()?;
+    let guard = placement::rex_window_lock(&window.key()).lock_owned().await;
+    let persisted: Vec<_> = state
+        .agents
+        .owned_rex_blocks_in_window(
+            window.server.as_deref(),
+            &window.session_id,
+            &window.window_id,
+        )
+        .into_iter()
+        .map(|(_, _, b)| b.block_id)
+        .collect();
+    let inspect = || {
+        let window = window.clone();
+        let persisted = persisted.clone();
+        tokio::task::spawn_blocking(move || placement::inspect_window_children(&window, &persisted))
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(8), async {
+        let Ok(Ok(mut layers)) = inspect().await else {
+            return;
+        };
+        for candidate in layout_candidates(state, &parent, &window, &layers) {
+            if !placement::needs_pressure_reclaim(&layers) {
+                break;
+            }
+            if run_auto_close_for_session(state, candidate, CloseTrigger::PressureLayout).await {
+                let Ok(Ok(updated)) = inspect().await else {
+                    break;
+                };
+                layers = updated;
+            }
+        }
+    })
+    .await;
+    Some(super::task_launch::WindowPlacement {
+        window,
+        persisted,
+        _guard: guard,
+    })
+}
+
+async fn place_and_bind(
+    mut reservation: SpawnReservation,
+    prepared: super::task_launch::PreparedSpawn,
+    window: Option<super::task_launch::WindowPlacement>,
+) -> Result<super::task_launch::SpawnStarted, String> {
+    let state = &reservation.state;
+    let started = super::task_launch::start_collab_spawn(
+        state,
+        prepared,
+        &mut reservation.key,
+        window.as_ref(),
+    )
+    .await?;
+    let bound = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let mut pending = state.pending_spawns.lock().unwrap();
+        let p = pending.0.get_mut(&reservation.key).ok_or("spawnExpired")?;
+        p.placement_label = Some(started.placement_label.clone());
+        p.keep_open = started.keep_open;
+        p.process_ownership.clone_from(&started.process_ownership);
+        p.rex.clone_from(&started.rex);
+        if let Some(sid) = &started.session_id {
+            let generation = state
+                .agents
+                .process_gen_of(p.agent, sid)
+                .ok_or("sessionChanged")?;
+            p.resolved_session = Some((p.agent, sid.clone(), generation));
+        }
+        if let Some((_, sid, generation)) = &p.resolved_session {
+            if !p.bind(state, sid, *generation) {
+                return Err("lineageConflict".into());
+            }
+            true
+        } else {
+            false
+        }
+    };
+    reservation.committed = started.launch_id.is_some();
+    drop(window);
+    if bound {
+        state.agents.persist();
+        notify(state);
+    }
+    Ok(started)
 }
 
 async fn spawn(
@@ -1574,21 +1979,14 @@ async fn spawn(
     let title = title.as_deref().and_then(clean_title).map(|t| t.text);
     let label = label.as_deref().and_then(clean_title).map(|t| t.text);
     let rules = &cfg.agent_collaboration;
-    let check = |pending: &mut PendingSpawns| {
-        pending.prune();
-        match parent {
-            Some((_, id)) => guardrails(
-                rules,
-                state.agents.spawn_depth_of(id),
-                state.agents.active_children_count(id) + pending.count(id),
-                permission,
-            ),
-            None => Ok(0),
+    let depth = if let Some((_, id)) = parent {
+        match guardrails(rules, state.agents.spawn_depth_of(id), 0, permission) {
+            Ok(depth) => depth,
+            Err(code) => return Ok(error(code)),
         }
+    } else {
+        0
     };
-    if let Err(code) = check(&mut state.pending_spawns.lock().unwrap()) {
-        return Ok(error(code));
-    }
     let mut audit = PeerAuditEntry {
         id: uuid::Uuid::new_v4().to_string(),
         at: now_ms(),
@@ -1610,6 +2008,9 @@ async fn spawn(
             task.chars().take(240).collect::<String>()
         ),
         outcome: "denied".into(),
+        consumed_at: None,
+        consumed_hook_event: None,
+        consumed_thread_id: None,
         transport: None,
         reason: None,
     };
@@ -1657,7 +2058,7 @@ async fn spawn(
         return Ok(denied_error(decision.reason.as_deref()));
     }
     let supervisor = parent.filter(|_| !detached);
-    let parent_pid = parent.and_then(|(k, id)| state.agents.pid_of(k, id));
+    let parent_pid = parent.and_then(|(k, id)| state.agents.live_pid_of(k, id));
     let request = SpawnPlacementRequest {
         parent_pid,
         parent_terminal: parent_pid
@@ -1667,32 +2068,22 @@ async fn spawn(
         keep_open,
         label: label.clone().or_else(|| title.clone()),
     };
-    // Recheck and reserve together after the potentially long authorization.
-    let depth = {
-        let mut pending = state.pending_spawns.lock().unwrap();
-        let depth = match check(&mut pending) {
-            Ok(d) => d,
-            Err(code) => return Ok(error(code)),
-        };
-        let entry = PendingSpawn {
-            agent,
-            cwd: cwd.clone(),
-            parent_kind: from_kind,
-            parent_session_id: parent_id.clone(),
-            spawn_label: label.clone(),
-            title: title.clone(),
-            spawn_depth: depth,
-            supervisor: supervisor.map(|(k, s)| (k, s.into())),
-            placement_label: None,
-            created_at: Instant::now(),
-            resolved_session: None,
-        };
-        if let Err(code) = pending.reserve(audit.id.clone(), entry) {
-            return Ok(error(code));
-        }
-        depth
+    let entry = PendingSpawn {
+        agent,
+        cwd: cwd.clone(),
+        parent_kind: from_kind,
+        parent_session_id: parent_id.clone(),
+        spawn_label: label.clone(),
+        title: title.clone(),
+        spawn_depth: depth,
+        supervisor: supervisor.map(|(k, s)| (k, s.into())),
+        placement_label: None,
+        keep_open,
+        process_ownership: None,
+        rex: None,
+        created_at: Instant::now(),
+        resolved_session: None,
     };
-    let mut key = audit.id.clone();
     let launch = super::task_launch::CollabSpawn {
         agent,
         task,
@@ -1705,44 +2096,41 @@ async fn spawn(
         request,
         lang,
     };
-    let mut started = match super::task_launch::start_collab_spawn(state, launch, &mut key).await {
+    let prepared = super::task_launch::prepare_collab_spawn(launch).await;
+    let started = match prepared {
+        Err(reason) => Err(reason),
+        Ok(prepared) => {
+            let reservation =
+                match reserve_with_pressure(state, &audit.id, &entry, permission, |candidate| {
+                    run_auto_close_for_session(state, candidate, CloseTrigger::PressureQuota)
+                })
+                .await
+                {
+                    Ok(slot) => slot,
+                    Err(code) => return Ok(error(code)),
+                };
+            #[cfg(target_os = "macos")]
+            let window = prepare_window(state, caller.session(), &prepared).await;
+            #[cfg(not(target_os = "macos"))]
+            let window = None;
+            tokio::spawn(place_and_bind(reservation, prepared, window))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+    };
+    let mut started = match started {
         Ok(started) => started,
         Err(reason) => {
-            state.pending_spawns.lock().unwrap().0.remove(&key);
             audit.outcome = "failed".into();
             state
                 .collab_audit
                 .append(audit)
                 .map_err(|e| e.to_string())?;
-            return Ok(json!({"ok":false,"code":"spawnFailed","reason":reason}));
+            return Ok(
+                json!({"ok":false,"code":if reason=="lineageConflict" {"lineageConflict"} else {"spawnFailed"},"reason":reason}),
+            );
         }
     };
-    let bound = {
-        let mut pending = state.pending_spawns.lock().unwrap();
-        let p = pending.0.get_mut(&key).ok_or("spawnExpired")?;
-        p.placement_label = Some(started.placement_label.clone());
-        if let Some(sid) = &started.session_id {
-            p.resolved_session = Some((agent, sid.clone()));
-        }
-        let bound = if let Some((_, sid)) = &p.resolved_session {
-            if !p.bind(state, sid) {
-                pending.0.remove(&key);
-                return Ok(error("lineageConflict"));
-            }
-            true
-        } else {
-            false
-        };
-        if started.launch_id.is_none() {
-            pending.0.remove(&key);
-        }
-        bound
-    };
-    if bound {
-        state.agents.persist();
-        super::broadcast_agents_state(state);
-        state.collab_notify.notify_waiters();
-    }
     if let Some(id) = &started.launch_id {
         started.session_id = wait_for_spawn(state, id).await;
     }
@@ -1790,7 +2178,11 @@ pub(super) async fn handle(
 ) -> Result<Value, String> {
     let cfg = AppConfig::load_without_secrets();
     if !cfg.agent_collaboration.enabled {
-        state.config.lock().unwrap().agent_collaboration.enabled = false;
+        let previous = std::mem::replace(
+            &mut state.config.lock().unwrap().agent_collaboration,
+            cfg.agent_collaboration.clone(),
+        );
+        reconcile_schedules(state, &previous, &cfg.agent_collaboration);
         promote_all_supervised_to_human(state);
         return Ok(error("agentCollaborationDisabled"));
     }
@@ -1837,7 +2229,7 @@ pub(super) async fn handle(
                     *all,
                     *tree,
                     title.clone(),
-                    limit.unwrap_or(50),
+                    limit.unwrap_or(if *all && *tree { 100 } else { 50 }),
                 )),
                 CollabAction::Read {
                     target,
@@ -1861,6 +2253,21 @@ pub(super) async fn handle(
                         Ok(detach(state, &caller, child))
                     }
                 }
+                CollabAction::Close { target, force } => match resolve_target(rows, target) {
+                    Ok(row) => {
+                        let (kind, id) = key(row);
+                        Ok(explicit_close(
+                            state,
+                            &caller,
+                            kind,
+                            id,
+                            *force,
+                            row["processGen"].as_u64(),
+                        )
+                        .await)
+                    }
+                    Err(e) => Ok(e),
+                },
                 CollabAction::Send { target, .. } => match resolve_target(rows, target) {
                     Ok(r) => send(state, &cfg, &caller, r, action).await,
                     Err(e) => Ok(e),
@@ -1951,11 +2358,13 @@ pub(super) fn register_ask(
         task_supervisor(state, &task)
     };
     let mut note = None;
+    let mut saved_gen = None;
     if restoring {
         // A previously human-visible request stays human-visible, including after an override.
         let saved = recovery.as_ref().unwrap().load::<Value>("supervision")?;
         if let Some(saved) = saved {
             note = saved["note"].as_str().map(str::to_owned);
+            saved_gen = saved["processGen"].as_u64().zip(saved["turnGen"].as_u64());
             if saved["human"] == true {
                 supervisor = None;
             }
@@ -1964,6 +2373,9 @@ pub(super) fn register_ask(
         }
     }
     if let Some(child) = task_session(&task) {
+        if !task.r#async {
+            revoke_approval(state, child.0, &child.1);
+        }
         if let Some(sup) = &supervisor {
             if let Some(reason) = store.guard(&child, task.whats_next, &state.activity_timeline) {
                 note = Some(format!("[AskHuman · {}] {reason}", supervisor_label(sup)));
@@ -1973,7 +2385,8 @@ pub(super) fn register_ask(
             && active_supervisor(state, &child).is_none()
         {
             state.agents.clear_supervisor(child.0, &child.1);
-            store.forget(&child);
+            let requests = state.registry.supervised_for_child(child.0, &child.1);
+            store.forget(&child, requests.iter().map(|e| e.request_id.as_str()));
             state.agents.persist();
         }
     }
@@ -1992,10 +2405,26 @@ pub(super) fn register_ask(
     if let Some(note) = note {
         entry.present_escalation(note);
     }
+    let request_gen = if supervised {
+        if restoring {
+            saved_gen
+        } else {
+            let (kind, id) = child_of(&entry);
+            state
+                .agents
+                .active_record(kind, &id)
+                .map(|rec| (rec.process_gen, rec.turn_gen))
+        }
+    } else {
+        None
+    };
     if supervised || entry.escalation_note.lock().unwrap().is_some() {
-        save_route(&entry, !supervised);
+        save_route(&entry, !supervised, request_gen);
     }
     if supervised {
+        if let Some((process_gen, turn_gen)) = request_gen {
+            store.record_request_gen(&entry.request_id, process_gen, turn_gen);
+        }
         let weak = Arc::downgrade(state);
         let _ = entry.on_remove.set(Box::new(move |entry| {
             if let Some(state) = weak.upgrade() {
@@ -2006,19 +2435,114 @@ pub(super) fn register_ask(
     Ok(Registration::Created((entry, rx, supervised)))
 }
 
-fn save_route(entry: &RequestEntry, human: bool) {
+fn save_route(entry: &RequestEntry, human: bool, request_gen: Option<(u64, u64)>) {
     if let Some(context) = &entry.request().recovery {
-        if let Err(e) = context.save(
-            "supervision",
-            &json!({"human": human, "note": *entry.escalation_note.lock().unwrap()}),
-        ) {
+        let mut payload = json!({"human": human, "note": *entry.escalation_note.lock().unwrap()});
+        if let Some((process_gen, turn_gen)) = request_gen {
+            payload["processGen"] = json!(process_gen);
+            payload["turnGen"] = json!(turn_gen);
+        }
+        if let Err(e) = context.save("supervision", &payload) {
             super::log(&format!("cannot checkpoint supervision route: {e}"));
         }
     }
 }
 
-pub(super) fn announce_request(state: &Arc<ServerState>, entry: &RequestEntry, restore: bool) {
+pub(super) fn freeze_wakes(state: &ServerState) {
+    state
+        .collab_supervision
+        .routing
+        .lock()
+        .unwrap()
+        .wakes_frozen = true;
+}
+
+pub(super) fn unfreeze_wakes(state: &ServerState) {
+    state
+        .collab_supervision
+        .routing
+        .lock()
+        .unwrap()
+        .wakes_frozen = false;
+}
+
+pub(super) fn wakes_settled(state: &ServerState) -> bool {
+    state
+        .collab_supervision
+        .routing
+        .lock()
+        .unwrap()
+        .in_flight
+        .is_empty()
+}
+
+pub(super) fn pending_pointers(state: &ServerState) -> HashSet<String> {
     let _routing = state.collab_supervision.routing.lock().unwrap();
+    state
+        .interject
+        .queued_sessions()
+        .into_iter()
+        .filter(|sid| state.interject.has_tagged_notice(sid, INBOX_TAG))
+        .collect()
+}
+
+pub(super) fn checkpoint_notices(state: &ServerState) -> Vec<SupervisorNoticesCheckpoint> {
+    let store = &state.collab_supervision;
+    let _routing = store.routing.lock().unwrap();
+    let mut saved = store.checkpoint_notices();
+    saved.retain(|entry| {
+        state
+            .agents
+            .has_active_session(entry.kind, &entry.session_id)
+    });
+    saved
+}
+
+pub(super) fn restore_notices(state: &ServerState, saved: Vec<SupervisorNoticesCheckpoint>) {
+    let store = &state.collab_supervision;
+    let _routing = store.routing.lock().unwrap();
+    store.restore_notices(saved, |kind, sid| {
+        state.agents.has_active_session(kind, sid)
+    });
+}
+
+pub(super) struct DeferredPointers<'a>(&'a std::sync::Mutex<Routing>, u64);
+
+impl DeferredPointers<'_> {
+    pub(super) fn start_gen(&self) -> u64 {
+        self.1
+    }
+}
+
+impl Drop for DeferredPointers<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().defer_restore_pointers = false;
+    }
+}
+
+pub(super) fn defer_restore_pointers(state: &ServerState) -> DeferredPointers<'_> {
+    let lock = &state.collab_supervision.routing;
+    let mut routing = lock.lock().unwrap();
+    routing.defer_restore_pointers = true;
+    let start_gen = routing.seq;
+    DeferredPointers(lock, start_gen)
+}
+
+pub(super) fn finish_restore_handoff(
+    state: &Arc<ServerState>,
+    mut pending: HashSet<String>,
+    start_gen: u64,
+) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    for sup in state.agents.listed_sessions() {
+        if pending.remove(&sup.1) && !routing.consumed_since(&sup, start_gen) {
+            deliver_pointer(state, &mut routing, &sup);
+        }
+    }
+}
+
+pub(super) fn announce_request(state: &Arc<ServerState>, entry: &RequestEntry, restore: bool) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let supervisor = entry.supervised_by.lock().unwrap().clone();
     let Some(sup) = supervisor else { return };
     if restore {
@@ -2027,8 +2551,8 @@ pub(super) fn announce_request(state: &Arc<ServerState>, entry: &RequestEntry, r
         }
     }
     entry.coordinator.mark_surfaces_settled();
-    if !entry.coordinator.is_finalizing() {
-        deliver_pointer(state, &sup);
+    if !entry.coordinator.is_finalizing() && !(restore && routing.defer_restore_pointers) {
+        deliver_pointer(state, &mut routing, &sup);
     }
     notify(state);
 }
@@ -2043,7 +2567,7 @@ fn terminal_reason(entry: &RequestEntry) -> ClosedReason {
 
 fn finish_supervised(state: &Arc<ServerState>, entry: &RequestEntry) {
     let store = &state.collab_supervision;
-    let _routing = store.routing.lock().unwrap();
+    let mut routing = store.routing.lock().unwrap();
     let supervisor = entry.supervised_by.lock().unwrap().take();
     if let Some(sup) = supervisor {
         let reason = terminal_reason(entry);
@@ -2052,7 +2576,7 @@ fn finish_supervised(state: &Arc<ServerState>, entry: &RequestEntry) {
             store.clear_child_notices(child.0, &child.1, None);
         }
         store.close(&entry.request_id, reason);
-        reconcile_supervisor_pointer(state, &sup);
+        reconcile_supervisor_pointer(state, &mut routing, &sup);
     }
     notify(state);
 }
@@ -2106,10 +2630,15 @@ fn pointer_items(state: &ServerState, sup: &Session) -> Vec<PointerItem> {
     items
 }
 
-fn reconcile_supervisor_pointer(state: &ServerState, sup: &Session) {
+fn remove_pointer(state: &ServerState, routing: &mut Routing, sup: &Session) {
+    routing.consumed(sup);
+    state.interject.remove_tagged_notice(&sup.1, INBOX_TAG);
+}
+
+fn reconcile_supervisor_pointer(state: &ServerState, routing: &mut Routing, sup: &Session) {
     let items = pointer_items(state, sup);
     if items.is_empty() {
-        state.interject.remove_tagged_notice(&sup.1, INBOX_TAG);
+        remove_pointer(state, routing, sup);
     } else {
         state
             .interject
@@ -2117,10 +2646,10 @@ fn reconcile_supervisor_pointer(state: &ServerState, sup: &Session) {
     }
 }
 
-fn queue_pointer(state: &ServerState, sup: &Session) -> bool {
+fn queue_pointer(state: &ServerState, sup: &Session) -> Option<usize> {
     let items = pointer_items(state, sup);
     if items.is_empty() {
-        return false;
+        return None;
     }
     let sender = Sender::SystemNotice {
         code: format!("tagged/{INBOX_TAG}"),
@@ -2130,6 +2659,7 @@ fn queue_pointer(state: &ServerState, sup: &Session) -> bool {
         Transport::hook(sup.0).send_hook(&request, &state.interject),
         Some(DeliveryOutcome::HookQueued { .. })
     )
+    .then_some(items.len())
 }
 
 pub(super) fn restore_failed_delivery(
@@ -2149,58 +2679,227 @@ pub(super) fn restore_failed_delivery(
     }
 }
 
-fn deliver_pointer(state: &Arc<ServerState>, sup: &Session) {
-    if queue_pointer(state, sup) {
-        wake_if_idle(state, sup);
+pub(super) fn hook_consumed(
+    state: &ServerState,
+    kind: AgentKind,
+    id: &str,
+    mut delivery: crate::agents::interject::InterjectDelivery,
+) {
+    if !delivery.exclude_notice(INBOX_TAG) {
+        return;
+    }
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    if !state.interject.has_tagged_notice(id, INBOX_TAG) {
+        routing.consumed(&(kind, id.to_owned()));
     }
 }
 
-fn wake_if_idle(state: &Arc<ServerState>, sup: &Session) {
-    if state.registry.waiting_for_session(&sup.1) || state.agents.session_working(sup.0, &sup.1) {
+fn deliver_pointer(state: &Arc<ServerState>, routing: &mut Routing, sup: &Session) {
+    let Some(items) = queue_pointer(state, sup) else {
+        return;
+    };
+    routing.enqueued(sup);
+    match wake_eligibility(state, sup) {
+        Ok(_) => start_wake(state, routing, sup, "enqueue"),
+        Err(reason) => super::log(&format!(
+            "collab wake: trigger=enqueue sup={}:{} items={items} skipped={reason}",
+            sup.0.as_str(),
+            short_id(&sup.1)
+        )),
+    }
+}
+
+fn wake_eligibility(state: &ServerState, sup: &Session) -> Result<EffectiveState, &'static str> {
+    if !state.agents.has_active_session(sup.0, &sup.1) {
+        return Err("inactive");
+    }
+    // Only GUI snapshots add waitingRequestId. Use the same precedence as effective_state.
+    if state.registry.waiting_for_session(&sup.1) {
+        return Err("waitingHuman");
+    }
+    let blocker = if sup.0 == AgentKind::Antigravity {
+        state.antigravity_trees.parking_blocker(&sup.1)
+    } else {
+        Some("working")
+    };
+    match blocker {
+        None => Ok(EffectiveState::Parked),
+        Some(reason) if state.agents.session_working(sup.0, &sup.1) => Err(reason),
+        Some(_) => Ok(EffectiveState::Idle),
+    }
+}
+
+fn wake_state(state: &ServerState, sup: &Session) -> Option<EffectiveState> {
+    wake_eligibility(state, sup).ok()
+}
+
+fn wake_if_idle(
+    state: &Arc<ServerState>,
+    routing: &mut Routing,
+    sup: &Session,
+    trigger: &'static str,
+) {
+    if state.interject.has_tagged_notice(&sup.1, INBOX_TAG) && wake_state(state, sup).is_some() {
+        start_wake(state, routing, sup, trigger);
+    }
+}
+
+fn start_wake(
+    state: &Arc<ServerState>,
+    routing: &mut Routing,
+    sup: &Session,
+    trigger: &'static str,
+) {
+    if routing.wakes_frozen {
         return;
     }
-    // Working sessions use the coalescible hook tier. Idle wakes must carry a real Agent
-    // identity, as ordinary system notices are never permitted to start a turn.
+    if let Some(retry) = routing.retries.get_mut(sup) {
+        let now = Instant::now();
+        if matches!(trigger, "retry" | "enqueue") && now < retry.next_at {
+            return;
+        }
+        retry.waiting_control = false;
+        retry.next_at = now;
+    }
+    if !routing.in_flight.insert(sup.clone()) {
+        return;
+    }
     let state = state.clone();
     let sup = sup.clone();
     tokio::spawn(async move {
-        let Some(result) = deliver_idle_wake(&state, &sup).await else {
+        let result = deliver_idle_wake(&state, &sup).await;
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        routing.in_flight.remove(&sup);
+        let Some((wake, outcome)) = result else {
+            if !state.interject.has_tagged_notice(&sup.1, INBOX_TAG) {
+                routing.retries.remove(&sup);
+            }
             return;
         };
-        if let DeliveryOutcome::Rejected { reason } = result {
-            if reason != "terminalLeftover" {
-                let _routing = state.collab_supervision.routing.lock().unwrap();
-                if state.agents.has_active_session(sup.0, &sup.1) {
-                    queue_pointer(&state, &sup);
-                }
-            }
-        }
+        let retry = finish_wake(&state, &mut routing, &sup, wake.removed_gen, &outcome);
+        drop(routing);
+        let outcome = match outcome {
+            DeliveryOutcome::Delivered { transport, .. } => format!("delivered({transport})"),
+            DeliveryOutcome::NativeQueued { transport, .. } => format!("nativeQueued({transport})"),
+            DeliveryOutcome::Unknown { transport, .. } => format!("unknown({transport})"),
+            DeliveryOutcome::Rejected { reason } => format!("rejected({reason})"),
+            DeliveryOutcome::HookQueued { .. } => "hookQueued".into(),
+        };
+        super::log(&format!(
+            "collab wake: trigger={trigger} sup={}:{} state={:?} items={} outcome={outcome}{retry}",
+            sup.0.as_str(),
+            short_id(&sup.1),
+            wake.expected,
+            wake.items
+        ));
         notify(&state);
     });
 }
 
-async fn deliver_idle_wake(state: &Arc<ServerState>, sup: &Session) -> Option<DeliveryOutcome> {
+fn finish_wake(
+    state: &ServerState,
+    routing: &mut Routing,
+    sup: &Session,
+    removed_gen: u64,
+    outcome: &DeliveryOutcome,
+) -> String {
+    // Only a definite non-submission can put the tagged pointer back.
+    if let DeliveryOutcome::Rejected { reason } = outcome {
+        if reason != "terminalLeftover"
+            && !routing.consumed_since(sup, removed_gen)
+            && state.agents.has_active_session(sup.0, &sup.1)
+            && queue_pointer(state, sup).is_some()
+        {
+            let waiting_control = reason == "controlStarting";
+            let delay = routing.retry(sup, waiting_control);
+            return if waiting_control {
+                " retry=waitControl".into()
+            } else {
+                format!(" retryIn={}s", delay.as_secs())
+            };
+        }
+    }
+    routing.retries.remove(sup);
+    String::new()
+}
+
+/// Wake an Antigravity supervisor that just parked on background tasks with a queued inbox notice.
+pub(super) fn wake_if_parked(state: &Arc<ServerState>, id: &str, trigger: &'static str) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    if state.interject.has_tagged_notice(id, INBOX_TAG) {
+        let sup = (AgentKind::Antigravity, id.to_owned());
+        if wake_state(state, &sup) == Some(EffectiveState::Parked) {
+            start_wake(state, &mut routing, &sup, trigger);
+        }
+    }
+}
+
+pub(super) fn control_operation_finished(state: &Arc<ServerState>, kind: AgentKind, sid: &str) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    let sup = (kind, sid.to_owned());
+    if let Some(retry) = routing.retries.get_mut(&sup).filter(|r| r.waiting_control) {
+        retry.waiting_control = false;
+        retry.next_at = Instant::now();
+        wake_if_idle(state, &mut routing, &sup, "controlFinished");
+    }
+}
+
+pub(super) fn sweep_pending_wakes(state: &Arc<ServerState>) {
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    for sup in state.agents.listed_sessions() {
+        let trigger = if routing.retries.contains_key(&sup) {
+            "retry"
+        } else {
+            "sweep"
+        };
+        wake_if_idle(state, &mut routing, &sup, trigger);
+    }
+}
+
+struct InboxWake {
+    expected: EffectiveState,
+    items: usize,
+    removed_gen: u64,
+    request: MessageRequest,
+}
+
+fn take_wake(state: &ServerState, sup: &Session) -> Option<InboxWake> {
+    let routing = state.collab_supervision.routing.lock().unwrap();
+    if routing.wakes_frozen {
+        return None;
+    }
+    let expected = wake_state(state, sup)?;
+    if !state.interject.remove_tagged_notice(&sup.1, INBOX_TAG) {
+        return None;
+    }
+    let items = pointer_items(state, sup);
+    let first = items.first()?;
+    let sender = Sender::Agent {
+        from_kind: first.child.0,
+        from_session_id: first.child.1.clone(),
+        from_title: first.title.clone(),
+    };
+    let mut request =
+        MessageRequest::new(sup.0, &sup.1, sender, &format_inbox_pointer(&items), vec![]);
+    request.allow_hook = false;
+    Some(InboxWake {
+        expected,
+        items: items.len(),
+        removed_gen: routing.seq,
+        request,
+    })
+}
+
+async fn deliver_idle_wake(
+    state: &Arc<ServerState>,
+    sup: &Session,
+) -> Option<(InboxWake, DeliveryOutcome)> {
     // Leave the pointer revocable while another send owns the gate.
     let gate = state.agent_controls.send_gate.lock().await;
-    let request = {
-        let _routing = state.collab_supervision.routing.lock().unwrap();
-        if !state.agents.has_active_session(sup.0, &sup.1)
-            || state.agents.session_working(sup.0, &sup.1)
-            || state.registry.waiting_for_session(&sup.1)
-            || !state.interject.remove_tagged_notice(&sup.1, INBOX_TAG)
-        {
-            return None;
-        }
-        let items = pointer_items(state, sup);
-        let first = items.first()?;
-        let sender = Sender::Agent {
-            from_kind: first.child.0,
-            from_session_id: first.child.1.clone(),
-            from_title: first.title.clone(),
-        };
-        MessageRequest::new(sup.0, &sup.1, sender, &format_inbox_pointer(&items), vec![])
-    };
-    Some(agent_control::deliver_agent_message(state, &request, EffectiveState::Idle, gate).await)
+    let wake = take_wake(state, sup)?;
+    let outcome =
+        agent_control::deliver_agent_message(state, &wake.request, wake.expected, gate).await;
+    Some((wake, outcome))
 }
 
 fn make_notice(
@@ -2221,7 +2920,7 @@ fn make_notice(
 }
 
 pub(super) fn child_note(state: &Arc<ServerState>, task: &TaskRequest, note_id: &str) -> bool {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let Some(sup) = task_supervisor(state, task) else {
         return false;
     };
@@ -2233,7 +2932,7 @@ pub(super) fn child_note(state: &Arc<ServerState>, task: &TaskRequest, note_id: 
     );
     note_id.clone_into(&mut notice.id);
     state.collab_supervision.push_notice(&sup, notice);
-    deliver_pointer(state, &sup);
+    deliver_pointer(state, &mut routing, &sup);
     notify(state);
     true
 }
@@ -2251,7 +2950,7 @@ pub(super) fn finish_answer(
         return outcome;
     }
     if let (Some(kind), Some(sid)) = (entry.agent_family(), &entry.agent_session_id) {
-        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
         let session = (kind, sid.clone());
         if entry.escalation_note.lock().unwrap().is_some()
             && entry.coordinator.winner_channel_id().as_deref() != Some("supervisor")
@@ -2271,8 +2970,8 @@ pub(super) fn finish_answer(
                 outcome.stdout.push('\n');
                 outcome.stdout.push_str(&line);
             }
-            state.interject.remove_tagged_notice(sid, INBOX_TAG);
         }
+        remove_pointer(state, &mut routing, &session);
     }
     outcome
 }
@@ -2296,13 +2995,13 @@ pub(super) async fn stop_decision(state: &Arc<ServerState>, task: &TaskRequest) 
     loop {
         let changed = state.collab_notify.notified();
         {
-            let _routing = state.collab_supervision.routing.lock().unwrap();
+            let mut routing = state.collab_supervision.routing.lock().unwrap();
             if !state.config.lock().unwrap().agent_collaboration.enabled {
                 return json!({"action":"cancel"}).to_string();
             }
             let items = pointer_items(state, &session);
             if !items.is_empty() {
-                state.interject.remove_tagged_notice(&session.1, INBOX_TAG);
+                remove_pointer(state, &mut routing, &session);
                 return json!({"action":"answer","answers":[{"user_input":format_inbox_pointer(&items)}]}).to_string();
             }
             if !has_working_children(state, &session.1)
@@ -2318,6 +3017,7 @@ pub(super) async fn stop_decision(state: &Arc<ServerState>, task: &TaskRequest) 
 /// Called with the routing lock. The original submit handler keeps its waiter and result stream.
 fn promote_entry_to_human(
     state: &Arc<ServerState>,
+    routing: &mut Routing,
     entry: &Arc<RequestEntry>,
     reason: ClosedReason,
     explanation: &str,
@@ -2354,7 +3054,7 @@ fn promote_entry_to_human(
             let sup = owner.take().unwrap();
             drop(owner);
             state.collab_supervision.close(&entry.request_id, reason);
-            reconcile_supervisor_pointer(state, &sup);
+            reconcile_supervisor_pointer(state, routing, &sup);
             return true;
         }
     }
@@ -2367,7 +3067,7 @@ fn promote_entry_to_human(
         .handoff_note(&child_of(entry), explanation);
     let note = format!("[AskHuman · {}] {explanation}", supervisor_label(&sup));
     entry.present_escalation(note);
-    save_route(entry, true);
+    save_route(entry, true, None);
     entry
         .coordinator
         .promote_supervisor(Arc::new(super::GuiHelperPopupChannel::new(
@@ -2376,7 +3076,7 @@ fn promote_entry_to_human(
         )));
     drop(owner);
     state.collab_supervision.close(&entry.request_id, reason);
-    reconcile_supervisor_pointer(state, &sup);
+    reconcile_supervisor_pointer(state, routing, &sup);
     let state = state.clone();
     let entry = entry.clone();
     tokio::spawn(async move {
@@ -2399,11 +3099,12 @@ fn promote_entry_to_human(
 
 pub(super) fn promote_all_supervised_to_human(state: &Arc<ServerState>) {
     let store = &state.collab_supervision;
-    let _routing = store.routing.lock().unwrap();
+    let mut routing = store.routing.lock().unwrap();
     store.clear_notices();
     for entry in state.registry.in_flight_entries() {
         promote_entry_to_human(
             state,
+            &mut routing,
             &entry,
             ClosedReason::Detached,
             "Agent collaboration disabled. Please answer this request.",
@@ -2412,14 +3113,16 @@ pub(super) fn promote_all_supervised_to_human(state: &Arc<ServerState>) {
     for sid in state.interject.queued_sessions() {
         state.interject.remove_tagged_notice(&sid, INBOX_TAG);
     }
+    routing.clear_pointers();
     notify(state);
 }
 
 pub(super) fn gui_promote_supervised_request(state: &Arc<ServerState>, request_id: &str) -> Value {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     if let Some(entry) = state.registry.ask(request_id) {
         if promote_entry_to_human(
             state,
+            &mut routing,
             &entry,
             ClosedReason::AnsweredByHuman,
             "Human takeover requested.",
@@ -2442,7 +3145,13 @@ pub(super) fn observe_lifecycle(
     use crate::agents::LifecycleEvent;
     match event {
         LifecycleEvent::TurnStart => state.collab_supervision.turn_started(&(kind, id.into())),
-        LifecycleEvent::TurnEnd => return turn_ended(state, kind, id, failed),
+        LifecycleEvent::Activity if kind == AgentKind::Antigravity => {
+            wake_if_parked(state, id, "activity")
+        }
+        LifecycleEvent::TurnEnd => {
+            on_turn_end_auto_close_check(state, kind, id);
+            return turn_ended(state, kind, id, failed);
+        }
         LifecycleEvent::SessionEnd => session_ended(state, kind, id, failed),
         _ => {}
     }
@@ -2450,11 +3159,9 @@ pub(super) fn observe_lifecycle(
 }
 
 fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool) -> bool {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let child = (kind, id.to_owned());
-    if state.interject.has_tagged_notice(id, INBOX_TAG) {
-        wake_if_idle(state, &child);
-    }
+    wake_if_idle(state, &mut routing, &child, "turnEnd");
     let Some(sup) = active_supervisor(state, &child) else {
         return false;
     };
@@ -2484,20 +3191,788 @@ fn turn_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, failed: bool)
             &summary,
         );
         state.collab_supervision.push_notice(&sup, notice);
-        deliver_pointer(state, &sup);
+        deliver_pointer(state, &mut routing, &sup);
         notify(state);
     }
     true
 }
 
-pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, abnormal: bool) {
-    let store = &state.collab_supervision;
-    let _routing = store.routing.lock().unwrap();
+pub(super) fn revoke_approval(state: &ServerState, kind: AgentKind, id: &str) {
+    state.close_coord.invalidate_probe(kind, id);
+    if state.agents.clear_approved_end(kind, id) {
+        state.agents.persist();
+    }
+}
+
+fn arm_auto_close(state: &ServerState, kind: AgentKind, id: &str) -> bool {
+    let cfg = state.config.lock().unwrap();
+    let rules = &cfg.agent_collaboration;
+    let Some(completed) = state
+        .agents
+        .active_record(kind, id)
+        .and_then(|r| r.approved_end?.completed_at)
+    else {
+        return false;
+    };
+    state.agents.arm_due_at_if_eligible(
+        kind,
+        id,
+        rules.enabled,
+        rules.auto_close_grace_secs,
+        completed,
+    )
+}
+
+pub(super) fn on_turn_end_auto_close_check(state: &ServerState, kind: AgentKind, id: &str) {
+    if arm_auto_close(state, kind, id) {
+        state.agents.persist();
+    }
+}
+
+pub(super) fn reconcile_schedules(
+    state: &ServerState,
+    previous: &AgentCollaborationConfig,
+    new: &AgentCollaborationConfig,
+) {
+    if (previous.enabled, previous.auto_close_grace_secs)
+        == (new.enabled, new.auto_close_grace_secs)
+    {
+        return;
+    }
+    let changed = {
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        state.close_coord.invalidate_all_probes();
+        state.agents.reconcile_auto_close_schedules(
+            new.enabled,
+            new.auto_close_grace_secs,
+            !previous.enabled || previous.auto_close_grace_secs == 0,
+            now_secs(),
+        )
+    };
+    if changed {
+        state.agents.persist();
+    }
+}
+
+fn close_blocked(state: &ServerState) -> bool {
+    state.draining.load(Ordering::SeqCst)
+        || state.closing.load(Ordering::SeqCst)
+        || state.recovery.as_ref().is_some_and(|r| r.is_restoring())
+}
+
+struct CloseEligibility {
+    record: AgentRecord,
+    busy: bool,
+}
+
+impl CloseEligibility {
+    fn confirmation(&self) -> Option<&'static str> {
+        if !self.record.spawned_by_collab || self.record.process_ownership.is_none() {
+            Some("humanOwned")
+        } else if self.busy {
+            Some("working")
+        } else {
+            None
+        }
+    }
+}
+
+// Snapshotting the console is allowed while routing is held by the publisher.
+fn close_eligibility_snapshot(
+    state: &ServerState,
+    pending: &PendingSpawns,
+    kind: AgentKind,
+    id: &str,
+    expected: Option<u64>,
+) -> Result<CloseEligibility, &'static str> {
+    use crate::agents::antigravity_hook::{surface, Surface};
+    let record = state.agents.active_record(kind, id).ok_or_else(|| {
+        if state.agents.knows_session(kind, id) {
+            "alreadyEnded"
+        } else {
+            "sessionNotFound"
+        }
+    })?;
+    if expected.is_some_and(|generation| generation != record.process_gen) {
+        return Err("sessionChanged");
+    }
+    let owner = state
+        .agents
+        .terminal_owner(kind, id, None)
+        .ok_or("closeUnsupported")?;
+    if owner.pid != record.pid || owner.state == AgentState::Ended {
+        return Err("sessionChanged");
+    }
+    if kind == AgentKind::Dsh
+        || owner.shares_process
+        || (kind == AgentKind::Antigravity
+            && owner.pid.is_some_and(|pid| {
+                crate::agents::antigravity_presence::inspect(pid, id).is_conflict()
+            }))
+    {
+        return Err("sharedHostProtected");
+    }
+    let wrapper = record
+        .process_ownership
+        .as_ref()
+        .is_some_and(|o| o.has_wrapper && o.ctrl_socket_path.is_some());
+    if !cfg!(unix)
+        || (record.pid.is_none() && !wrapper)
+        || record.terminal.as_deref() == Some("codex-app")
+        || record.placement_label.as_deref() == Some("Desktop / Host")
+        || (kind == AgentKind::Antigravity
+            && matches!(
+                surface(record.transcript_path.as_deref()),
+                Surface::App | Surface::Acp | Surface::Ide
+            ))
+    {
+        return Err("closeUnsupported");
+    }
+    let busy = record.state != AgentState::Idle
+        || state.agent_controls.pending(kind, id)
+        || state.interject.pending_count(id) > 0
+        || state.registry.waiting_for_session(id)
+        || pending.count(id) > 0
+        || state.agents.active_children_count(id) > 0
+        || !state.agents.supervised_children_of(id).is_empty()
+        || (kind == AgentKind::Antigravity
+            && (state.antigravity_trees.parked_on_tasks(id)
+                || state.antigravity_trees.has_running_descendants(id)));
+    Ok(CloseEligibility { record, busy })
+}
+
+pub(super) fn gui_close_capability(state: &ServerState, kind: AgentKind, id: &str) -> Value {
+    let eligibility = {
+        let pending = state.pending_spawns.lock().unwrap();
+        close_eligibility_snapshot(state, &pending, kind, id, None).ok()
+    };
+    let reason = eligibility
+        .as_ref()
+        .and_then(CloseEligibility::confirmation);
+    let mut result = json!({
+        "supported":eligibility.is_some(),
+        "closing":state.close_coord.is_closing(kind,id),
+        "needsConfirmation":reason.is_some(),
+        "closesPane":eligibility.as_ref().is_some_and(|e| e.record.owned_rex_block.is_some()),
+        "processGen":eligibility.map(|e| e.record.process_gen).or_else(|| state.agents.process_gen_of(kind,id)),
+    });
+    if let Some(reason) = reason {
+        result["confirmReason"] = json!(reason);
+    }
+    result
+}
+
+fn authorize_close(
+    caller: &VerifiedCaller,
+    target: &CloseEligibility,
+    force: bool,
+) -> Result<CloseTrigger, Value> {
+    let record = &target.record;
+    if let Some((kind, id)) = caller.session() {
+        if record.supervisor_kind != Some(kind)
+            || record.supervisor_session_id.as_ref() != Some(&id)
+        {
+            return Err(error("notSupervisor"));
+        }
+        if !record.spawned_by_collab || record.process_ownership.is_none() {
+            return Err(error("notSpawnedByCollab"));
+        }
+        if target.busy && !force {
+            return Err(error("sessionBusy"));
+        }
+        Ok(CloseTrigger::ExplicitAgent)
+    } else {
+        if let Some(reason) = target.confirmation().filter(|_| !force) {
+            return Err(
+                json!({"ok":false,"code":"confirmationRequired","confirmReason":reason,
+                "processGen":record.process_gen}),
+            );
+        }
+        Ok(CloseTrigger::ExplicitHuman)
+    }
+}
+
+pub(super) async fn gui_close_session(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    id: &str,
+    force: bool,
+    expected: Option<u64>,
+) -> Value {
+    explicit_close(
+        state,
+        &VerifiedCaller::HumanScript,
+        kind,
+        id,
+        force,
+        expected,
+    )
+    .await
+}
+
+async fn explicit_close(
+    state: &Arc<ServerState>,
+    caller: &VerifiedCaller,
+    kind: AgentKind,
+    id: &str,
+    force: bool,
+    expected: Option<u64>,
+) -> Value {
     let child = (kind, id.to_owned());
-    let approved = store.forget(&child);
-    // The caller pipe can outlive its session, even after a request moved to Human.
+    let audit = audit_entry(
+        state,
+        caller,
+        &child,
+        "close",
+        if force { "close --force" } else { "close" },
+    );
+    let reserve = async {
+        // Bind the request before a force wait. A resumed session must be confirmed afresh.
+        let expected = expected.or_else(|| state.agents.process_gen_of(kind, id));
+        if force
+            && !state
+                .close_coord
+                .wait_deliveries_drained(kind, id, Duration::from_secs(2))
+                .await
+        {
+            return Err(error("deliveryInProgress"));
+        }
+        let _admission = match &state.recovery {
+            Some(runtime) => Some(runtime.admit().await),
+            None => None,
+        };
+        let _gate = state.agent_controls.send_gate.lock().await;
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let pending = state.pending_spawns.lock().unwrap();
+        if close_blocked(state) {
+            return Err(error("daemonDraining"));
+        }
+        if state.close_coord.is_dispatched(kind, id) {
+            return Err(error("alreadyClosing"));
+        }
+        let target =
+            close_eligibility_snapshot(state, &pending, kind, id, expected).map_err(error)?;
+        let trigger = authorize_close(caller, &target, force)?;
+        let record = target.record;
+        let guard = state
+            .close_coord
+            .reserve_direct_dispatch(child.clone(), record.process_gen, trigger)
+            .map_err(error)?;
+        Ok((record, trigger, guard))
+    }
+    .await;
+    match reserve {
+        Err(result) => {
+            let result = audit_close(state, audit, result);
+            notify(state);
+            result
+        }
+        Ok((record, trigger, guard)) => {
+            dispatch_close(state, record, trigger, force, guard, audit).await
+        }
+    }
+}
+
+fn launch_id(record: &AgentRecord) -> Option<String> {
+    record
+        .process_ownership
+        .as_ref()
+        .map(|o| o.launch_id.clone())
+}
+
+fn audit_close(state: &Arc<ServerState>, mut audit: PeerAuditEntry, mut result: Value) -> Value {
+    let code = result["code"].as_str();
+    let outcome = if result["partial"] == true {
+        "partial"
+    } else if result["ok"] == true {
+        "closed"
+    } else if matches!(
+        code,
+        Some(
+            "notSupervisor"
+                | "notSpawnedByCollab"
+                | "sharedHostProtected"
+                | "confirmationRequired"
+                | "sessionBusy"
+                | "closeUnsupported"
+        )
+    ) {
+        "denied"
+    } else {
+        "error"
+    };
+    audit.at = now_ms();
+    audit.outcome = outcome.into();
+    audit.reason = result["reason"].as_str().or(code).map(str::to_owned);
+    audit.transport = result["stage"].as_str().map(str::to_owned);
+    let status = if outcome == "closed" {
+        ActivityStatus::Ok
+    } else {
+        ActivityStatus::Error
+    };
+    let brief = audit.reason.as_deref().unwrap_or(outcome);
+    if let (Some(k), Some(id)) = (audit.from_kind, &audit.from_session_id) {
+        state.activity_timeline.collaboration_action(
+            (k, id),
+            "close",
+            format!("{}:{}", audit.to_kind.as_str(), audit.to_session_id),
+            brief,
+            status,
+            audit.at,
+        );
+    }
+    state.activity_timeline.collaboration_action(
+        (audit.to_kind, &audit.to_session_id),
+        "close",
+        audit.from_label.clone(),
+        brief,
+        status,
+        audit.at,
+    );
+    if let Err(e) = state.collab_audit.append(audit) {
+        result["auditError"] = json!(e.to_string());
+    }
+    result
+}
+
+fn close_result(outcome: &CloseOutcome, pane_expected: bool) -> Value {
+    let stage = match outcome.stage_used {
+        CloseStage::WrapperSocket => "wrapperSocket",
+        CloseStage::DirectSignal => "directSignal",
+        CloseStage::RexBlockClose => "rexBlockClose",
+        CloseStage::AlreadyExited => "alreadyExited",
+        CloseStage::Unsupported => "unsupported",
+    };
+    let partial = outcome.indeterminate
+        || (outcome.process_closed && pane_expected && !outcome.pane_closed)
+        || (!outcome.process_closed && (outcome.accepted || outcome.pane_closed));
+    let mut result = json!({"ok":outcome.process_closed,"action":"close","processClosed":outcome.process_closed,
+        "paneClosed":outcome.pane_closed, "stage":stage,"partial":partial});
+    if !outcome.process_closed {
+        result["code"] = json!(if outcome.indeterminate {
+            "closeIndeterminate"
+        } else {
+            "closeFailed"
+        });
+    }
+    if let Some(reason) = &outcome.detail {
+        result["reason"] = json!(reason);
+    }
+    result
+}
+
+// The worker owns dispatch, convergence and the audit. Dropping its waiter only detaches the task.
+async fn dispatch_close(
+    state: &Arc<ServerState>,
+    record: AgentRecord,
+    trigger: CloseTrigger,
+    force: bool,
+    guard: DispatchedGuard,
+    audit: PeerAuditEntry,
+) -> Value {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let kind = record.kind;
+        let id = record.session_id.clone();
+        let launch = launch_id(&record);
+        let pane_expected = record.owned_rex_block.is_some();
+        let plan = ClosePlan {
+            kind,
+            pid: record.pid,
+            keep_open: record.keep_open,
+            force,
+            human_authorized_pane_close: trigger == CloseTrigger::ExplicitHuman,
+            control_token: launch.as_deref().and_then(launch_ctrl::load_token),
+            process_ownership: record.process_ownership,
+            owned_rex_block: record.owned_rex_block,
+            grace_ms: 2000,
+        };
+        notify(&state);
+        let coord = state.close_coord.clone();
+        let target = id.clone();
+        let op_id = guard.op_id();
+        let mut outcome = terminal_close::execute_close(plan, move || {
+            coord.mark_wrapper_accepted(kind, &target, op_id);
+        })
+        .await;
+        // Losing the final receipt does not undo an observed exit. It also does not prove acceptance.
+        if outcome.indeterminate
+            && (record.pid.is_some_and(|pid| !detect::pid_alive(pid))
+                || !state.agents.has_active_session(kind, &id))
+        {
+            outcome.process_closed = true;
+        }
+        if outcome.process_closed {
+            if let Some(launch) = launch {
+                launch_ctrl::remove_token(&launch);
+            }
+        }
+        let current = converge_ended_session(
+            &state,
+            kind,
+            &id,
+            record.process_gen,
+            trigger,
+            force,
+            &outcome,
+        );
+        let result = if current {
+            close_result(&outcome, pane_expected)
+        } else {
+            error("sessionChanged")
+        };
+        let result = audit_close(&state, audit, result);
+        drop(guard);
+        notify(&state);
+        result
+    })
+    .await
+    .unwrap_or_else(|_| error("closeFailed"))
+}
+
+fn converge_ended_session(
+    state: &Arc<ServerState>,
+    kind: AgentKind,
+    id: &str,
+    expected_process_gen: u64,
+    trigger: CloseTrigger,
+    force: bool,
+    outcome: &CloseOutcome,
+) -> bool {
+    let (cleanup, launch) = {
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        let active = state.agents.active_record(kind, id);
+        if active
+            .as_ref()
+            .is_some_and(|r| r.process_gen != expected_process_gen)
+        {
+            return false;
+        }
+        if !outcome.process_closed {
+            return true;
+        }
+        if force {
+            for entry in state.registry.in_flight_for_session(kind, id) {
+                cancel_child_request(state, &entry);
+            }
+            for entry in state.registry.in_flight_confirm_entries() {
+                if entry.agent_session_id == id && AgentKind::parse(&entry.agent_kind) == Some(kind)
+                {
+                    // A fallback also wakes the confirmation worker, even for an internal
+                    // collaboration confirmation with no caller socket to signal EOF.
+                    entry
+                        .coordinator
+                        .fallback(crate::models::ConfirmFallbackReason::Expired);
+                    entry.cancel.notify_waiters();
+                }
+            }
+        }
+        let Some(active) = active else {
+            return true;
+        };
+        // Dispatched workers own their token even when a hook wins the exit race.
+        let launch = launch_id(&active).filter(|_| !state.close_coord.is_dispatched(kind, id));
+        state.agents.apply_event(
+            kind,
+            crate::agents::LifecycleEvent::SessionEnd,
+            id,
+            None,
+            None,
+            now_secs(),
+        );
+        let intentional = outcome.accepted.then_some(trigger);
+        let cleanup = end_under_routing(
+            state,
+            &mut routing,
+            kind,
+            id,
+            !outcome.accepted,
+            intentional,
+        );
+        (cleanup, launch)
+    };
+    if let Some(launch) = launch {
+        launch_ctrl::remove_token(&launch);
+    }
+    finish_cleanup(state, cleanup);
+    true
+}
+
+fn approved_completion(record: &AgentRecord) -> bool {
+    record.state == AgentState::Idle
+        && record.approved_end.as_ref().is_some_and(|a| {
+            a.turn_gen == record.turn_gen
+                && a.completed_at.is_some()
+                && record.last_turn_result.as_ref().is_some_and(|r| {
+                    r.outcome == TurnOutcome::Completed
+                        && a.completed_result_id.as_ref() == Some(&r.id)
+                })
+        })
+}
+
+fn auto_candidate(record: &AgentRecord, cfg: &AgentCollaborationConfig) -> bool {
+    AgentRegistry::static_auto_close_eligible(record, cfg.enabled, cfg.auto_close_grace_secs)
+        && approved_completion(record)
+}
+
+fn eligible_now(
+    state: &ServerState,
+    pending: &PendingSpawns,
+    candidate: &AgentRecord,
+    trigger: CloseTrigger,
+) -> Option<AgentRecord> {
+    if close_blocked(state) {
+        return None;
+    }
+    let target = close_eligibility_snapshot(
+        state,
+        pending,
+        candidate.kind,
+        &candidate.session_id,
+        Some(candidate.process_gen),
+    )
+    .ok()?;
+    let r = target.record;
+    let cfg = state.config.lock().unwrap();
+    if matches!(
+        trigger,
+        CloseTrigger::PressureQuota | CloseTrigger::PressureLayout
+    ) {
+        let parent = r.supervisor_session_id.as_deref()?;
+        if !state.agents.has_active_session(r.supervisor_kind?, parent)
+            || (trigger == CloseTrigger::PressureQuota
+                && state.agents.active_children_count(parent) + pending.count(parent)
+                    < cfg.agent_collaboration.max_children_per_parent as usize)
+        {
+            return None;
+        }
+    }
+    if target.busy
+        || !auto_candidate(&r, &cfg.agent_collaboration)
+        || r.supervisor_session_id != candidate.supervisor_session_id
+        || r.supervisor_kind != candidate.supervisor_kind
+        || r.turn_gen != candidate.turn_gen
+        || r.pid != candidate.pid
+        || r.owned_rex_block != candidate.owned_rex_block
+        || r.process_ownership != candidate.process_ownership
+        || (trigger == CloseTrigger::AutoGrace
+            && !r
+                .approved_end
+                .as_ref()?
+                .due_at
+                .is_some_and(|t| t <= now_secs()))
+    {
+        return None;
+    }
+    Some(r)
+}
+
+pub(super) fn sweep_due_auto_closes(state: &Arc<ServerState>) {
+    if close_blocked(state) {
+        return;
+    }
+    let due = {
+        let cfg = state.config.lock().unwrap();
+        let rules = &cfg.agent_collaboration;
+        state.agents.due_auto_close_candidates(
+            rules.enabled,
+            rules.auto_close_grace_secs,
+            now_secs(),
+        )
+    };
+    for candidate in due {
+        let state = state.clone();
+        tokio::spawn(async move {
+            run_auto_close_for_session(&state, candidate, CloseTrigger::AutoGrace).await;
+        });
+    }
+}
+
+async fn begin_auto_probe(
+    state: &ServerState,
+    candidate: &AgentRecord,
+    trigger: CloseTrigger,
+) -> Option<ProbeGuard> {
+    let _gate = state.agent_controls.send_gate.lock().await;
+    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let pending = state.pending_spawns.lock().unwrap();
+    let r = eligible_now(state, &pending, candidate, trigger)?;
+    state
+        .close_coord
+        .begin_probe((r.kind, r.session_id), r.process_gen, trigger)
+}
+
+async fn run_auto_close_for_session(
+    state: &Arc<ServerState>,
+    candidate: AgentRecord,
+    trigger: CloseTrigger,
+) -> bool {
+    let Some(probe) = begin_auto_probe(state, &candidate, trigger).await else {
+        return false;
+    };
+    let verdict = terminal_close::inspect_rex_block_for_auto_close(
+        candidate.owned_rex_block.as_ref().unwrap(),
+        candidate.kind,
+        candidate.pid,
+    )
+    .await;
+    finish_auto_probe(state, candidate, trigger, probe, verdict).await
+}
+
+async fn finish_auto_probe(
+    state: &Arc<ServerState>,
+    candidate: AgentRecord,
+    trigger: CloseTrigger,
+    probe: ProbeGuard,
+    verdict: ProbeVerdict,
+) -> bool {
+    let kind = candidate.kind;
+    let id = &candidate.session_id;
+    let (dispatch, changed) = {
+        let _admission = match &state.recovery {
+            Some(runtime) => Some(runtime.admit().await),
+            None => None,
+        };
+        let _gate = state.agent_controls.send_gate.lock().await;
+        let _routing = state.collab_supervision.routing.lock().unwrap();
+        let pending = state.pending_spawns.lock().unwrap();
+        let Some(r) = eligible_now(state, &pending, &candidate, trigger) else {
+            return false;
+        };
+        if !probe.is_valid() {
+            return false;
+        }
+        match verdict {
+            ProbeVerdict::Ready => {
+                let Ok(guard) = state
+                    .close_coord
+                    .promote_to_dispatched(probe, r.process_gen)
+                else {
+                    return false;
+                };
+                state
+                    .agents
+                    .set_auto_close_due_at(kind, id, r.process_gen, None);
+                (Some((r, guard)), true)
+            }
+            ProbeVerdict::AlreadyGone | ProbeVerdict::Defer(_) => {
+                let deadline = match verdict {
+                    ProbeVerdict::Defer(_) => Some(
+                        now_secs()
+                            + state
+                                .config
+                                .lock()
+                                .unwrap()
+                                .agent_collaboration
+                                .auto_close_grace_secs
+                                .min(60),
+                    ),
+                    _ => None,
+                };
+                let changed = state
+                    .agents
+                    .set_auto_close_due_at(kind, id, r.process_gen, deadline);
+                (None, changed)
+            }
+        }
+    };
+    if changed {
+        state.agents.persist();
+    }
+    if let Some((record, guard)) = dispatch {
+        let mut audit = audit_entry(
+            state,
+            &VerifiedCaller::HumanScript,
+            &(kind, id.clone()),
+            "close",
+            &format!("{trigger:?}"),
+        );
+        audit.from_label = "daemon".into();
+        audit.from_kind = record.supervisor_kind;
+        audit
+            .from_session_id
+            .clone_from(&record.supervisor_session_id);
+        return dispatch_close(state, record, trigger, false, guard, audit).await["processClosed"]
+            == true;
+    }
+    if verdict == ProbeVerdict::AlreadyGone
+        && candidate.pid.is_some_and(|pid| !detect::pid_alive(pid))
+    {
+        let outcome = CloseOutcome {
+            accepted: false,
+            indeterminate: false,
+            process_closed: true,
+            pane_closed: true,
+            stage_used: CloseStage::AlreadyExited,
+            detail: None,
+        };
+        return converge_ended_session(
+            state,
+            kind,
+            id,
+            candidate.process_gen,
+            trigger,
+            false,
+            &outcome,
+        );
+    }
+    false
+}
+
+fn cancel_child_request(state: &ServerState, entry: &RequestEntry) {
+    state
+        .collab_supervision
+        .close(&entry.request_id, ClosedReason::ChildExited);
+    entry
+        .coordinator
+        .cancel_request("Child exited".into(), "childExited");
+}
+
+pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str, abnormal: bool) {
+    let (cleanup, launch) = {
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        // The registry already ended this process. An active record belongs to a revival.
+        if state.agents.active_record(kind, id).is_some() {
+            return;
+        }
+        let launch = state.agents.ended_wrapper_launch_id(kind, id);
+        let probing = state.close_coord.invalidate_probe(kind, id);
+        let dispatch = state.close_coord.dispatched_snapshot(kind, id);
+        let intentional =
+            dispatch.and_then(|(_, _, trigger, accepted)| accepted.then_some(trigger));
+        let unexpected =
+            probing || dispatch.is_some() || (abnormal && !state.agents.is_approved_end(kind, id));
+        (
+            end_under_routing(state, &mut routing, kind, id, unexpected, intentional),
+            launch,
+        )
+    };
+    if let Some(launch) = launch {
+        launch_ctrl::remove_token(&launch);
+    }
+    finish_cleanup(state, cleanup);
+}
+
+fn end_under_routing(
+    state: &Arc<ServerState>,
+    routing: &mut Routing,
+    kind: AgentKind,
+    id: &str,
+    unexpected: bool,
+    intentional: Option<CloseTrigger>,
+) -> Vec<AgentRecord> {
+    state.agents.clear_pid_cache(id);
+    if state.interject.remove_session(id) {
+        state.interject.persist();
+    }
+    super::session_ended(state, id);
+    super::release_todo_claims(kind, id);
+    let store = &state.collab_supervision;
+    let child = (kind, id.to_owned());
+    let approved = state.agents.is_approved_end(kind, id);
     let supervisor = state.agents.clear_supervisor(kind, id);
     let mut entries = state.registry.in_flight_for_session(kind, id);
+    store.forget(&child, entries.iter().map(|e| e.request_id.as_str()));
     if supervisor.is_none() {
         // Detached children can still have promoted questions. Leave independent sessions alone.
         entries.retain(|entry| {
@@ -2506,15 +3981,13 @@ pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str,
         });
     }
     for entry in &entries {
-        store.close(&entry.request_id, ClosedReason::ChildExited);
-        entry
-            .coordinator
-            .cancel_request("Child exited".into(), "childExited");
+        cancel_child_request(state, entry);
     }
     if let Some(sup) = &supervisor {
         let result = state.agents.last_turn_result(kind, id);
         let failed = result.as_ref().is_some_and(|r| r.outcome.needs_attention());
-        let crashed = (failed || (!approved && (abnormal || !entries.is_empty())))
+        let crashed = intentional.is_none()
+            && (failed || unexpected || (!approved && !entries.is_empty()))
             && state.agents.has_active_session(sup.0, &sup.1);
         let error = crashed.then(|| {
             let summary = result
@@ -2526,38 +3999,120 @@ pub(super) fn session_ended(state: &Arc<ServerState>, kind: AgentKind, id: &str,
                 make_notice(state, &child, NoticeKind::ChildExitedError, &summary),
             )
         });
-        store.clear_child_notices(kind, id, error);
-        if crashed {
-            deliver_pointer(state, sup);
+        if matches!(
+            intentional,
+            Some(
+                CloseTrigger::AutoGrace
+                    | CloseTrigger::PressureQuota
+                    | CloseTrigger::PressureLayout
+                    | CloseTrigger::ParentExit
+            )
+        ) {
+            store.clear_child_notices_preserving_turn_end(kind, id);
         } else {
-            reconcile_supervisor_pointer(state, sup);
+            store.clear_child_notices(kind, id, error);
+        }
+        if crashed {
+            deliver_pointer(state, routing, sup);
+        } else {
+            reconcile_supervisor_pointer(state, routing, sup);
         }
     }
-    let detached = state.agents.detach_children_of_supervisor(id);
-    store.clear_supervisor_notices(id);
-    state.interject.remove_tagged_notice(id, INBOX_TAG);
-    let waiting = state.registry.supervised_requests_for(kind, id);
-    for entry in &waiting {
-        let child = child_of(entry);
-        // If the same sweep ended both sessions, the child's exit owns cancellation.
-        if !state.agents.has_active_session(child.0, &child.1) {
-            continue;
-        }
+    routing.forget(&child);
+    cleanup_children(state, routing, id)
+}
+
+fn promote_detached(state: &Arc<ServerState>, routing: &mut Routing, child: &Session) {
+    state.close_coord.invalidate_probe(child.0, &child.1);
+    let entries = state.registry.supervised_for_child(child.0, &child.1);
+    for entry in &entries {
         promote_entry_to_human(
             state,
+            routing,
             entry,
             ClosedReason::Detached,
             "Supervisor exited. Please answer this request.",
         );
     }
-    for session in &detached {
-        store.forget(session);
+    state
+        .collab_supervision
+        .forget(child, entries.iter().map(|e| e.request_id.as_str()));
+}
+
+fn cleanup_children(state: &Arc<ServerState>, routing: &mut Routing, id: &str) -> Vec<AgentRecord> {
+    let candidates: Vec<_> = {
+        let cfg = state.config.lock().unwrap();
+        state
+            .agents
+            .active_children_supervised_by(id)
+            .into_iter()
+            .filter(|r| auto_candidate(r, &cfg.agent_collaboration))
+            .collect()
+    };
+    let keep: Vec<_> = candidates
+        .iter()
+        .map(|r| (r.kind, r.session_id.clone()))
+        .collect();
+    for child in state.agents.detach_children_except(id, &keep) {
+        promote_detached(state, routing, &child);
     }
-    if supervisor.is_some() || !detached.is_empty() || !waiting.is_empty() || !entries.is_empty() {
-        super::prune_inbox(state);
-        state.agents.persist();
-        notify(state);
+    state.collab_supervision.clear_supervisor_notices(id);
+    state.interject.remove_tagged_notice(id, INBOX_TAG);
+    candidates
+}
+
+fn detach_orphan(state: &Arc<ServerState>, child: &AgentRecord) {
+    let Some(dead) = &child.supervisor_session_id else {
+        return;
+    };
+    {
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        if !state.agents.compare_and_detach(
+            child.kind,
+            &child.session_id,
+            dead,
+            SupervisionSource::Spawn,
+            child.process_gen,
+        ) {
+            return;
+        }
+        promote_detached(state, &mut routing, &(child.kind, child.session_id.clone()));
     }
+    state.agents.persist();
+    notify(state);
+}
+
+fn finish_cleanup(state: &Arc<ServerState>, candidates: Vec<AgentRecord>) {
+    super::prune_inbox(state);
+    state.agents.persist();
+    notify(state);
+    for child in candidates {
+        let state = state.clone();
+        tokio::spawn(async move {
+            if !run_auto_close_for_session(&state, child.clone(), CloseTrigger::ParentExit).await {
+                detach_orphan(&state, &child);
+            }
+        });
+    }
+}
+
+pub(super) fn reconcile_startup_orphans(state: &Arc<ServerState>) {
+    let candidates = {
+        let mut routing = state.collab_supervision.routing.lock().unwrap();
+        let dead: HashSet<_> = state
+            .agents
+            .reconcile_dead_supervisors()
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .collect();
+        if dead.is_empty() {
+            return;
+        }
+        dead.into_iter()
+            .flat_map(|id| cleanup_children(state, &mut routing, &id))
+            .collect()
+    };
+    finish_cleanup(state, candidates);
 }
 
 fn audit_entry(
@@ -2580,6 +4135,9 @@ fn audit_entry(
         action: action.into(),
         summary: summary.chars().take(240).collect(),
         outcome: "denied".into(),
+        consumed_at: None,
+        consumed_hook_event: None,
+        consumed_thread_id: None,
         transport: None,
         reason: None,
     }
@@ -2611,30 +4169,38 @@ fn audited(state: &Arc<ServerState>, mut audit: PeerAuditEntry, mut result: Valu
 }
 
 fn detach(state: &Arc<ServerState>, caller: &VerifiedCaller, child: Session) -> Value {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let Some(sup) = state.agents.supervisor_of(child.0, &child.1) else {
         return error("notSupervised");
     };
     if caller.session().is_some_and(|s| s != child && s != sup) {
         return error("notSupervisor");
     }
+    if state.close_coord.is_dispatched(child.0, &child.1) {
+        return error("alreadyClosing");
+    }
+    state.close_coord.invalidate_probe(child.0, &child.1);
     state.agents.clear_supervisor(child.0, &child.1);
     state
         .collab_supervision
         .clear_child_notices(child.0, &child.1, None);
-    for entry in state.registry.supervised_for_child(child.0, &child.1) {
+    let entries = state.registry.supervised_for_child(child.0, &child.1);
+    for entry in &entries {
         promote_entry_to_human(
             state,
-            &entry,
+            &mut routing,
+            entry,
             ClosedReason::Detached,
             "Supervision detached. Please answer this request.",
         );
     }
-    state.collab_supervision.forget(&child);
-    reconcile_supervisor_pointer(state, &sup);
+    state
+        .collab_supervision
+        .forget(&child, entries.iter().map(|e| e.request_id.as_str()));
+    reconcile_supervisor_pointer(state, &mut routing, &sup);
     state.agents.persist();
     let audit = audit_entry(state, caller, &child, "detach", &supervisor_label(&sup));
-    drop(_routing);
+    drop(routing);
     audited(
         state,
         audit,
@@ -2652,7 +4218,10 @@ fn assign_supervisor(
     sup: Session,
     audit: PeerAuditEntry,
 ) -> Value {
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
+    if state.close_coord.is_dispatched(child.0, &child.1) {
+        return error("alreadyClosing");
+    }
     let old = state.agents.supervisor_of(child.0, &child.1);
     let changed = match state
         .agents
@@ -2662,6 +4231,7 @@ fn assign_supervisor(
         Ok(changed) => changed,
     };
     if changed {
+        state.close_coord.invalidate_probe(child.0, &child.1);
         if let Some(previous) = old {
             state
                 .collab_supervision
@@ -2670,14 +4240,14 @@ fn assign_supervisor(
             for entry in &entries {
                 *entry.supervised_by.lock().unwrap() = Some(sup.clone());
             }
-            reconcile_supervisor_pointer(state, &previous);
+            reconcile_supervisor_pointer(state, &mut routing, &previous);
             if !entries.is_empty() {
-                deliver_pointer(state, &sup);
+                deliver_pointer(state, &mut routing, &sup);
             }
         }
         state.agents.persist();
     }
-    drop(_routing);
+    drop(routing);
     audited(
         state,
         audit,
@@ -2881,7 +4451,7 @@ fn inbox(
     let Some(sup) = caller.session() else {
         return error("agentRequired");
     };
-    let _routing = state.collab_supervision.routing.lock().unwrap();
+    let mut routing = state.collab_supervision.routing.lock().unwrap();
     let items: Vec<_> = state
         .registry
         .supervised_requests_for(sup.0, &sup.1)
@@ -2892,9 +4462,9 @@ fn inbox(
     let notices = state.collab_supervision.drain_notices(sup.0, &sup.1);
     // Reading consumes only the notifications. The questions still belong to the coordinator.
     if id.is_none() {
-        state.interject.remove_tagged_notice(&sup.1, INBOX_TAG);
+        remove_pointer(state, &mut routing, &sup);
     } else {
-        reconcile_supervisor_pointer(state, &sup);
+        reconcile_supervisor_pointer(state, &mut routing, &sup);
     }
     super::broadcast_agents_state(state);
     json!({"ok":true,"items":items,"notices":notices})
@@ -3013,7 +4583,7 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
         unreachable!()
     };
     let store = &state.collab_supervision;
-    let _routing = store.routing.lock().unwrap();
+    let mut routing = store.routing.lock().unwrap();
     let Some(sup) = caller.session() else {
         return error("notSupervisor");
     };
@@ -3053,7 +4623,13 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
         {
             return error("invalidEscalation");
         }
-        if !promote_entry_to_human(state, &entry, ClosedReason::Escalated, &reason) {
+        if !promote_entry_to_human(
+            state,
+            &mut routing,
+            &entry,
+            ClosedReason::Escalated,
+            &reason,
+        ) {
             return closed_or_denied(state, &request_id);
         }
         result["action"] = json!("escalated");
@@ -3083,13 +4659,18 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
                     return error("reworkTextRequired");
                 };
                 if store.rounds(&child) >= MAX_REWORK_ROUNDS {
-                    if !promote_entry_to_human(state, &entry, ClosedReason::Escalated, REWORK_LIMIT)
-                    {
+                    if !promote_entry_to_human(
+                        state,
+                        &mut routing,
+                        &entry,
+                        ClosedReason::Escalated,
+                        REWORK_LIMIT,
+                    ) {
                         return closed_or_denied(state, &request_id);
                     }
                     result["action"] = json!("escalated");
                     result["reason"] = json!("reworkLimitReached");
-                    drop(_routing);
+                    drop(routing);
                     return audited(state, audit, result);
                 }
                 vec![QuestionAnswer {
@@ -3122,18 +4703,35 @@ fn reply(state: &Arc<ServerState>, caller: &VerifiedCaller, action: CollabAction
             return closed_or_denied(state, &request_id);
         }
         result["action"] = if approve_end {
-            store.approve(&child);
-            json!("approvedEnd")
+            let approved = store
+                .request_gen(&request_id)
+                .and_then(|expected| {
+                    state
+                        .agents
+                        .approve_end(child.0, &child.1, now_secs(), Some(expected))
+                })
+                .is_some();
+            if approved {
+                store.approve(&child);
+                state.agents.resolve_idle_approval(child.0, &child.1);
+                arm_auto_close(state, child.0, &child.1);
+                state.agents.persist();
+                json!("approvedEnd")
+            } else {
+                result["reason"] = json!("sessionChanged");
+                json!("replied")
+            }
         } else if request.whats_next {
+            revoke_approval(state, child.0, &child.1);
             result["reworkRound"] = json!(store.rework(&child, message.as_deref().unwrap()));
             json!("rework")
         } else {
             json!("replied")
         };
         store.close(&request_id, ClosedReason::Replied);
-        reconcile_supervisor_pointer(state, &sup);
+        reconcile_supervisor_pointer(state, &mut routing, &sup);
     }
-    drop(_routing);
+    drop(routing);
     audited(state, audit, result)
 }
 
@@ -3146,13 +4744,13 @@ mod tests {
     fn spawn_limits_include_hard_depth_and_explicit_yolo_opt_in() {
         use SpawnPermission::*;
         let mut cfg = AgentCollaborationConfig::default();
-        assert_eq!(guardrails(&cfg, 3, 15, ReadOnly), Ok(4));
+        assert_eq!(guardrails(&cfg, 3, 23, ReadOnly), Ok(4));
         assert_eq!(
             guardrails(&cfg, 4, 0, AgentDefault),
             Err("maxDepthExceeded")
         );
         assert_eq!(
-            guardrails(&cfg, 0, 16, AgentDefault),
+            guardrails(&cfg, 0, 24, AgentDefault),
             Err("maxChildrenExceeded")
         );
         assert_eq!(guardrails(&cfg, 0, 0, Yolo), Err("yoloNotAllowed"));
@@ -3173,6 +4771,9 @@ mod tests {
             spawn_depth: 1,
             supervisor: Some((AgentKind::Codex, "parent".into())),
             placement_label: Some("tab".into()),
+            keep_open: false,
+            process_ownership: None,
+            rex: None,
             created_at: Instant::now(),
             resolved_session: None,
         }
@@ -3655,6 +5256,7 @@ mod tests {
 
 #[cfg(test)]
 mod supervision_tests {
+    use super::super::live_update::Runtime;
     use super::*;
     use crate::agents::interject::PollOutcome;
     #[cfg(unix)]
@@ -3748,6 +5350,19 @@ mod supervision_tests {
         assert_eq!(result["ok"], false);
         assert_eq!(result["code"], "requestClosed", "{result}");
         assert_eq!(result["reason"], reason);
+    }
+
+    #[cfg(unix)]
+    fn end_session(state: &Arc<ServerState>, kind: AgentKind, id: &str, abnormal: bool) {
+        assert!(state.agents.apply_event(
+            kind,
+            crate::agents::LifecycleEvent::SessionEnd,
+            id,
+            None,
+            None,
+            0,
+        ));
+        session_ended(state, kind, id, abnormal);
     }
 
     #[tokio::test]
@@ -3946,6 +5561,619 @@ mod supervision_tests {
     }
 
     #[tokio::test]
+    async fn parked_antigravity_supervisor_wakes_without_creating_untagged_hook_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        state.config.lock().unwrap().agent_collaboration.enabled = true;
+        let root = "ag-sup";
+        let sup = (AgentKind::Antigravity, root.to_string());
+        state
+            .agents
+            .upsert_working(AgentKind::Antigravity, root, None, Some("/repo".into()));
+        state
+            .agents
+            .upsert_working(CHILD, "child-1", None, Some("/repo".into()));
+        state
+            .agents
+            .set_supervisor(CHILD, "child-1", AgentKind::Antigravity, root)
+            .unwrap();
+
+        assert_eq!(wake_state(&state, &sup), None);
+
+        // Parking on a background task makes the Antigravity supervisor wakeable as Parked.
+        state.antigravity_trees.park_for_test(root);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+
+        // A running folded sub-agent clears parked_on_tasks until the sub-agent finishes.
+        state.antigravity_trees.link(root, "sub-1");
+        assert_eq!(wake_state(&state, &sup), None);
+        state
+            .antigravity_trees
+            .record("sub-1", super::super::antigravity_tree::Seen::Final);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+
+        // Queue while working. Only the later activity can start this wake.
+        state
+            .antigravity_trees
+            .record(root, super::super::antigravity_tree::Seen::Running);
+        let (_entry, _, supervised) = submit(&state, task("child-1", false));
+        assert!(supervised);
+        let routing = &state.collab_supervision.routing;
+        assert!(state.interject.has_tagged_notice(root, INBOX_TAG));
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        state.antigravity_trees.park_for_test(root);
+        observe_lifecycle(
+            &state,
+            AgentKind::Antigravity,
+            root,
+            crate::agents::LifecycleEvent::Activity,
+            false,
+        );
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
+        assert_eq!(state.interject.pending_count(root), 0);
+        assert!(state.interject.has_tagged_notice(root, INBOX_TAG));
+
+        assert!(state.agents.force_idle(root));
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+        state
+            .antigravity_trees
+            .record(root, super::super::antigravity_tree::Seen::Final);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Idle));
+    }
+
+    #[test]
+    fn long_background_task_exempts_only_the_parked_supervisor_from_the_backstop() {
+        use crate::agents::{registry::WORKING_BACKSTOP_SECS, LifecycleEvent};
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        let kind = AgentKind::Antigravity;
+        for id in ["parked", "working"] {
+            state.agents.apply_event(
+                kind,
+                LifecycleEvent::TurnStart,
+                id,
+                None,
+                None,
+                super::super::now_secs() - 45 * 60,
+            );
+        }
+        state.antigravity_trees.park_for_test("parked");
+        assert!(state
+            .agents
+            .refresh_by_session_ids(&state.antigravity_trees.parked_session_ids()));
+        assert!(state.agents.working_backstop_sweep(WORKING_BACKSTOP_SECS));
+        assert!(state.agents.session_working(kind, "parked"));
+        assert!(!state.agents.session_working(kind, "working"));
+    }
+
+    #[tokio::test]
+    async fn turn_end_wakes_immediately_after_a_rejected_parked_wake() {
+        use crate::agents::LifecycleEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = (AgentKind::Antigravity, "parked".to_owned());
+        state.agents.upsert_working(sup.0, &sup.1, None, None);
+        state
+            .agents
+            .set_supervisor(CHILD, "first", sup.0, &sup.1)
+            .unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        state.antigravity_trees.park_for_test(&sup.1);
+        let wake = take_wake(&state, &sup).unwrap();
+        assert_eq!(wake.expected, EffectiveState::Parked);
+        let routing = &state.collab_supervision.routing;
+        {
+            let mut routing = routing.lock().unwrap();
+            finish_wake(
+                &state,
+                &mut routing,
+                &sup,
+                wake.removed_gen,
+                &DeliveryOutcome::rejected("nativeUnavailable"),
+            );
+            assert!(routing.retries[&sup].next_at > Instant::now());
+        }
+        state
+            .antigravity_trees
+            .record(&sup.1, super::super::antigravity_tree::Seen::Final);
+        state
+            .agents
+            .apply_event(sup.0, LifecycleEvent::TurnEnd, &sup.1, None, None, 0);
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Idle));
+        observe_lifecycle(&state, sup.0, &sup.1, LifecycleEvent::TurnEnd, false);
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn manual_turn_start_does_not_consume_an_in_flight_inbox_wake() {
+        use crate::agents::LifecycleEvent;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        assert!(state.agents.force_idle(SID));
+        let wake = take_wake(&state, &sup).unwrap();
+        assert_eq!(wake.expected, EffectiveState::Idle);
+        assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+
+        state
+            .agents
+            .apply_event(PARENT, LifecycleEvent::TurnStart, SID, None, None, 0);
+        observe_lifecycle(&state, PARENT, SID, LifecycleEvent::TurnStart, false);
+        finish_wake(
+            &state,
+            &mut state.collab_supervision.routing.lock().unwrap(),
+            &sup,
+            wake.removed_gen,
+            &DeliveryOutcome::rejected("stateChanged"),
+        );
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+    }
+
+    #[tokio::test]
+    async fn handoff_freezes_wakes_waiting_for_the_gate_and_resumes_on_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let (_entry, _, _) = submit(&state, task("first", false));
+        assert!(state.agents.force_idle(SID));
+        let gate = state.agent_controls.send_gate.lock().await;
+        sweep_pending_wakes(&state);
+        freeze_wakes(&state);
+        assert!(!wakes_settled(&state));
+        drop(gate);
+        while !wakes_settled(&state) {
+            tokio::task::yield_now().await;
+        }
+        assert!(state
+            .collab_supervision
+            .routing
+            .lock()
+            .unwrap()
+            .retries
+            .is_empty());
+        assert_eq!(pending_pointers(&state), HashSet::from([SID.to_owned()]));
+        sweep_pending_wakes(&state);
+        assert!(wakes_settled(&state));
+
+        unfreeze_wakes(&state);
+        sweep_pending_wakes(&state);
+        assert!(!wakes_settled(&state));
+        state.collab_notify.notified().await;
+        assert!(wakes_settled(&state));
+        assert!(state
+            .collab_supervision
+            .routing
+            .lock()
+            .unwrap()
+            .retries
+            .contains_key(&caller().session().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn rejected_in_flight_wake_only_restores_items_arriving_after_an_inbox_read() {
+        for new_ask in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let sup = caller().session().unwrap();
+            let (first, _, _) = submit(&state, task("first", false));
+            state.agents.force_idle(SID);
+            let routing = &state.collab_supervision.routing;
+            routing.lock().unwrap().in_flight.insert(sup.clone());
+            let wake = take_wake(&state, &sup).unwrap();
+            assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+            assert_eq!(
+                inbox(&state, &caller(), None, false, false)["items"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(!first.coordinator.is_finalizing());
+            let _second = new_ask.then(|| submit(&state, task("second", false)));
+            let mut routing = routing.lock().unwrap();
+            routing.in_flight.remove(&sup);
+            finish_wake(
+                &state,
+                &mut routing,
+                &sup,
+                wake.removed_gen,
+                &DeliveryOutcome::rejected("nativeUnavailable"),
+            );
+            assert_eq!(state.interject.has_tagged_notice(SID, INBOX_TAG), new_ask);
+            assert_eq!(routing.retries.contains_key(&sup), new_ask);
+        }
+    }
+
+    fn handoff_fixture(dir: &std::path::Path) -> Arc<ServerState> {
+        let state = fixture(dir);
+        for (child, sup) in [("first", "pending"), ("second", "read")] {
+            state
+                .agents
+                .upsert_working(AgentKind::Antigravity, sup, None, None);
+            state
+                .agents
+                .set_supervisor(CHILD, child, AgentKind::Antigravity, sup)
+                .unwrap();
+        }
+        state
+    }
+
+    #[tokio::test]
+    async fn handoff_restores_notices_and_wakes_only_the_undelivered_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let previous = handoff_fixture(dir.path());
+        freeze_wakes(&previous);
+        for id in ["pending", "read"] {
+            previous.antigravity_trees.park_for_test(id);
+        }
+        assert!(child_note(&previous, &task("first", false), "note-1"));
+        assert!(turn_ended(&previous, CHILD, "second", false));
+        let PollOutcome::Message { delivery, .. } = previous.interject.poll("read") else {
+            panic!("missing turn-end pointer");
+        };
+        hook_consumed(&previous, AgentKind::Antigravity, "read", delivery);
+        assert!(wakes_settled(&previous));
+        let pending = HashSet::from(["pending".to_owned()]);
+        assert_eq!(pending_pointers(&previous), pending);
+
+        let state = handoff_fixture(dir.path());
+        let runtime =
+            Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+        runtime.checkpoint_handoff_state(&previous).unwrap();
+        let _gate = state.agent_controls.send_gate.lock().await;
+        runtime.restore(&state).await.unwrap();
+
+        assert!(state.registry.in_flight_entries().is_empty());
+        let sup = (AgentKind::Antigravity, "pending".into());
+        assert_eq!(wake_state(&state, &sup), Some(EffectiveState::Parked));
+        let notices = state.collab_supervision.notices(&sup);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].id, "note-1");
+        assert_eq!(notices[0].kind, NoticeKind::ChildNote);
+        assert_eq!(
+            state.collab_supervision.notices(&(sup.0, "read".into()))[0].kind,
+            NoticeKind::TurnEnd
+        );
+        assert_eq!(pending_pointers(&state), pending);
+        assert_eq!(
+            state.collab_supervision.routing.lock().unwrap().in_flight,
+            HashSet::from([sup])
+        );
+        assert_eq!(
+            runtime
+                .store
+                .metadata::<Value>("collab_notices_checkpoint")
+                .unwrap(),
+            Some(Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn background_restore_skips_notices_drained_after_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let previous = fixture(dir.path());
+        assert!(turn_ended(&previous, CHILD, "first", false));
+        let state = fixture(dir.path());
+        assert!(state.agents.force_idle(SID));
+        let runtime =
+            Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+        runtime.checkpoint_handoff_state(&previous).unwrap();
+        runtime.restore_handoff_state(&state).unwrap();
+        assert_eq!(
+            inbox(&state, &caller(), None, false, false)["notices"][0]["kind"],
+            "turnEnd"
+        );
+
+        runtime.restore(&state).await.unwrap();
+        assert!(checkpoint_notices(&state).is_empty());
+        assert!(pending_pointers(&state).is_empty());
+        assert!(wakes_settled(&state));
+    }
+
+    #[test]
+    fn discarded_handoff_clears_the_notice_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        assert!(child_note(&state, &task("first", false), "note-1"));
+        let runtime =
+            Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+        runtime.checkpoint_handoff_state(&state).unwrap();
+        runtime.discard_handoff_checkpoints();
+        assert_eq!(
+            runtime
+                .store
+                .metadata::<Value>("collab_notices_checkpoint")
+                .unwrap(),
+            Some(Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_only_reannounces_supervisors_with_an_undelivered_pointer() {
+        use crate::daemon::recovery::{Call, Request, RequestContext, Task};
+        let dir = tempfile::tempdir().unwrap();
+        let previous = handoff_fixture(dir.path());
+        let state = handoff_fixture(dir.path());
+        let runtime =
+            Runtime::open_at(&dir.path().join("requests.sqlite3"), &state.registry).unwrap();
+        for child in ["first", "second"] {
+            let call = Call::new();
+            let task = task(child, false);
+            let request = Request {
+                id: call.id.clone(),
+                task: Task::Ask(Box::new(task.clone())),
+                show: None,
+                created_at_ms: now_ms(),
+            };
+            runtime.store.accept(&request, &call, child).unwrap();
+            let context = RequestContext::new(runtime.store.clone(), call.id, false);
+            let Registration::Created((entry, _, supervised)) =
+                register_ask(&previous, task, None, None, Some(context), false).unwrap()
+            else {
+                panic!("expected a created ask");
+            };
+            assert!(supervised);
+            announce_request(&previous, &entry, false);
+        }
+        let reader = VerifiedCaller::Agent {
+            kind: AgentKind::Antigravity,
+            session_id: "read".into(),
+            title: None,
+        };
+        inbox(&previous, &reader, None, false, false);
+        for id in ["pending", "read"] {
+            previous.antigravity_trees.park_for_test(id);
+        }
+        let pending = pending_pointers(&previous);
+        assert_eq!(pending, HashSet::from(["pending".to_owned()]));
+        runtime.checkpoint_handoff_state(&previous).unwrap();
+
+        let gate = state.agent_controls.send_gate.lock().await;
+        runtime.restore(&state).await.unwrap();
+        for id in ["pending", "read"] {
+            assert!(state.antigravity_trees.parked_on_tasks(id));
+            assert_eq!(
+                state
+                    .registry
+                    .supervised_requests_for(AgentKind::Antigravity, id)
+                    .len(),
+                1
+            );
+        }
+        assert_eq!(pending_pointers(&state), pending);
+        {
+            let routing = state.collab_supervision.routing.lock().unwrap();
+            assert!(!routing.defer_restore_pointers);
+            assert_eq!(
+                routing.in_flight,
+                HashSet::from([(AgentKind::Antigravity, "pending".into())])
+            );
+        }
+        assert_eq!(
+            runtime
+                .store
+                .metadata::<Value>("collab_pending_pointers")
+                .unwrap(),
+            Some(Value::Null)
+        );
+        drop(gate);
+        runtime.release_workers();
+    }
+
+    #[tokio::test]
+    async fn handoff_coalesces_asks_after_restoring_the_supervisors_own_human_wait() {
+        use crate::daemon::recovery::{Call, Request, RequestContext, Store, Task};
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let store = Arc::new(Store::open(&dir.path().join("requests.sqlite3")).unwrap());
+        state.agents.upsert_working(PARENT, "waiting", None, None);
+        state.agents.upsert_working(CHILD, "third", None, None);
+        state
+            .agents
+            .set_supervisor(CHILD, "third", PARENT, "waiting")
+            .unwrap();
+        state.agents.upsert_working(PARENT, "read", None, None);
+        state.agents.upsert_working(CHILD, "fourth", None, None);
+        state
+            .agents
+            .set_supervisor(CHILD, "fourth", PARENT, "read")
+            .unwrap();
+        assert!(state.agents.force_idle(SID));
+        assert!(state.agents.force_idle("waiting"));
+        assert!(state.agents.force_idle("read"));
+
+        let deferred = defer_restore_pointers(&state);
+        for id in ["first", "second", "third", "fourth", "waiting"] {
+            let call = Call::new();
+            let mut ask = task(id, false);
+            let human = id == "waiting";
+            if human {
+                ask.agent_kind = Some(PARENT.as_str().into());
+            }
+            let request = Request {
+                id: call.id.clone(),
+                task: Task::Ask(Box::new(ask.clone())),
+                show: None,
+                created_at_ms: now_ms(),
+            };
+            store.accept(&request, &call, id).unwrap();
+            store
+                .checkpoint(&call.id, "supervision", &json!({"human": human}))
+                .unwrap();
+            let context = RequestContext::new(store.clone(), call.id, true);
+            let Registration::Created((entry, _, supervised)) =
+                register_ask(&state, ask, None, None, Some(context), true).unwrap()
+            else {
+                panic!("expected a created ask");
+            };
+            assert_eq!(supervised, !human);
+            if supervised {
+                announce_request(&state, &entry, true);
+            }
+        }
+        assert_eq!(
+            inbox(
+                &state,
+                &VerifiedCaller::Agent {
+                    kind: PARENT,
+                    session_id: "read".into(),
+                    title: None,
+                },
+                None,
+                false,
+                false,
+            )["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(wakes_settled(&state));
+        assert!(pending_pointers(&state).is_empty());
+        assert!(state.registry.waiting_for_session("waiting"));
+        let start_gen = deferred.start_gen();
+        drop(deferred);
+        finish_restore_handoff(
+            &state,
+            HashSet::from([SID.into(), "waiting".into(), "read".into()]),
+            start_gen,
+        );
+        let routing = state.collab_supervision.routing.lock().unwrap();
+        assert_eq!(
+            routing.in_flight,
+            HashSet::from([caller().session().unwrap()])
+        );
+        assert!(state.interject.has_tagged_notice("waiting", INBOX_TAG));
+        assert!(!state.interject.has_tagged_notice("read", INBOX_TAG));
+        let PollOutcome::Message { delivery, .. } = state.interject.poll(SID) else {
+            panic!("missing restored pointer");
+        };
+        assert_eq!(delivery.interjections().len(), 1);
+        assert!(delivery.text.contains("2 pending"));
+        assert!(delivery.text.contains("pi:first") && delivery.text.contains("pi:second"));
+    }
+
+    #[tokio::test]
+    async fn definite_rejections_back_off_and_only_due_tagged_wakes_are_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        assert!(state.agents.force_idle(SID));
+        let routing = &state.collab_supervision.routing;
+        let rejected = DeliveryOutcome::rejected("nativeUnavailable");
+        {
+            let mut routing = routing.lock().unwrap();
+            for seconds in [15, 30, 60, 60] {
+                assert!(state.interject.remove_tagged_notice(SID, INBOX_TAG));
+                let before = Instant::now();
+                let removed_gen = routing.seq;
+                finish_wake(&state, &mut routing, &sup, removed_gen, &rejected);
+                let retry = &routing.retries[&sup];
+                let delay = Duration::from_secs(seconds);
+                assert!(!retry.waiting_control);
+                assert!(retry.next_at >= before + delay);
+                assert!(retry.next_at <= Instant::now() + delay);
+                assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+            }
+        }
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        routing
+            .lock()
+            .unwrap()
+            .retries
+            .get_mut(&sup)
+            .unwrap()
+            .next_at = Instant::now();
+        sweep_pending_wakes(&state);
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
+        let PollOutcome::Message { delivery, .. } = state.interject.poll(SID) else {
+            panic!()
+        };
+        hook_consumed(&state, PARENT, SID, delivery);
+        assert!(routing.lock().unwrap().retries.is_empty());
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+    }
+
+    #[tokio::test]
+    async fn submitted_or_uncertain_wakes_never_recreate_a_pointer_for_a_pending_ask() {
+        use crate::agents::messenger::DeliveryTier::NativeProtocol;
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        assert!(state.agents.force_idle(SID));
+        let routing = &state.collab_supervision.routing;
+        let transport = "antigravityLs";
+        for outcome in [
+            DeliveryOutcome::Delivered {
+                woke: false,
+                tier: NativeProtocol,
+                transport,
+                started_control: None,
+            },
+            DeliveryOutcome::NativeQueued {
+                woke: false,
+                tier: NativeProtocol,
+                transport,
+            },
+            DeliveryOutcome::Unknown {
+                tier: NativeProtocol,
+                transport,
+            },
+            DeliveryOutcome::rejected("terminalLeftover"),
+        ] {
+            {
+                let mut routing = routing.lock().unwrap();
+                routing.retry(&sup, true);
+                assert_eq!(queue_pointer(&state, &sup), Some(1));
+                assert!(state.interject.remove_tagged_notice(SID, INBOX_TAG));
+                let removed_gen = routing.seq;
+                finish_wake(&state, &mut routing, &sup, removed_gen, &outcome);
+                assert!(routing.retries.is_empty());
+            }
+            assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+            control_operation_finished(&state, sup.0, SID);
+            sweep_pending_wakes(&state);
+            assert!(routing.lock().unwrap().in_flight.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn sweep_wakes_a_pointer_that_became_eligible_without_another_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = fixture(dir.path());
+        let sup = caller().session().unwrap();
+        let (_entry, _, _) = submit(&state, task("first", false));
+        let routing = &state.collab_supervision.routing;
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        assert!(state.agents.force_idle(SID));
+        sweep_pending_wakes(&state);
+        assert!(routing.lock().unwrap().in_flight.contains(&sup));
+        state.collab_notify.notified().await;
+        assert_eq!(routing.lock().unwrap().retries[&sup].attempts, 1);
+        observe_lifecycle(
+            &state,
+            PARENT,
+            SID,
+            crate::agents::LifecycleEvent::TurnStart,
+            false,
+        );
+        assert!(routing.lock().unwrap().retries.is_empty());
+    }
+
+    #[tokio::test]
     async fn idle_children_satisfy_wait_any_without_blocking_stop_or_quiescence() {
         let dir = tempfile::tempdir().unwrap();
         let state = fixture(dir.path());
@@ -4091,7 +6319,13 @@ mod supervision_tests {
         parent.agent_kind = Some(PARENT.as_str().into());
         let (ask, mut rx, supervised) = submit(&state, parent);
         assert!(!supervised);
+        let sup = caller().session().unwrap();
+        assert!(state.agents.force_idle(SID));
+        assert_eq!(wake_eligibility(&state, &sup), Err("waitingHuman"));
         let (child, _, _) = submit(&state, task("first", false));
+        let routing = &state.collab_supervision.routing;
+        assert!(routing.lock().unwrap().in_flight.is_empty());
+        routing.lock().unwrap().retry(&sup, true);
         assert!(state.interject.has_tagged_notice(SID, INBOX_TAG));
         assert_eq!(state.interject.pending_count(SID), 0);
         assert!(ask.coordinator.try_submit(human_answer()));
@@ -4101,6 +6335,8 @@ mod supervision_tests {
             .ends_with("\n[AskHuman Inbox: 1 pending — run AskHuman agents inbox]"));
         assert_eq!(state.interject.pending_count(SID), 0);
         assert_eq!(state.registry.pending_inbox_counts()[SID], 1);
+        assert!(!state.interject.has_tagged_notice(SID, INBOX_TAG));
+        assert!(routing.lock().unwrap().retries.is_empty());
         assert!(!child.coordinator.is_finalizing());
     }
 
@@ -4335,7 +6571,7 @@ mod supervision_tests {
             gui_promote_supervised_request(&state, &b.request_id)["ok"],
             true
         );
-        session_ended(&state, CHILD, "first", false);
+        end_session(&state, CHILD, "first", false);
         assert_eq!(first.try_recv().unwrap().exit_code, 3);
         assert_eq!(second.try_recv().unwrap().exit_code, 3);
         assert!(!state.registry.waiting_for_session("first"));
@@ -4438,7 +6674,7 @@ mod supervision_tests {
             true
         );
         let (crash, mut rx, _) = submit(&state, task("second", false));
-        session_ended(&state, CHILD, "second", true);
+        end_session(&state, CHILD, "second", true);
         assert_closed(&state, &crash.request_id, "childExited");
         assert_eq!(rx.try_recv().unwrap().exit_code, 3);
         assert_eq!(
@@ -4449,6 +6685,7 @@ mod supervision_tests {
             inbox(&state, &caller(), None, false, false)["notices"],
             json!([])
         );
+        state.agents.upsert_working(CHILD, "second", None, None);
         let (handoff, _, _) = submit(&state, task("second", true));
         assert!(!handoff.coordinator.has_channel("supervisor"));
         assert_eq!(
@@ -4461,7 +6698,7 @@ mod supervision_tests {
             "approvedEnd"
         );
         turn_ended(&state, CHILD, "second", false);
-        session_ended(&state, CHILD, "second", true);
+        end_session(&state, CHILD, "second", true);
         assert!(state
             .collab_supervision
             .notices(&(PARENT, SID.into()))
@@ -4472,7 +6709,7 @@ mod supervision_tests {
             .rework(&(CHILD, "first".into()), "check the output");
         let (a, _, _) = submit(&state, task("first", false));
         let (b, _, _) = submit(&state, task("first", true));
-        session_ended(&state, PARENT, SID, false);
+        end_session(&state, PARENT, SID, false);
         assert!(state.agents.supervisor_of(CHILD, "first").is_none());
         for e in [a, b] {
             assert!(e.human_dispatched.load(Ordering::SeqCst));
@@ -4743,5 +6980,1397 @@ mod supervision_tests {
             denied_error(Some("  handle directly  ")),
             json!({"ok": false, "code": "policyDenied", "reason": "handle directly"})
         );
+    }
+    #[cfg(unix)]
+    mod close_tests {
+        use super::super::super::{
+            control_loop, idle_exit_due, inbound, replacement_drain_ready, session_edit, subs,
+            Reader, Writer,
+        };
+        use super::*;
+        use crate::agents::{result::Observation, session_edit::Op, LifecycleEvent};
+        use crate::integrations::terminal_placement::{ParentRexWindow, WindowLayerSnapshot};
+        use crate::onboarding::testutil;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::sync::Barrier;
+
+        macro_rules! isolated {
+            ($name:ident) => {
+                if !testutil::in_child() {
+                    return testutil::run_in_child(module_path!(), stringify!($name));
+                }
+            };
+        }
+
+        fn observed(outcome: TurnOutcome) -> Observation {
+            serde_json::from_value(
+                json!({"turnId":"round", "result":{"turnId":"round","outcome":outcome,"at":0}}),
+            )
+            .unwrap()
+        }
+
+        fn add_child(state: &ServerState, kind: AgentKind, id: &str, parent: &str) {
+            state.agents.apply_observed(
+                kind,
+                LifecycleEvent::TurnStart,
+                id,
+                None,
+                None,
+                100,
+                Some(&Observation {
+                    turn_id: Some("round".into()),
+                    ..Default::default()
+                }),
+            );
+            let sup = (PARENT, parent.to_owned());
+            assert!(state.agents.bind_collab_spawn(
+                kind,
+                id,
+                Some(0),
+                Some(sup.clone()),
+                None,
+                1,
+                Some(sup),
+                Some("split".into()),
+                false,
+                Some(LaunchProcessOwnership {
+                    launch_id: id.into(),
+                    has_wrapper: true,
+                    ctrl_socket_path: Some("wrapper.sock".into())
+                }),
+                Some(OwnedRexBlock {
+                    server: None,
+                    session_id: "rex".into(),
+                    window_id: "window".into(),
+                    block_id: id.into(),
+                    parent_window_id: Some("window".into()),
+                    parent_block_id: Some(parent.into()),
+                    dedicated_window: false,
+                    launch_id: id.into()
+                })
+            ));
+        }
+
+        fn completed(state: &ServerState, id: &str, parent: &str) -> AgentRecord {
+            add_child(state, CHILD, id, parent);
+            state.agents.approve_end(CHILD, id, 101, None).unwrap();
+            let result = observed(TurnOutcome::Completed);
+            assert!(
+                state
+                    .agents
+                    .apply_observed(
+                        CHILD,
+                        LifecycleEvent::TurnEnd,
+                        id,
+                        None,
+                        None,
+                        102,
+                        Some(&result)
+                    )
+                    .accepted
+            );
+            assert!(arm_auto_close(state, CHILD, id));
+            state.agents.active_record(CHILD, id).unwrap()
+        }
+
+        async fn ipc_event(state: &Arc<ServerState>, event: ipc::ClientMsg) -> Option<ServerMsg> {
+            let (mut client, daemon) = tokio::io::duplex(8192);
+            let (read, write) = tokio::io::split(daemon);
+            let mut reader: Reader = Box::new(BufReader::new(read));
+            let mut writer: Writer = Box::new(write);
+            ipc::write_msg(&mut client, &event).await.unwrap();
+            client.shutdown().await.unwrap();
+            control_loop(&mut reader, &mut writer, state).await;
+            drop((reader, writer));
+            ipc::read_msg(&mut BufReader::new(client)).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn unauthenticated_ipc_cannot_adopt_a_session() {
+            isolated!(unauthenticated_ipc_cannot_adopt_a_session);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            state.agents.upsert_working(CHILD, "target", None, None);
+            let op = Op::AdoptSession {
+                target_agent: CHILD,
+                target_session_id: "target".into(),
+                supervisor_agent: PARENT,
+                supervisor_session_id: SID.into(),
+            };
+            let Some(ServerMsg::SessionEdit { result: Ok(result) }) =
+                ipc_event(&state, ipc::ClientMsg::SessionEdit { op: op.clone() }).await
+            else {
+                panic!("missing session edit response");
+            };
+            assert_eq!(result["code"], "unauthenticatedCaller");
+            assert_eq!(state.agents.supervisor_of(CHILD, "target"), None);
+            assert_eq!(session_edit::handle(&state, op).await.unwrap()["ok"], true);
+        }
+
+        #[tokio::test]
+        async fn late_end_reply_cannot_approve_a_new_turn_or_process() {
+            isolated!(late_end_reply_cannot_approve_a_new_turn_or_process);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            for (id, event, pid) in [
+                ("first", LifecycleEvent::TurnStart, 42),
+                ("second", LifecycleEvent::SessionStart, 43),
+            ] {
+                if event == LifecycleEvent::SessionStart {
+                    state.agents.touch_activity(CHILD, id, Some(41));
+                }
+                let (entry, mut rx, supervised) = submit(&state, task(id, true));
+                assert!(supervised);
+                let request = &entry.request_id;
+                let before = state.agents.active_record(CHILD, id).unwrap();
+                assert_eq!(
+                    state.collab_supervision.request_gen(request),
+                    Some((before.process_gen, before.turn_gen))
+                );
+                assert!(state
+                    .agents
+                    .apply_event(CHILD, event, id, Some(pid), None, 0));
+                let result = answer(&state, request, json!({"approveEnd":true}));
+                assert_eq!(result["action"], "replied");
+                assert_eq!(result["reason"], "sessionChanged");
+                assert!(rx
+                    .recv()
+                    .await
+                    .unwrap()
+                    .stdout
+                    .ends_with("[selected_options]\nEnd"));
+                assert!(!state.agents.is_approved_end(CHILD, id));
+                assert_eq!(state.collab_supervision.request_gen(request), None);
+            }
+        }
+
+        #[tokio::test]
+        async fn stale_session_end_preserves_revived_supervision_and_requests() {
+            isolated!(stale_session_end_preserves_revived_supervision_and_requests);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let id = "first";
+            let old = state.agents.process_gen_of(CHILD, id).unwrap();
+            state
+                .agents
+                .apply_event(CHILD, LifecycleEvent::SessionEnd, id, None, None, 0);
+            state.agents.upsert_working(CHILD, id, None, None);
+            assert!(state.agents.process_gen_of(CHILD, id).unwrap() > old);
+            state
+                .agents
+                .upsert_working(PARENT, "new-parent", None, None);
+            state
+                .agents
+                .set_supervisor(CHILD, id, PARENT, "new-parent")
+                .unwrap();
+            let (entry, _rx, supervised) = submit(&state, task(id, true));
+            assert!(supervised);
+
+            session_ended(&state, CHILD, id, true);
+
+            assert_eq!(
+                state.agents.supervisor_of(CHILD, id),
+                Some((PARENT, "new-parent".into()))
+            );
+            assert!(!entry.coordinator.is_finalizing());
+            assert!(state
+                .collab_supervision
+                .request_gen(&entry.request_id)
+                .is_some());
+            assert_eq!(state.registry.pending_inbox_counts()["new-parent"], 1);
+            assert!(state.interject.has_tagged_notice("new-parent", INBOX_TAG));
+        }
+
+        #[tokio::test]
+        async fn natural_exit_removes_the_ended_wrappers_token() {
+            isolated!(natural_exit_removes_the_ended_wrappers_token);
+            testutil::throwaway_home();
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            add_child(&state, CHILD, "wrapped", SID);
+            launch_ctrl::save_token("wrapped", &launch_ctrl::generate_token()).unwrap();
+            end_session(&state, CHILD, "wrapped", false);
+            assert!(launch_ctrl::load_token("wrapped").is_none());
+        }
+
+        #[tokio::test]
+        async fn approval_survives_stop_drain_and_arms_only_on_same_turn_completion() {
+            isolated!(approval_survives_stop_drain_and_arms_only_on_same_turn_completion);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            add_child(&state, CHILD, "child", SID);
+            let (entry, _rx, _) = submit(&state, task("child", true));
+            assert_eq!(
+                answer(&state, &entry.request_id, json!({"approveEnd":true}))["action"],
+                "approvedEnd"
+            );
+            let record = || state.agents.active_record(CHILD, "child").unwrap();
+            let before = record().approved_end.unwrap();
+            assert_eq!(before.due_at, None);
+            let stop =
+                serde_json::from_value(json!({"type":"agentEvent","agent":"pi","event":"activity",
+                "session_id":"child","interject_poll":true,"stop_drain":true}))
+                .unwrap();
+            assert!(matches!(
+                ipc_event(&state, stop).await,
+                Some(ServerMsg::InterjectDecision { .. })
+            ));
+            assert_eq!(record().approved_end, Some(before));
+            let end =
+                serde_json::from_value(json!({"type":"agentEvent","agent":"pi","event":"turn-end",
+                "session_id":"child","observation":observed(TurnOutcome::Completed)}))
+                .unwrap();
+            ipc_event(&state, end).await;
+            let approval = record().approved_end.unwrap();
+            assert_eq!(approval.due_at, Some(approval.completed_at.unwrap() + 600));
+            assert_eq!(
+                approval.completed_result_id,
+                Some(record().last_turn_result.unwrap().id)
+            );
+            agent_control::apply(
+                &state,
+                CHILD,
+                "child",
+                LifecycleEvent::TurnStart,
+                Observation::default(),
+                None,
+            );
+            assert!(record().approved_end.is_none());
+
+            for (kind, id) in [(AgentKind::Grok, "grok"), (AgentKind::Antigravity, "agy")] {
+                add_child(&state, kind, id, SID);
+                state.agents.approve_end(kind, id, 101, None).unwrap();
+                let mut end = observed(TurnOutcome::Completed);
+                agent_control::apply(&state, kind, id, LifecycleEvent::TurnEnd, end.clone(), None);
+                let approval = || state.agents.active_record(kind, id).unwrap().approved_end;
+                let first = approval().unwrap();
+                assert!(first.due_at.is_some());
+                if kind == AgentKind::Grok {
+                    end.result.as_mut().unwrap().notify = Some(true);
+                    agent_control::apply(&state, kind, id, LifecycleEvent::TurnEnd, end, None);
+                    assert_eq!(approval(), Some(first));
+                } else {
+                    agent_control::apply(
+                        &state,
+                        kind,
+                        id,
+                        LifecycleEvent::Activity,
+                        Observation::default(),
+                        None,
+                    );
+                    assert_eq!(approval(), None);
+                }
+            }
+            for (id, outcome) in [
+                ("failed", TurnOutcome::Failed),
+                ("interrupted", TurnOutcome::Interrupted),
+            ] {
+                add_child(&state, CHILD, id, SID);
+                state.agents.approve_end(CHILD, id, 101, None).unwrap();
+                assert!(state.agents.working_backstop_sweep(60));
+                assert!(!arm_auto_close(&state, CHILD, id));
+                agent_control::apply(
+                    &state,
+                    CHILD,
+                    id,
+                    LifecycleEvent::TurnEnd,
+                    observed(outcome),
+                    None,
+                );
+                assert!(!state.agents.is_approved_end(CHILD, id));
+            }
+        }
+
+        #[tokio::test]
+        async fn approval_after_completion_uses_completion_time_and_valid_deferral_is_bounded() {
+            isolated!(approval_after_completion_uses_completion_time_and_valid_deferral_is_bounded);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            completed(&state, "late", SID);
+            let (entry, _rx, _) = submit(&state, task("late", true));
+            assert!(!state.agents.is_approved_end(CHILD, "late"));
+            assert_eq!(
+                answer(&state, &entry.request_id, json!({"approveEnd":true}))["action"],
+                "approvedEnd"
+            );
+            let record = || state.agents.active_record(CHILD, "late").unwrap();
+            assert_eq!(record().approved_end.unwrap().due_at, Some(702));
+            for grace in [600, 30] {
+                configure(&state, true, grace);
+                let before = now_secs();
+                let (barrier, worker) =
+                    suspend(&state, record(), ProbeVerdict::Defer("draft")).await;
+                barrier.wait().await;
+                assert!(!worker.await.unwrap());
+                let due = record().approved_end.unwrap().due_at.unwrap();
+                let delta = grace.min(60);
+                assert!((before + delta..=now_secs() + delta).contains(&due));
+            }
+            configure(&state, true, 600);
+            let (barrier, worker) = suspend(&state, record(), ProbeVerdict::AlreadyGone).await;
+            barrier.wait().await;
+            assert!(!worker.await.unwrap());
+            assert_eq!(record().approved_end.unwrap().due_at, None);
+        }
+
+        #[tokio::test]
+        async fn pressure_probe_rechecks_the_live_cap_before_committing() {
+            isolated!(pressure_probe_rechecks_the_live_cap_before_committing);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let child = completed(&state, "child", SID);
+            let set_limit = |cap| {
+                state
+                    .config
+                    .lock()
+                    .unwrap()
+                    .agent_collaboration
+                    .max_children_per_parent = cap
+            };
+            set_limit(1);
+            let probe = begin_auto_probe(&state, &child, CloseTrigger::PressureQuota)
+                .await
+                .unwrap();
+            set_limit(2);
+            assert!(
+                !finish_auto_probe(
+                    &state,
+                    child.clone(),
+                    CloseTrigger::PressureQuota,
+                    probe,
+                    ProbeVerdict::Ready
+                )
+                .await
+            );
+            assert!(state
+                .collab_audit
+                .query(Some("child"), 10)
+                .unwrap()
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn unavailable_wrapper_consumes_the_deadline_before_the_next_sweep() {
+            isolated!(unavailable_wrapper_consumes_the_deadline_before_the_next_sweep);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let child = completed(&state, "child", SID);
+            let due = || {
+                state
+                    .agents
+                    .due_auto_close_candidates(true, 600, now_secs())
+            };
+            assert_eq!(due().len(), 1);
+            // No token exists for this synthetic wrapper. Dispatch must fail without signalling a PID.
+            let (barrier, worker) = suspend(&state, child.clone(), ProbeVerdict::Ready).await;
+            barrier.wait().await;
+            assert!(!worker.await.unwrap());
+            assert!(!state.close_coord.has_dispatched());
+            let current = state.agents.active_record(CHILD, "child").unwrap();
+            assert_eq!(current.approved_end.unwrap().due_at, None);
+            assert!(due().is_empty());
+            let restored = AgentRegistry::load(&[])
+                .active_record(CHILD, "child")
+                .unwrap();
+            assert_eq!(restored.approved_end.unwrap().due_at, None);
+            assert!(begin_auto_probe(&state, &child, CloseTrigger::AutoGrace)
+                .await
+                .is_none());
+            let history = state.collab_audit.query(Some("child"), 10).unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].outcome, "error");
+            assert_eq!(history[0].reason.as_deref(), Some("wrapperUnavailable"));
+        }
+
+        async fn suspend(
+            state: &Arc<ServerState>,
+            candidate: AgentRecord,
+            verdict: ProbeVerdict,
+        ) -> (Arc<Barrier>, tokio::task::JoinHandle<bool>) {
+            let probe = begin_auto_probe(state, &candidate, CloseTrigger::AutoGrace)
+                .await
+                .unwrap();
+            let pause = Arc::new(Barrier::new(2));
+            let gate = pause.clone();
+            let shared = state.clone();
+            let task = tokio::spawn(async move {
+                gate.wait().await;
+                gate.wait().await;
+                finish_auto_probe(&shared, candidate, CloseTrigger::AutoGrace, probe, verdict).await
+            });
+            pause.wait().await;
+            (pause, task)
+        }
+
+        #[tokio::test]
+        async fn delivery_excludes_dispatch_and_cancels_a_suspended_probe() {
+            isolated!(delivery_excludes_dispatch_and_cancels_a_suspended_probe);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let child = completed(&state, "child", SID);
+            let (pause, close) = suspend(&state, child.clone(), ProbeVerdict::Defer("draft")).await;
+            let delivery = state
+                .close_coord
+                .begin_delivery((CHILD, "child".into()))
+                .unwrap();
+            drop(delivery);
+            pause.wait().await;
+            assert!(!close.await.unwrap());
+            assert_eq!(
+                state
+                    .agents
+                    .active_record(CHILD, "child")
+                    .unwrap()
+                    .approved_end,
+                child.approved_end
+            );
+            let (pause, close) = suspend(&state, child, ProbeVerdict::Ready).await;
+            let request =
+                MessageRequest::new(CHILD, "child", Sender::human("test"), "continue", vec![]);
+            agent_control::deliver(&state, &request, &agent_control::LiveChats).await;
+            pause.wait().await;
+            assert!(!close.await.unwrap());
+            assert!(!state.agents.is_approved_end(CHILD, "child"));
+            state.agents.approve_end(PARENT, SID, 100, None).unwrap();
+            let probe = state
+                .close_coord
+                .begin_probe((PARENT, SID.into()), 0, CloseTrigger::AutoGrace)
+                .unwrap();
+            inbound::deliver_msg(&state, "feishu", SID, "new work", Lang::En).unwrap();
+            assert!(!probe.is_valid());
+            assert!(!state.agents.is_approved_end(PARENT, SID));
+            drop(probe);
+            let guard = state
+                .close_coord
+                .reserve_direct_dispatch((PARENT, SID.into()), 0, CloseTrigger::ExplicitHuman)
+                .unwrap();
+            let before = state.interject.pending_count(SID);
+            assert!(inbound::deliver_msg(&state, "feishu", SID, "too late", Lang::En).is_err());
+            assert_eq!(state.interject.pending_count(SID), before);
+            let request =
+                MessageRequest::new(PARENT, SID, Sender::human("test"), "too late", vec![]);
+            assert!(
+                matches!(agent_control::deliver(&state,&request,&agent_control::LiveChats).await,
+                DeliveryOutcome::Rejected{reason} if reason=="sessionClosing")
+            );
+            drop(guard);
+        }
+
+        fn configure(state: &ServerState, enabled: bool, grace: u64) {
+            let (old, new) = {
+                let mut cfg = state.config.lock().unwrap();
+                let old = cfg.agent_collaboration.clone();
+                cfg.agent_collaboration.enabled = enabled;
+                cfg.agent_collaboration.auto_close_grace_secs = grace;
+                (old, cfg.agent_collaboration.clone())
+            };
+            reconcile_schedules(state, &old, &new);
+        }
+
+        #[tokio::test]
+        async fn suspended_probe_cannot_restore_a_cancelled_deadline() {
+            isolated!(suspended_probe_cannot_restore_a_cancelled_deadline);
+            let dir = tempfile::tempdir().unwrap();
+            for mutation in ["turn", "ask", "detach", "adopt", "disable", "zero"] {
+                let state = fixture(dir.path());
+                let child = completed(&state, "child", SID);
+                let (pause, close) = suspend(&state, child, ProbeVerdict::Defer("focused")).await;
+                match mutation {
+                    "turn" => agent_control::apply(
+                        &state,
+                        CHILD,
+                        "child",
+                        LifecycleEvent::TurnStart,
+                        Observation::default(),
+                        None,
+                    ),
+                    "ask" => {
+                        let _request = submit(&state, task("child", false));
+                    }
+                    "detach" => assert_eq!(gui_detach_session(&state, CHILD, "child")["ok"], true),
+                    "adopt" => assert_eq!(
+                        gui_adopt_session(&state, CHILD, "child", CHILD, "first")["ok"],
+                        true
+                    ),
+                    "disable" => configure(&state, false, 600),
+                    _ => configure(&state, true, 0),
+                }
+                pause.wait().await;
+                assert!(!close.await.unwrap());
+                assert_eq!(
+                    state
+                        .agents
+                        .active_record(CHILD, "child")
+                        .unwrap()
+                        .approved_end
+                        .and_then(|a| a.due_at),
+                    None,
+                    "{mutation}"
+                );
+                assert!(!state.close_coord.has_dispatched());
+            }
+        }
+
+        fn success() -> CloseOutcome {
+            CloseOutcome {
+                accepted: true,
+                indeterminate: false,
+                process_closed: true,
+                pane_closed: true,
+                stage_used: CloseStage::WrapperSocket,
+                detail: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn probing_crashes_remain_visible_and_accepted_closes_preserve_completion() {
+            isolated!(probing_crashes_remain_visible_and_accepted_closes_preserve_completion);
+            let dir = tempfile::tempdir().unwrap();
+            for accepted in [false, true] {
+                let state = fixture(dir.path());
+                let child = completed(&state, "child", SID);
+                turn_ended(&state, CHILD, "child", false);
+                let sup = caller().session().unwrap();
+                let (pause, task) = suspend(&state, child.clone(), ProbeVerdict::Ready).await;
+                if accepted {
+                    task.abort();
+                    assert!(task.await.unwrap_err().is_cancelled());
+                    let guard = state
+                        .close_coord
+                        .reserve_direct_dispatch(
+                            (CHILD, "child".into()),
+                            0,
+                            CloseTrigger::PressureLayout,
+                        )
+                        .unwrap();
+                    state
+                        .close_coord
+                        .mark_wrapper_accepted(CHILD, "child", guard.op_id());
+                    agent_control::apply(
+                        &state,
+                        CHILD,
+                        "child",
+                        LifecycleEvent::SessionEnd,
+                        Observation::default(),
+                        None,
+                    );
+                    assert!(converge_ended_session(
+                        &state,
+                        CHILD,
+                        "child",
+                        0,
+                        CloseTrigger::PressureLayout,
+                        false,
+                        &success()
+                    ));
+                    assert_eq!(
+                        state.collab_supervision.notices(&sup)[0].kind,
+                        NoticeKind::TurnEnd
+                    );
+                    drop(guard);
+                } else {
+                    agent_control::apply(
+                        &state,
+                        CHILD,
+                        "child",
+                        LifecycleEvent::SessionEnd,
+                        Observation::default(),
+                        None,
+                    );
+                    pause.wait().await;
+                    assert!(!task.await.unwrap());
+                    assert_eq!(
+                        state.collab_supervision.notices(&sup)[0].kind,
+                        NoticeKind::ChildExitedError
+                    );
+                }
+                assert_eq!(
+                    state
+                        .agents
+                        .ended_session_ids()
+                        .iter()
+                        .filter(|id| *id == "child")
+                        .count(),
+                    1
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn committed_wrapper_close_survives_eof_and_lost_ack_is_partial() {
+            isolated!(committed_wrapper_close_survives_eof_and_lost_ack_is_partial);
+            for lose_ack in [false, true] {
+                let dir = tempfile::tempdir_in("/tmp").unwrap();
+                let state = fixture(dir.path());
+                let path = dir.path().join("control.sock");
+                let listener = tokio::net::UnixListener::bind(&path).unwrap();
+                let token = launch_ctrl::generate_token();
+                launch_ctrl::save_token("launch", &token).unwrap();
+                let sup = caller().session().unwrap();
+                state.agents.upsert_working(CHILD, "wrap", None, None);
+                assert!(state.agents.bind_collab_spawn(
+                    CHILD,
+                    "wrap",
+                    Some(0),
+                    Some(sup.clone()),
+                    None,
+                    1,
+                    Some(sup.clone()),
+                    None,
+                    false,
+                    Some(LaunchProcessOwnership {
+                        launch_id: "launch".into(),
+                        has_wrapper: true,
+                        ctrl_socket_path: Some(path.to_string_lossy().into_owned())
+                    }),
+                    None
+                ));
+                let barrier = Arc::new(Barrier::new(2));
+                let gate = barrier.clone();
+                let wrapper = tokio::spawn(async move {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(socket);
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(request["launchId"], "launch");
+                    assert_eq!(request["token"], token);
+                    gate.wait().await;
+                    gate.wait().await;
+                    if !lose_ack {
+                        stream.get_mut().write_all(b"{\"accepted\":true}\n{\"exited\":true,\"forced\":false,\"targetExited\":true}\n").await.unwrap();
+                    }
+                });
+                let shared = state.clone();
+                let waiter = tokio::spawn(async move {
+                    gui_close_session(&shared, CHILD, "wrap", true, Some(0)).await
+                });
+                barrier.wait().await;
+                assert!(state.close_coord.is_dispatched(CHILD, "wrap"));
+                assert!(!replacement_drain_ready(&state));
+                assert_eq!(gui_close_capability(&state, CHILD, "wrap")["closing"], true);
+                assert_eq!(
+                    gui_close_session(&state, CHILD, "wrap", true, Some(0)).await["code"],
+                    "alreadyClosing"
+                );
+                waiter.abort();
+                assert!(waiter.await.unwrap_err().is_cancelled());
+                if lose_ack {
+                    agent_control::apply(
+                        &state,
+                        CHILD,
+                        "wrap",
+                        LifecycleEvent::SessionEnd,
+                        Observation::default(),
+                        None,
+                    );
+                }
+                let done = state.close_coord.dispatch_notify.notified();
+                barrier.wait().await;
+                done.await;
+                wrapper.await.unwrap();
+                assert!(!state.agents.has_active_session(CHILD, "wrap"));
+                assert!(launch_ctrl::load_token("launch").is_none());
+                let history = state.collab_audit.query(Some("wrap"), 10).unwrap();
+                assert_eq!(
+                    history[0].outcome,
+                    if lose_ack { "partial" } else { "closed" }
+                );
+                if lose_ack {
+                    assert_eq!(
+                        state.collab_supervision.notices(&sup)[0].kind,
+                        NoticeKind::ChildExitedError
+                    );
+                } else {
+                    assert!(state.collab_supervision.notices(&sup).is_empty());
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn parent_exit_deferral_does_not_detach_a_new_supervisor() {
+            isolated!(parent_exit_deferral_does_not_detach_a_new_supervisor);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            completed(&state, "child", SID);
+            let (request, _rx, _) = submit(&state, task("first", false));
+            state
+                .agents
+                .apply_event(PARENT, LifecycleEvent::SessionEnd, SID, None, None, 0);
+            let mut children = {
+                let mut routing = state.collab_supervision.routing.lock().unwrap();
+                cleanup_children(&state, &mut routing, SID)
+            };
+            assert_eq!(children.len(), 1);
+            assert!(request.human_dispatched.load(Ordering::SeqCst));
+            assert!(state.agents.supervisor_of(CHILD, "first").is_none());
+            let child = children.pop().unwrap();
+            let probe = begin_auto_probe(&state, &child, CloseTrigger::ParentExit)
+                .await
+                .unwrap();
+            let gate = Arc::new(Barrier::new(2));
+            let shared = state.clone();
+            let release = gate.clone();
+            let worker = tokio::spawn(async move {
+                release.wait().await;
+                assert!(
+                    !finish_auto_probe(
+                        &shared,
+                        child.clone(),
+                        CloseTrigger::ParentExit,
+                        probe,
+                        ProbeVerdict::Defer("focused")
+                    )
+                    .await
+                );
+                detach_orphan(&shared, &child);
+            });
+            assert_eq!(
+                gui_adopt_session(&state, CHILD, "child", CHILD, "second")["ok"],
+                true
+            );
+            gate.wait().await;
+            worker.await.unwrap();
+            assert_eq!(
+                state.agents.supervisor_of(CHILD, "child"),
+                Some((CHILD, "second".into()))
+            );
+            state
+                .agents
+                .apply_event(CHILD, LifecycleEvent::SessionEnd, "second", None, None, 0);
+            let recovery = super::super::super::live_update::Runtime::open_at(
+                &dir.path().join("requests.sqlite3"),
+                &state.registry,
+            )
+            .unwrap();
+            assert!(recovery.is_restoring());
+            recovery.restore(&state).await.unwrap();
+            assert!(!recovery.is_restoring());
+            assert!(state.agents.supervisor_of(CHILD, "child").is_none());
+        }
+
+        #[tokio::test]
+        async fn idle_exit_waits_for_eligible_deadlines_but_replacement_does_not() {
+            isolated!(idle_exit_waits_for_eligible_deadlines_but_replacement_does_not);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let child = completed(&state, "child", SID);
+            for id in [SID, "first", "second"] {
+                state.agents.force_idle(id);
+            }
+            state.active.store(0, Ordering::SeqCst);
+            *state.last_active.lock().unwrap() = Instant::now() - Duration::from_secs(301);
+            let idle = || idle_exit_due(&state, Duration::from_secs(300));
+            assert!(replacement_drain_ready(&state));
+            assert!(!idle());
+            configure(&state, false, 600);
+            assert!(idle());
+            let now = now_secs();
+            configure(&state, true, 600);
+            let due = || {
+                state
+                    .agents
+                    .active_record(CHILD, "child")
+                    .unwrap()
+                    .approved_end
+                    .unwrap()
+                    .due_at
+            };
+            assert!(due().unwrap() >= now + 60);
+            assert!(!idle());
+            configure(&state, true, 90);
+            assert_eq!(due(), Some(192));
+            let mut owner = child.process_ownership.unwrap();
+            owner.ctrl_socket_path = None;
+            let sup = caller().session().unwrap();
+            assert!(state.agents.bind_collab_spawn(
+                CHILD,
+                "child",
+                Some(0),
+                Some(sup.clone()),
+                None,
+                1,
+                Some(sup),
+                None,
+                false,
+                Some(owner),
+                child.owned_rex_block
+            ));
+            assert!(idle());
+            let guard = state
+                .close_coord
+                .reserve_direct_dispatch((CHILD, "child".into()), 0, CloseTrigger::ExplicitHuman)
+                .unwrap();
+            assert!(!idle());
+            assert!(!replacement_drain_ready(&state));
+            drop(guard);
+            assert!(idle());
+        }
+
+        fn pending() -> PendingSpawn {
+            PendingSpawn {
+                agent: CHILD,
+                cwd: "/tmp".into(),
+                parent_kind: Some(PARENT),
+                parent_session_id: Some(SID.into()),
+                spawn_label: None,
+                title: None,
+                spawn_depth: 1,
+                supervisor: caller().session(),
+                placement_label: None,
+                keep_open: false,
+                process_ownership: None,
+                rex: None,
+                created_at: Instant::now(),
+                resolved_session: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn quota_reclaims_only_after_authorization_and_reserves_concurrently() {
+            isolated!(quota_reclaims_only_after_authorization_and_reserves_concurrently);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            for n in 0..24 {
+                completed(&state, &format!("child-{n}"), SID);
+            }
+            assert_eq!(state.agents.active_children_count(SID), 24);
+            let mut cfg = state.config_snapshot();
+            cfg.agent_collaboration.default_policy = CollabPolicy::Deny;
+            let action: CollabAction = serde_json::from_value(
+                json!({"action":"spawn","agent":"pi","task":"review","cwd":dir.path()}),
+            )
+            .unwrap();
+            assert_eq!(
+                spawn(&state, &cfg, &caller(), action).await.unwrap()["code"],
+                "policyDenied"
+            );
+            assert_eq!(state.agents.active_children_count(SID), 24);
+            let barrier = Arc::new(Barrier::new(2));
+            let reserve = |key: &'static str| {
+                let shared = state.clone();
+                let gate = barrier.clone();
+                tokio::spawn(async move {
+                    gate.wait().await;
+                    reserve_with_pressure(
+                        &shared,
+                        key,
+                        &pending(),
+                        SpawnPermission::AgentDefault,
+                        |child| {
+                            std::future::ready(converge_ended_session(
+                                &shared,
+                                child.kind,
+                                &child.session_id,
+                                child.process_gen,
+                                CloseTrigger::PressureQuota,
+                                false,
+                                &success(),
+                            ))
+                        },
+                    )
+                    .await
+                    .unwrap()
+                })
+            };
+            let a = reserve("one");
+            let b = reserve("two");
+            let slots = (a.await.unwrap(), b.await.unwrap());
+            assert_eq!(state.agents.active_children_count(SID), 22);
+            assert_eq!(state.pending_spawns.lock().unwrap().count(SID), 2);
+            drop(slots);
+            assert_eq!(state.pending_spawns.lock().unwrap().count(SID), 0);
+            state
+                .config
+                .lock()
+                .unwrap()
+                .agent_collaboration
+                .max_children_per_parent = 20;
+            let slot = reserve_with_pressure(
+                &state,
+                "third",
+                &pending(),
+                SpawnPermission::AgentDefault,
+                |child| {
+                    std::future::ready(converge_ended_session(
+                        &state,
+                        child.kind,
+                        &child.session_id,
+                        child.process_gen,
+                        CloseTrigger::PressureQuota,
+                        false,
+                        &success(),
+                    ))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(state.agents.active_children_count(SID), 19);
+            assert!(!state.agents.has_active_session(CHILD, "child-4"));
+            drop(slot);
+        }
+
+        #[tokio::test]
+        async fn shared_window_pressure_only_selects_own_floating_then_oldest_tiled() {
+            isolated!(shared_window_pressure_only_selects_own_floating_then_oldest_tiled);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            state.agents.upsert_working(PARENT, "other", None, None);
+            for (id, parent) in [("a", SID), ("b", "other"), ("c", SID), ("d", SID)] {
+                completed(&state, id, parent);
+            }
+            let window = ParentRexWindow {
+                server: None,
+                session_id: "rex".into(),
+                window_id: "window".into(),
+                parent_block_id: "main".into(),
+            };
+            let layers = WindowLayerSnapshot {
+                tiled_children: vec!["a".into(), "c".into()],
+                floating_children: vec!["d".into(), "b".into()],
+            };
+            let barrier = Arc::new(Barrier::new(2));
+            let select = |parent: &'static str| {
+                let state = state.clone();
+                let window = window.clone();
+                let layers = layers.clone();
+                let barrier = barrier.clone();
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    let _guard =
+                        crate::integrations::terminal_placement::rex_window_lock(&window.key())
+                            .lock_owned()
+                            .await;
+                    layout_candidates(&state, &(PARENT, parent.into()), &window, &layers)
+                        .into_iter()
+                        .map(|r| r.session_id)
+                        .collect::<Vec<_>>()
+                })
+            };
+            let a = select(SID);
+            let b = select("other");
+            assert_eq!(a.await.unwrap(), ["d", "a", "c"]);
+            assert_eq!(b.await.unwrap(), ["b"]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn explicit_permissions_confirmation_generation_and_remote_boundary() {
+            isolated!(explicit_permissions_confirmation_generation_and_remote_boundary);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let child = completed(&state, "child", SID);
+            let stranger = VerifiedCaller::Agent {
+                kind: CHILD,
+                session_id: "first".into(),
+                title: None,
+            };
+            for force in [false, true] {
+                assert_eq!(
+                    explicit_close(&state, &stranger, CHILD, "child", force, None).await["code"],
+                    "notSupervisor"
+                );
+            }
+            assert_eq!(
+                gui_close_session(&state, CHILD, "child", true, Some(1)).await["code"],
+                "sessionChanged"
+            );
+            let eligibility = CloseEligibility {
+                record: child,
+                busy: false,
+            };
+            assert_eq!(
+                authorize_close(&caller(), &eligibility, false),
+                Ok(CloseTrigger::ExplicitAgent)
+            );
+            assert_eq!(
+                authorize_close(&VerifiedCaller::HumanScript, &eligibility, false),
+                Ok(CloseTrigger::ExplicitHuman)
+            );
+            let _delivery = state
+                .close_coord
+                .begin_delivery((CHILD, "child".into()))
+                .unwrap();
+            for force in [false, true] {
+                assert_eq!(
+                    gui_close_session(&state, CHILD, "child", force, Some(0)).await["code"],
+                    "deliveryInProgress"
+                );
+            }
+            drop(_delivery);
+            add_child(&state, CHILD, "busy", SID);
+            assert_eq!(
+                explicit_close(&state, &caller(), CHILD, "busy", false, None).await["code"],
+                "sessionBusy"
+            );
+            let ask = gui_close_session(&state, CHILD, "busy", false, Some(0)).await;
+            assert_eq!(ask["code"], "confirmationRequired");
+            assert_eq!(ask["confirmReason"], "working");
+            let busy = CloseEligibility {
+                record: state.agents.active_record(CHILD, "busy").unwrap(),
+                busy: true,
+            };
+            assert_eq!(
+                authorize_close(&caller(), &busy, true),
+                Ok(CloseTrigger::ExplicitAgent)
+            );
+            assert_eq!(
+                authorize_close(&VerifiedCaller::HumanScript, &busy, true),
+                Ok(CloseTrigger::ExplicitHuman)
+            );
+            state
+                .agents
+                .upsert_working(CHILD, "human", Some(std::process::id()), None);
+            state.agents.force_idle("human");
+            state
+                .agents
+                .set_supervisor(CHILD, "human", PARENT, SID)
+                .unwrap();
+            assert_eq!(
+                explicit_close(&state, &caller(), CHILD, "human", true, None).await["code"],
+                "notSpawnedByCollab"
+            );
+            assert_eq!(
+                gui_close_session(&state, CHILD, "human", false, None).await["confirmReason"],
+                "humanOwned"
+            );
+            {
+                let _routing = state.collab_supervision.routing.lock().unwrap();
+                let snapshot = subs::agents_snapshot_for_console(&state);
+                let rows = snapshot.as_array().unwrap();
+                let cap = |id: &str| {
+                    rows.iter().find(|row| row["sessionId"] == id).unwrap()["closeCapability"]
+                        .clone()
+                };
+                assert_eq!(cap("human")["closesPane"], false);
+                assert_eq!(cap("human")["confirmReason"], "humanOwned");
+                assert_eq!(cap("busy")["confirmReason"], "working");
+                assert_eq!(
+                    cap("child"),
+                    json!({"supported":true,"closing":false,"needsConfirmation":false,
+                    "closesPane":true,"processGen":0})
+                );
+                assert_eq!(cap("first")["supported"], false);
+            }
+            state
+                .agents
+                .upsert_working(AgentKind::Dsh, "shared", Some(std::process::id()), None);
+            for (kind, id, code) in [
+                (AgentKind::Dsh, "shared", "sharedHostProtected"),
+                (CHILD, "human", "sharedHostProtected"),
+                (CHILD, "first", "closeUnsupported"),
+            ] {
+                assert_eq!(
+                    gui_close_session(&state, kind, id, true, None).await["code"],
+                    code
+                );
+            }
+            state
+                .agents
+                .apply_event(CHILD, LifecycleEvent::SessionEnd, "busy", None, None, 0);
+            assert_eq!(
+                gui_close_session(&state, CHILD, "busy", false, None).await["code"],
+                "alreadyEnded"
+            );
+            let op = Op::CloseSession {
+                agent: CHILD,
+                session_id: "child".into(),
+                force: false,
+                expected_process_gen: Some(0),
+            };
+            let remote = Op::OnMac {
+                host_id: "remote".into(),
+                edit: Box::new(op.clone()),
+            };
+            assert_eq!(
+                session_edit::handle(&state, remote).await.unwrap_err(),
+                "remoteCloseUnsupported"
+            );
+            let Some(ServerMsg::SessionEdit { result: Ok(result) }) =
+                ipc_event(&state, ipc::ClientMsg::SessionEdit { op }).await
+            else {
+                panic!()
+            };
+            assert_eq!(result, unauthenticated_close());
+            assert!(!authenticated_close_peer(&state, std::process::id()));
+            assert!(state
+                .collab_audit
+                .query(Some("child"), 20)
+                .unwrap()
+                .iter()
+                .any(|e| e.reason.as_deref() == Some("notSupervisor")));
+            assert!(state
+                .activity_timeline
+                .recent(CHILD, "child", 20)
+                .iter()
+                .any(|e| e.name == "close" && e.status == ActivityStatus::Error));
+        }
+
+        #[tokio::test]
+        async fn force_settles_waiting_asks_and_confirmations_once() {
+            isolated!(force_settles_waiting_asks_and_confirmations_once);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let (entry, mut answer_rx, _) = submit(&state, task("first", false));
+            let ctx = ApprovalContext {
+                from_kind: CHILD,
+                from_session_id: "first",
+                from_title: None,
+                to_kind: PARENT,
+                cwd: "/tmp",
+                action: ApprovalAction::Adopt {
+                    target_title: None,
+                    target_session_id: SID,
+                },
+            };
+            let request = ipc::ConfirmTask {
+                development: None,
+                caller_cwd: None,
+                spec: build_approval_spec(Lang::En, &ctx),
+                popup_edit: None,
+                source: "test".into(),
+                lang: "en".into(),
+                project: "/tmp".into(),
+                agent_kind: "pi".into(),
+                agent_session_id: "first".into(),
+                caller_pid: 0,
+                memory: None,
+            };
+            let (confirmation, mut rx) = state
+                .registry
+                .create_collab_confirm(request, None, None, Duration::from_secs(60))
+                .unwrap();
+            assert!(!converge_ended_session(
+                &state,
+                CHILD,
+                "first",
+                1,
+                CloseTrigger::ExplicitHuman,
+                true,
+                &success()
+            ));
+            assert!(state.registry.waiting_for_session("first"));
+            for _ in 0..2 {
+                assert!(converge_ended_session(
+                    &state,
+                    CHILD,
+                    "first",
+                    0,
+                    CloseTrigger::ExplicitHuman,
+                    true,
+                    &success()
+                ));
+            }
+            assert!(!state.registry.waiting_for_session("first"));
+            assert!(confirmation.coordinator.is_terminal());
+            assert!(rx.try_recv().is_ok());
+            assert!(rx.try_recv().is_err());
+            assert_eq!(answer_rx.try_recv().unwrap().exit_code, 3);
+            assert_closed(&state, &entry.request_id, "childExited");
+        }
+
+        #[tokio::test]
+        async fn tree_reserves_connecting_ancestors_and_hook_first_checks_generation() {
+            isolated!(tree_reserves_connecting_ancestors_and_hook_first_checks_generation);
+            let dir = tempfile::tempdir().unwrap();
+            let state = fixture(dir.path());
+            let rows = vec![
+                json!({"kind":"claude","sessionId":SID,"lastActivity":1,"state":"working"}),
+                json!({"kind":"pi","sessionId":"middle","parentKind":"claude","parentSessionId":SID,
+                    "state":"ended","lastActivity":2,"spawnedByCollab":true}),
+                json!({"kind":"pi","sessionId":"other","state":"idle","lastActivity":3}),
+                json!({"kind":"pi","sessionId":"leaf","parentKind":"pi","parentSessionId":"middle",
+                    "state":"ended","lastActivity":4,"spawnedByCollab":true}),
+            ];
+            let tree = list(&state, &caller(), &rows, true, true, None, 3);
+            let sessions = tree["sessions"].as_array().unwrap();
+            assert_eq!(sessions.len(), 3);
+            assert_eq!(sessions[0]["spawnedByCollab"], false);
+            assert_eq!(sessions[1]["sessionId"], "middle");
+            assert_eq!(sessions[2]["sessionId"], "leaf");
+            assert_eq!(sessions[2]["spawnedByCollab"], true);
+            state.agents.upsert_working(CHILD, "hook", Some(101), None);
+            state
+                .pending_spawns
+                .lock()
+                .unwrap()
+                .reserve("launch".into(), pending())
+                .unwrap();
+            assert!(!observe_spawn(&state, "launch", CHILD, "hook"));
+            state.agents.apply_event(
+                CHILD,
+                LifecycleEvent::SessionStart,
+                "hook",
+                Some(102),
+                None,
+                0,
+            );
+            let pending = state.pending_spawns.lock().unwrap();
+            let entry = &pending.0["launch"];
+            let (_, id, generation) = entry.resolved_session.as_ref().unwrap();
+            assert!(!entry.bind(&state, id, *generation));
+            assert!(
+                !state
+                    .agents
+                    .active_record(CHILD, id)
+                    .unwrap()
+                    .spawned_by_collab
+            );
+        }
+
+        #[tokio::test]
+        async fn restored_supervision_checkpoint_preserves_original_turn_generation() {
+            isolated!(restored_supervision_checkpoint_preserves_original_turn_generation);
+            use crate::daemon::recovery::{Call, Request, RequestContext, Store, Task};
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Store::open(&dir.path().join("recovery.sqlite3")).unwrap());
+            let state = fixture(dir.path());
+            add_child(&state, CHILD, "child", SID);
+            let req = task("child", true);
+            let req_id = "req-gen-1".to_string();
+            store
+                .accept(
+                    &Request {
+                        id: req_id.clone(),
+                        task: Task::Ask(Box::new(req.clone())),
+                        show: None,
+                        created_at_ms: 1,
+                    },
+                    &Call::new(),
+                    "task",
+                )
+                .unwrap();
+            let ctx = RequestContext::new(store.clone(), req_id.clone(), false);
+            let Registration::Created((entry, _rx, supervised)) =
+                register_ask(&state, req.clone(), None, None, Some(ctx.clone()), false).unwrap()
+            else {
+                panic!("expected a created ask");
+            };
+            assert!(supervised);
+            let saved: Value = ctx.load("supervision").unwrap().unwrap();
+            assert_eq!(saved["processGen"], json!(0));
+            assert_eq!(saved["turnGen"], json!(1));
+            drop(entry);
+
+            // Simulate a newer turn opening before daemon restoration finishes.
+            let state2 = fixture(dir.path());
+            add_child(&state2, CHILD, "child", SID);
+            state2.agents.apply_observed(
+                CHILD,
+                LifecycleEvent::TurnStart,
+                "child",
+                None,
+                None,
+                200,
+                Some(&Observation {
+                    turn_id: Some("turn-b".into()),
+                    ..Default::default()
+                }),
+            );
+            let restore_ctx = RequestContext::new(store.clone(), req_id, true);
+            let Registration::Created((restored, _rx2, supervised2)) =
+                register_ask(&state2, req, None, None, Some(restore_ctx), true).unwrap()
+            else {
+                panic!("expected a created ask");
+            };
+            assert!(supervised2);
+            let reply = answer(&state2, &restored.request_id, json!({"approveEnd": true}));
+            assert_eq!(reply["action"], "replied");
+            assert_eq!(reply["reason"], "sessionChanged");
+            assert!(!state2.agents.is_approved_end(CHILD, "child"));
+
+            // Pre-upgrade checkpoints lacking processGen/turnGen also refuse automatic approval.
+            let legacy_req = task("child", true);
+            let legacy_id = "req-gen-legacy".to_string();
+            store
+                .accept(
+                    &Request {
+                        id: legacy_id.clone(),
+                        task: Task::Ask(Box::new(legacy_req.clone())),
+                        show: None,
+                        created_at_ms: 2,
+                    },
+                    &Call::new(),
+                    "task",
+                )
+                .unwrap();
+            let legacy_ctx = RequestContext::new(store, legacy_id, true);
+            legacy_ctx
+                .save("supervision", &json!({"human": false, "note": Value::Null}))
+                .unwrap();
+            let Registration::Created((legacy_entry, _rx3, legacy_sup)) =
+                register_ask(&state2, legacy_req, None, None, Some(legacy_ctx), true).unwrap()
+            else {
+                panic!("expected a created ask");
+            };
+            assert!(legacy_sup);
+            let legacy_reply = answer(
+                &state2,
+                &legacy_entry.request_id,
+                json!({"approveEnd": true}),
+            );
+            assert_eq!(legacy_reply["action"], "replied");
+            assert_eq!(legacy_reply["reason"], "sessionChanged");
+            assert!(!state2.agents.is_approved_end(CHILD, "child"));
+        }
+
+        #[test]
+        fn windows_gui_host_authenticates_after_launcher_exits_without_weakening_scripts_or_agents()
+        {
+            let exe = "/opt/askhuman/AskHuman.exe";
+            // Login launcher (wscript.exe) exited, so Toolhelp ancestry stops before root (None),
+            // while kernel GetNamedPipeServerProcessId confirms this PID owns `gui-host`.
+            assert!(authenticated_windows_gui_host(
+                4242,
+                Some(exe),
+                exe,
+                None,
+                Some(4242)
+            ));
+            // An orphaned CLI script whose parent exited does not own the `gui-host` pipe.
+            assert!(!authenticated_windows_gui_host(
+                4242,
+                Some(exe),
+                exe,
+                None,
+                Some(9999)
+            ));
+            assert!(!authenticated_windows_gui_host(
+                4242,
+                Some(exe),
+                exe,
+                None,
+                None
+            ));
+            // Any detected Agent or shared-host ancestor stays rejected even if pipe PID matches.
+            assert!(!authenticated_windows_gui_host(
+                4242,
+                Some(exe),
+                exe,
+                Some(detect::CollabAncestry::Session(AgentKind::Codex, 77)),
+                Some(4242)
+            ));
+            assert!(!authenticated_windows_gui_host(
+                4242,
+                Some(exe),
+                exe,
+                Some(detect::CollabAncestry::Shared(Some(AgentKind::Codex))),
+                Some(4242)
+            ));
+            // Mismatched executable or zero PID stays rejected.
+            assert!(!authenticated_windows_gui_host(
+                4242,
+                Some("/tmp/other.exe"),
+                exe,
+                None,
+                Some(4242)
+            ));
+            assert!(!authenticated_windows_gui_host(
+                0,
+                Some(exe),
+                exe,
+                None,
+                Some(0)
+            ));
+        }
     }
 }

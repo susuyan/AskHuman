@@ -374,8 +374,8 @@ fun AgentDetailScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 EmptyStateView(
-                    title = stringResource(if (offline) DesignR.string.mac_offline else DesignR.string.ended),
-                    description = if (offline) mac?.name.orEmpty() else stringResource(DesignR.string.the_mac_no_longer_lists_this_session),
+                    title = stringResource(if (offline) DesignR.string.computer_offline else DesignR.string.ended),
+                    description = if (offline) mac?.name.orEmpty() else stringResource(DesignR.string.the_computer_no_longer_lists_this_session),
                 )
             }
             return@Scaffold
@@ -530,7 +530,7 @@ private fun AgentDetailHeaderCard(
         Spacer(modifier = Modifier.height(10.dp))
         FlowChipRow {
             val (stateText, stateColor) = when {
-                offline -> stringResource(DesignR.string.mac_offline) to colors.warningInk
+                offline -> stringResource(DesignR.string.computer_offline) to colors.warningInk
                 agent.waitsForHuman ->
                     stringResource(DesignR.string.waiting_for_you) to colors.attentionOrange
                 agent.isWorking || agent.isWaiting -> stringResource(DesignR.string.working) to colors.accent
@@ -1254,10 +1254,10 @@ fun InterjectBar(
 
         if (!canInterject) {
             val reason = when {
-                mac?.link != MacLink.ONLINE -> stringResource(DesignR.string.mac_offline)
+                mac?.link != MacLink.ONLINE -> stringResource(DesignR.string.computer_offline)
                 !mac.caps.interject -> stringResource(R.string.agents_interject_unsupported)
                 !agent.view.canInterject.reason.isNullOrBlank() -> agent.view.canInterject.reason!!
-                else -> stringResource(DesignR.string.this_agent_cannot_receive_messages_from_the_phone)
+                else -> stringResource(DesignR.string.this_agent_cannot_receive_messages_from_this_device)
             }
             Text(
                 text = reason,

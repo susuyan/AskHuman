@@ -44,6 +44,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
     /// Removes every pairing and the broker account (the phone is as after a fresh install).
     func forgetAll() async
 
+    func openLocalPreview(macId: String, broker: Bool) async throws -> LocalPreviewChannel
+
     // requests
     /// The current state of one request, including changes still in the snapshot stream.
     func requestState(id: String) async -> RequestState?
@@ -53,6 +55,7 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func prioritizeRequest(macId: String, requestId: String) async
     /// Wakes reconnect backoff or probes a connected link when the system network path changes.
     func handleNetworkPathChanged(satisfied: Bool, interfaceFingerprint: String) async
+    func submitNoteAckBatch(macId: String, requestIds: [String]) async throws -> String
     /// Sends an answer and returns its client message id. Throws `.macOffline` when the Mac cannot
     /// be reached (nothing is queued for later). `todoIds` are the project todos picked with the answer;
     /// `directive` is the one-shot instruction (away mode on, stop using AskHuman) the user attached;
@@ -73,6 +76,8 @@ public protocol RemoteBackend: AnyObject, Sendable {
     func removeRequestForNow(macId: String, requestId: String) async
     /// Uploads a reply attachment; returns the upload id to put into the answer.
     func upload(macId: String, requestId: String, source: UploadSource, progress: @escaping @Sendable (Double) -> Void) async throws -> String
+    /// The original or preview already on this phone, without requesting anything from the Mac.
+    func cachedAssetFile(for asset: AssetRef) async -> URL?
     /// Downloads an attachment of a request into the cache. Always the file itself.
     func download(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL
     /// Resolve a single relative link on the originating Mac after a tap in a Markdown attachment.
@@ -208,6 +213,10 @@ public extension RemoteBackend {
         throw BackendError.rejected("unsupported")
     }
 
+    func openLocalPreview(macId: String, broker: Bool) async throws -> LocalPreviewChannel {
+        throw LocalPreviewError.unsupported
+    }
+
     func prioritizeRequest(macId: String, requestId: String) async {}
 
     /// A backend that does not edit sessions (the Macs it talks to predate marks).
@@ -227,6 +236,8 @@ public extension RemoteBackend {
     func attachmentLink(macId: String, assetId: String, refKey: String, image: Bool) async throws -> AssetRef {
         throw BackendError.rejected("unsupported")
     }
+
+    func cachedAssetFile(for asset: AssetRef) async -> URL? { nil }
 
     func downloadForExport(macId: String, asset: AssetRef, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         try await download(macId: macId, asset: asset, progress: progress)

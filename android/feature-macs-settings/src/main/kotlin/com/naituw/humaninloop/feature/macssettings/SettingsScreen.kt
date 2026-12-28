@@ -164,6 +164,49 @@ internal fun BackgroundNotificationsSettingsSection(
             Spacer(modifier = Modifier.height(10.dp))
             AHInsetDivider(startIndent = 0.dp)
             Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .toggleable(
+                        settings.unifiedPushEnabled,
+                        enabled = settings.unifiedPushAvailable || settings.unifiedPushEnabled,
+                        role = Role.Switch,
+                        onValueChange = callbacks.onToggleUnifiedPush,
+                    )
+                    .semantics { testTag = "unified-push-toggle" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.ms_unified_push_title),
+                        color = colors.heading,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    )
+                    Text(
+                        text = stringResource(
+                            if (settings.unifiedPushAvailable) R.string.ms_unified_push_desc
+                            else R.string.ms_unified_push_missing,
+                        ),
+                        color = colors.secondaryForeground,
+                        style = AskHumanTextStyles.footnote,
+                    )
+                }
+                Switch(
+                    checked = settings.unifiedPushEnabled,
+                    onCheckedChange = null,
+                    enabled = settings.unifiedPushAvailable || settings.unifiedPushEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = colors.accent,
+                        checkedThumbColor = Color.White,
+                    ),
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            AHInsetDivider(startIndent = 0.dp)
+            Spacer(modifier = Modifier.height(10.dp))
 
             NotificationPermissionBlock(
                 permission = settings.notificationPermission,
@@ -512,7 +555,7 @@ internal fun DeviceIdentitySettingsSection(
         )
         AHCard {
             Text(
-                text = stringResource(DesignR.string.this_phone_is_called),
+                text = stringResource(DesignR.string.this_devices_name),
                 color = colors.secondaryForeground,
                 style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
             )
@@ -601,7 +644,7 @@ internal fun DeviceIdentitySettingsSection(
             }
         }
         Text(
-            text = stringResource(DesignR.string.the_name_your_macs_show_for_this_phone_it_applies_1f9581),
+            text = stringResource(DesignR.string.computers_you_pair_with_from_now_on_will_show_this_7da071),
             color = colors.secondaryForeground,
             style = AskHumanTextStyles.footnote,
             modifier = Modifier.padding(horizontal = 4.dp),

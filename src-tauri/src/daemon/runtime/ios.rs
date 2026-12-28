@@ -18,34 +18,78 @@ use crate::ios::transport::{ConnectParams, RumqttcTransport, Will};
 use crate::ios::views::AssetSource;
 use crate::ios::wire::{self, Caps, Presence, SlotInfo};
 
-/// Settings that need a fresh broker connection when they change.
+#[derive(Clone, PartialEq, Eq)]
+enum Endpoint {
+    Broker {
+        host: String,
+        port: u16,
+        ws_port: u16,
+        username: String,
+        password: String,
+        insecure_local: bool,
+    },
+    Direct {
+        host: String,
+        port: u16,
+    },
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ConnKey {
-    host: String,
-    port: u16,
-    ws_port: u16,
-    username: String,
-    password: String,
+    endpoint: Endpoint,
     relay_url: String,
     mac_name: String,
-    insecure_local: bool,
 }
 
 impl ConnKey {
     fn of(cfg: &IosChannelConfig) -> Self {
         Self {
-            host: cfg.host.trim().to_string(),
-            port: cfg.port,
-            ws_port: cfg.ws_port,
-            username: cfg.username.trim().to_string(),
-            password: cfg.password.clone(),
+            endpoint: if cfg.mode.is_direct() {
+                Endpoint::Direct {
+                    host: cfg.direct_host.trim().to_string(),
+                    port: cfg.effective_direct_port(),
+                }
+            } else {
+                Endpoint::Broker {
+                    host: cfg.host.trim().to_string(),
+                    port: cfg.port,
+                    ws_port: cfg.ws_port,
+                    username: cfg.username.trim().to_string(),
+                    password: cfg.password.clone(),
+                    insecure_local: cfg.insecure_local,
+                }
+            },
             // The address in effect, so switching between "public" and an address equal to the
             // built-in one does not reconnect the gateway.
             relay_url: cfg.effective_relay_url(),
             mac_name: cfg.mac_name.trim().to_string(),
-            insecure_local: cfg.insecure_local,
         }
     }
+}
+
+#[test]
+fn connection_key_tracks_only_the_selected_endpoint() {
+    let mut cfg = IosChannelConfig::default();
+    let broker = ConnKey::of(&cfg);
+    cfg.direct_host = " mac.example ".into();
+    cfg.direct_port = 48791;
+    assert!(broker == ConnKey::of(&cfg));
+    cfg.mode = crate::config::IosTransportMode::Direct;
+    let direct = ConnKey::of(&cfg);
+    assert!(broker != direct);
+    cfg.direct_host = "mac.example".into();
+    cfg.direct_port = 0;
+    cfg.username = "user1".into();
+    cfg.host = "broker.example".into();
+    cfg.password = "test".into();
+    assert!(direct == ConnKey::of(&cfg));
+    cfg.direct_port = 1234;
+    assert!(direct != ConnKey::of(&cfg));
+    cfg.direct_port = 0;
+    cfg.direct_host.clear();
+    assert!(direct != ConnKey::of(&cfg));
+    cfg.mode = crate::config::IosTransportMode::Broker;
+    assert!(broker != ConnKey::of(&cfg));
 }
 
 /// A running gateway and the settings it was started with.
@@ -685,6 +729,9 @@ impl Host for DaemonHost {
 
 pub(super) fn desktop_caps() -> Caps {
     Caps {
+        bg_mqtt_push: true,
+        push_probe: true,
+        unified_push: true,
         traffic_usage: true,
         traffic_sync: false,
         live_update: true,
@@ -710,9 +757,11 @@ pub(super) fn desktop_caps() -> Caps {
         attachment_images: true,
         asset_preview: true,
         notes: true,
+        batch_note_ack: true,
         inline_assets: true,
         message_refs: true,
         session_marks: true,
+        local_transfer: true,
     }
 }
 
@@ -761,36 +810,45 @@ pub(super) fn computer_name() -> String {
 
 fn build_gateway(state: &Arc<ServerState>, cfg: &IosChannelConfig) -> Arc<IosGateway> {
     let store = Store::open(state.remote.store_dir.clone());
-    let mac_id = store.state.mac_id.clone();
-    let user = cfg.username.trim().to_string();
-    let will = Will {
-        topic: wire::topic_presence(&user, &mac_id),
-        payload: serde_json::to_vec(&Presence {
-            u: None,
-            o: 0,
-            t: 0,
-            r: "mac".into(),
-            fg: 0,
-            e: None,
-        })
-        .expect("presence serializes"),
-        retain: true,
+    use crate::ios::transport::{BrokerTransport, NullBrokerTransport};
+    let (transport, events): (Arc<dyn BrokerTransport>, _) = if cfg.mode.is_direct() {
+        (
+            Arc::new(NullBrokerTransport),
+            tokio::sync::mpsc::unbounded_channel().1,
+        )
+    } else {
+        let mac_id = store.state.mac_id.clone();
+        let user = cfg.username.trim().to_string();
+        let will = Will {
+            topic: wire::topic_presence(&user, &mac_id),
+            payload: serde_json::to_vec(&Presence {
+                u: None,
+                o: 0,
+                t: 0,
+                r: "mac".into(),
+                fg: 0,
+                e: None,
+            })
+            .expect("presence serializes"),
+            retain: true,
+        };
+        let client_suffix: String = crate::ios::crypto::random_bytes::<4>()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let (transport, events) = RumqttcTransport::spawn(ConnectParams {
+            host: cfg.host.trim().to_string(),
+            tls_port: cfg.port,
+            wss_port: cfg.ws_port,
+            username: user,
+            password: cfg.password.clone(),
+            client_id: format!("mac-{mac_id}-{client_suffix}"),
+            will,
+            prefer: store.state.last_transport.clone(),
+            insecure_local: cfg.insecure_local,
+        });
+        (transport, events)
     };
-    let client_suffix: String = crate::ios::crypto::random_bytes::<4>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let (transport, events) = RumqttcTransport::spawn(ConnectParams {
-        host: cfg.host.trim().to_string(),
-        tls_port: cfg.port,
-        wss_port: cfg.ws_port,
-        username: user,
-        password: cfg.password.clone(),
-        client_id: format!("mac-{mac_id}-{client_suffix}"),
-        will,
-        prefer: store.state.last_transport.clone(),
-        insecure_local: cfg.insecure_local,
-    });
     let host = Arc::new(DaemonHost {
         state: Arc::downgrade(state),
         computer_name: computer_name(),
@@ -959,16 +1017,15 @@ pub(super) async fn handle_ios_op(
     {
         crate::development::routing::require_config_writes()?;
     }
-    let gateway = ensure_ios_gateway(state).await;
     if let ipc::IosOp::State = op {
         return Ok(ipc::IosResult::State {
-            state: match gateway {
+            state: match ios_gateway(state) {
                 Some(gateway) => gateway.state().await.map(Box::new),
                 None => None,
             },
         });
     }
-    let gateway = gateway.ok_or_else(|| {
+    let gateway = ensure_ios_gateway(state).await.ok_or_else(|| {
         "the iOS channel is not enabled or its connection settings are incomplete".to_string()
     })?;
     match op {
@@ -1045,9 +1102,8 @@ pub(super) async fn handle_ios_op(
             Ok(ipc::IosResult::Done { found: true })
         }
         ipc::IosOp::PairDecision { ticket_id, allow } => {
-            gateway.pair_decision(&ticket_id, allow);
+            gateway.pair_decision(&ticket_id, allow).await?;
             if allow {
-                let _ = gateway.state().await;
                 let config = state.config_snapshot();
                 backfill_inflight(state, "ios", &config).await;
             }
@@ -1111,6 +1167,11 @@ mod p3_tests;
 mod tests {
     use super::*;
     use crate::ios::gateway::testkit::Fixture;
+
+    #[test]
+    fn desktop_caps_advertises_batch_note_ack() {
+        assert!(desktop_caps().batch_note_ack);
+    }
 
     #[tokio::test]
     async fn the_full_phone_view_keeps_the_registry_sequence_after_recovery() {
@@ -1404,6 +1465,31 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn state_reads_the_current_gateway_without_waiting_for_construction() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = super::super::test_state(dir.path());
+        configure(&state, true, "broker-a");
+        let building = state.ios.begin_connect().await;
+        assert!(matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                handle_ios_op(&state, ipc::IosOp::State)
+            )
+            .await,
+            Ok(Ok(ipc::IosResult::State { state: None }))
+        ));
+        drop(building);
+
+        let (gateway, _keep) = loopback_gateway().await;
+        reconcile_ios_gateway(&state, |_, _| gateway.clone()).await;
+        configure(&state, false, "broker-a");
+        assert!(matches!(
+            handle_ios_op(&state, ipc::IosOp::State).await,
+            Ok(ipc::IosResult::State { state: Some(_) })
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_gateway_follows_the_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let state = super::super::test_state(dir.path());
@@ -1550,6 +1636,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_without_other_surfaces_waits_only_for_gateway_construction() {
+        use crate::onboarding::probe::{native_id, ProbeTarget, IOS};
+        let fx = Fixture::new().await;
+        let mut phone = fx.live_phone().await;
+        let state = super::super::test_state(fx.dir.path());
+        configure(&state, true, "broker-a");
+        let task: TaskRequest = serde_json::from_value(serde_json::json!({
+            "message": {"text": "Continue?"}, "questions": [], "isMarkdown": false,
+            "source": "AskHuman", "lang": "en",
+            "nativeRequestId": native_id(ProbeTarget::Channel(IOS), "startup")
+        }))
+        .unwrap();
+        let (entry, mut outcome) = state.registry.create(task.clone(), None);
+        let mut writer: Writer = Box::new(tokio::io::sink());
+        let building = state.ios.begin_connect().await;
+        {
+            let mut dispatch = std::pin::pin!(dispatch_entry_to_human(
+                &state,
+                &entry,
+                &mut writer,
+                false,
+                None,
+                false,
+                false
+            ));
+            assert!(futures_util::poll!(&mut dispatch).is_pending());
+            let slot = Arc::new(IosSlot {
+                gateway: Arc::new(fx.gateway.clone()),
+                key: ConnKey::of(&state.config_snapshot().channels.ios),
+            });
+            assert!(matches!(
+                building.install(&slot, || false),
+                Installed::Shared { .. }
+            ));
+            drop(building);
+            dispatch.await;
+        }
+        assert!(outcome.try_recv().is_err());
+        let arrival: wire::RequestNew = phone.recv_body(wire::t::REQUEST_NEW).await;
+        assert_eq!(arrival.request.id, entry.request_id);
+
+        // Request preparation runs on Tauri's runtime. Only fast-forward the stalled construction.
+        tokio::time::pause();
+        state.ios.invalidate();
+        let _stalled = state.ios.begin_connect().await;
+        let (entry, mut outcome) = state.registry.create(task, None);
+        dispatch_entry_to_human(&state, &entry, &mut writer, false, None, false, false).await;
+        assert_eq!(
+            outcome.recv().await.unwrap().exit_code,
+            crate::app::EXIT_NO_CHANNEL
+        );
+    }
+
+    #[tokio::test]
     async fn initial_gateway_startup_backfills_inflight_requests_while_popup_is_active() {
         let fx = Fixture::new().await;
         let mut phone = fx.live_phone().await;
@@ -1670,5 +1810,198 @@ mod tests {
         assert!(entry.coordinator.has_channel("ios"));
         let arrival: wire::RequestNew = second_phone.recv_body(wire::t::REQUEST_NEW).await;
         assert_eq!(arrival.request.id, entry.request_id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upsert_working_resumption_retires_a_failed_turn_even_without_a_poll() {
+        use crate::agents::result::{Observation, TurnOutcome, TurnResult};
+        use crate::ios::gateway::testkit;
+
+        let fx = Fixture::new().await;
+        let state = super::super::test_state(fx.dir.path());
+        configure(&state, true, "test");
+        reconcile_ios_gateway(&state, |_, _| Arc::new(fx.gateway.clone()))
+            .await
+            .expect("gateway attached");
+        let key = "claude:s1";
+        fx.host
+            .set_agents(vec![testkit::sample_agent(key, "working")]);
+        let mut phone = fx.live_phone().await;
+        let snap: wire::AgentsSnapshot = phone.recv_body(wire::t::AGENTS_SNAPSHOT).await;
+        assert_eq!(snap.agents.len(), 1);
+        assert_eq!(snap.agents[0].key, key);
+        assert_eq!(snap.agents[0].state, "working");
+        phone.set_presence(true, false).await; // suspend agent polling
+
+        // Record a failed turn in the registry and notify the gateway.
+        state
+            .agents
+            .upsert_working(AgentKind::Claude, "s1", None, None);
+        let failure = Observation {
+            turn_id: Some("t1".into()),
+            result: Some(TurnResult {
+                id: String::new(),
+                outcome: TurnOutcome::Failed,
+                notify: None,
+                source: None,
+                reason: Some("error".into()),
+                summary: Some("boom".into()),
+                turn_id: Some("t1".into()),
+                at: 0,
+            }),
+            ..Default::default()
+        };
+        state.agents.apply_observed(
+            AgentKind::Claude,
+            LifecycleEvent::TurnEnd,
+            "s1",
+            None,
+            None,
+            0,
+            Some(&failure),
+        );
+        fx.gateway.agent_event(crate::ios::gateway::AgentEventInfo {
+            agent_key: key.into(),
+            event: crate::ios::gateway::AgentEventKind::TurnEnd,
+            failed: true,
+            muted: false,
+            result: state.agents.last_turn_result(AgentKind::Claude, "s1"),
+            started_control: None,
+        });
+
+        // Resume through upsert_working while polling is suspended, then force idle.
+        assert!(super::super::upsert_working_and_notify(
+            &state,
+            AgentKind::Claude,
+            "s1",
+            None,
+            None,
+        ));
+        assert!(state.agents.force_idle("s1"));
+        assert!(state
+            .agents
+            .last_turn_result(AgentKind::Claude, "s1")
+            .is_none());
+
+        // Drain queued TurnEnd/TurnStart commands while the phone is still in the background
+        // so returning to foreground cannot interleave between them in Actor::run's select!.
+        let _ = fx.gateway.state().await;
+
+        // When the phone returns and refreshes, the stale failure must not reappear.
+        // Drain both lifecycle commands before presence arrives on the separate broker queue.
+        fx.gateway.state().await.unwrap();
+        fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
+        phone.set_presence(true, true).await;
+        fx.gateway.refresh_agents_now(key.into());
+        let delta: wire::AgentsDelta = phone.recv_body(wire::t::AGENTS_DELTA).await;
+        let agent = delta.upsert.iter().find(|a| a.key == key).unwrap();
+        assert_eq!(agent.state, "idle");
+        assert!(!agent.last_turn_failed);
+        assert!(agent.last_turn_result.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn desktop_status_only_resumption_retires_a_failed_turn_even_without_a_poll() {
+        use crate::agents::result::{Observation, TurnOutcome, TurnResult};
+        use crate::codex_desktop::{Session, SessionMeta};
+        use crate::ios::gateway::testkit;
+
+        let fx = Fixture::new().await;
+        let state = super::super::test_state(fx.dir.path());
+        configure(&state, true, "test");
+        reconcile_ios_gateway(&state, |_, _| Arc::new(fx.gateway.clone()))
+            .await
+            .expect("gateway attached");
+        let sid = "s1";
+        let key = "codex:s1";
+        fx.host
+            .set_agents(vec![testkit::sample_agent(key, "working")]);
+        let mut phone = fx.live_phone().await;
+        let snap: wire::AgentsSnapshot = phone.recv_body(wire::t::AGENTS_SNAPSHOT).await;
+        assert_eq!(snap.agents.len(), 1);
+        assert_eq!(snap.agents[0].key, key);
+        assert_eq!(snap.agents[0].state, "working");
+        phone.set_presence(true, false).await; // suspend agent polling
+
+        // Record a failed turn in the registry and notify the gateway.
+        state
+            .agents
+            .upsert_working(AgentKind::Codex, sid, None, None);
+        let failure = Observation {
+            turn_id: Some("t1".into()),
+            result: Some(TurnResult {
+                id: String::new(),
+                outcome: TurnOutcome::Failed,
+                notify: None,
+                source: None,
+                reason: Some("error".into()),
+                summary: Some("boom".into()),
+                turn_id: Some("t1".into()),
+                at: 0,
+            }),
+            ..Default::default()
+        };
+        state.agents.apply_observed(
+            AgentKind::Codex,
+            LifecycleEvent::TurnEnd,
+            sid,
+            None,
+            None,
+            0,
+            Some(&failure),
+        );
+        fx.gateway.agent_event(crate::ios::gateway::AgentEventInfo {
+            agent_key: key.into(),
+            event: crate::ios::gateway::AgentEventKind::TurnEnd,
+            failed: true,
+            muted: false,
+            result: state.agents.last_turn_result(AgentKind::Codex, sid),
+            started_control: None,
+        });
+
+        let desktop_snapshot = |status: &str| Session {
+            meta: Some(SessionMeta {
+                id: sid.into(),
+                title: "Desktop task".into(),
+                manual_title: None,
+                cwd: "/tmp/SampleApp".into(),
+            }),
+            owner: None,
+            state: Arc::new(serde_json::json!({
+                "threadRuntimeStatus": { "type": status }
+            })),
+            revision: None,
+            connected: true,
+            error: None,
+        };
+        // Deliver status-only desktop snapshots (active -> idle) while polling is suspended.
+        super::super::agent_control::observe_desktop(&state, sid, &desktop_snapshot("active"));
+        assert!(state.agents.session_working(AgentKind::Codex, sid));
+        assert!(state
+            .agents
+            .last_turn_result(AgentKind::Codex, sid)
+            .is_none());
+        super::super::agent_control::observe_desktop(&state, sid, &desktop_snapshot("idle"));
+        assert!(!state.agents.session_working(AgentKind::Codex, sid));
+        assert!(state
+            .agents
+            .last_turn_result(AgentKind::Codex, sid)
+            .is_none());
+
+        // Drain queued TurnEnd/TurnStart commands while the phone is still in the background
+        // so returning to foreground cannot interleave between them in Actor::run's select!.
+        let _ = fx.gateway.state().await;
+
+        // Returning to foreground must not resurrect the retired failure.
+        // Drain both lifecycle commands before presence arrives on the separate broker queue.
+        fx.gateway.state().await.unwrap();
+        fx.host.set_agents(vec![testkit::sample_agent(key, "idle")]);
+        phone.set_presence(true, true).await;
+        fx.gateway.refresh_agents_now(key.into());
+        let delta: wire::AgentsDelta = phone.recv_body(wire::t::AGENTS_DELTA).await;
+        let agent = delta.upsert.iter().find(|a| a.key == key).unwrap();
+        assert_eq!(agent.state, "idle");
+        assert!(!agent.last_turn_failed);
+        assert!(agent.last_turn_result.is_none());
     }
 }

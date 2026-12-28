@@ -295,6 +295,10 @@ async fn target_away_forwards_agent_mute_end_mute_and_the_origins_blocked_result
     h.on_remote_hello(
         &store.mesh.peers[id],
         &wire::HelloAck {
+            sync_deferred: false,
+            direct_hosts: None,
+            direct_port: None,
+            direct_fixed_host: None,
             nonce: "session".into(),
             epoch: "epoch".into(),
             mac_name: "Origin".into(),
@@ -575,6 +579,10 @@ async fn registry_pairing_card_has_one_decision_and_a_ticket_bound_lifetime() {
         .unwrap();
     assert_eq!(entry.seq, seq + 1);
     assert!(entry.pairing.is_some());
+    let computer = &entry.request.context[0];
+    assert_eq!(computer.id, "mac");
+    assert_eq!(computer.label, "Computer");
+    assert_eq!(computer.value, claim.mac_name);
     assert_eq!(entry.request.expires_at_ms, claim.expires_at_ms as u64);
     assert!(entry
         .request

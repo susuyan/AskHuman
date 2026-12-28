@@ -16,6 +16,7 @@ extension DeviceIcon {
         case .iphone: return "iPhone"
         case .ipad: return "iPad"
         case .android: return "Android"
+        case .androidPhone: return "Android"
         case .androidTablet: return String(localized: "Android Tablet")
         }
     }

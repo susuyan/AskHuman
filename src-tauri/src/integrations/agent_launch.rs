@@ -28,6 +28,11 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::tmux_helper_env;
+
 const RECORD_TTL_SECS: u64 = 5 * 60;
 pub(crate) const MAX_TASK_CHARS: usize = 3000;
 pub(crate) const MAX_LAUNCH_PROMPT_CHARS: usize = 16000;
@@ -137,6 +142,10 @@ pub struct LaunchRecord {
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_open_on_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctrl_socket_path: Option<String>,
     pub executable: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prefix_args: Vec<String>,
@@ -247,6 +256,8 @@ impl LaunchRecord {
             custom_launch: false,
             read_only: false,
             keep_open_on_error: false,
+            control_token: None,
+            ctrl_socket_path: None,
             powershell_executable: None,
             askhuman_executable: crate::development::routing::program_path()
                 .context("failed to resolve AskHuman executable")?
@@ -263,6 +274,8 @@ impl LaunchRecord {
     fn requires_v2(&self) -> bool {
         self.read_only
             || self.keep_open_on_error
+            || self.control_token.is_some()
+            || self.ctrl_socket_path.is_some()
             || self.custom_launch
             || self.powershell_executable.is_some()
             || !self.prefix_args.is_empty()
@@ -309,6 +322,19 @@ impl LaunchRecord {
                     self.read_only, self.keep_open_on_error
                 )
                 .as_bytes(),
+            )
+        } else {
+            hash
+        };
+        let hash = if self.control_token.is_some() || self.ctrl_socket_path.is_some() {
+            sha256(
+                &serde_json::to_vec(&(
+                    "control-v1",
+                    hash,
+                    &self.control_token,
+                    &self.ctrl_socket_path,
+                ))
+                .expect("control fields serialize"),
             )
         } else {
             hash
@@ -1091,12 +1117,22 @@ pub fn terminal_available() -> bool {
     true
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn terminal_available_for(_terminal: crate::config::AgentTaskTerminal) -> bool {
+    terminal_available()
+}
+
+#[cfg(target_os = "linux")]
+pub fn terminal_available() -> bool {
+    linux::resolve().is_some()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn terminal_available_for(_terminal: crate::config::AgentTaskTerminal) -> bool {
     false
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn terminal_available() -> bool {
     false
 }
@@ -1185,7 +1221,12 @@ fn test_windows_terminal_in_console() -> Result<()> {
     .context("failed to open a Windows console test window")
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn test_terminal() -> Result<()> {
+    linux::open(None).map(|_| ())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn test_terminal() -> Result<()> {
     Err(anyhow!(
         "Agent task terminal launch is unsupported on this platform"
@@ -1320,11 +1361,29 @@ pub fn create_spawn_record(
     )?;
     record.read_only = permission == SpawnPermission::ReadOnly;
     record.keep_open_on_error = true;
+    #[cfg(unix)]
+    if kind != AgentKind::Dsh {
+        record.control_token = Some(super::launch_ctrl::generate_token());
+        record.ctrl_socket_path = Some(
+            paths::agent_launch_ctrl_socket_path(&record.id)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
     Ok(record)
 }
 
 pub(super) fn write_spawn_record(record: &LaunchRecord) -> Result<()> {
-    persist_task_record(record.clone()).map(|_| ())
+    let mut record = record.clone();
+    // The daemon chooses keep-open after constructing the record. Direct exec has no wrapper.
+    if !record.keep_open_on_error || record.kind == AgentKind::Dsh {
+        record.control_token = None;
+        record.ctrl_socket_path = None;
+    }
+    if let Some(token) = &record.control_token {
+        super::launch_ctrl::save_token(&record.id, token)?;
+    }
+    persist_task_record(record).map(|_| ())
 }
 
 pub(crate) fn validate_task_body(body: &str, has_skills: bool) -> Result<(), String> {
@@ -1849,7 +1908,7 @@ fn terminal_launch_script(supports_new_tab: bool, focus: bool) -> &'static str {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunchFocus {
+pub(super) fn rex_launch_focus(record: &LaunchRecord) -> crate::integrations::rex::RexLaunchFocus {
     use crate::integrations::rex::RexLaunchFocus;
     if record.launch_mode == LaunchMode::Test {
         RexLaunchFocus::ActivateApp
@@ -1960,84 +2019,41 @@ pub(crate) fn terminal_helper_command(askhuman_executable: &str, launch_id: &str
     )
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn open_terminal_named(record: &LaunchRecord) -> Result<&'static str> {
+    linux::open(Some(record))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn open_terminal_named(_record: &LaunchRecord) -> Result<&'static str> {
     Err(anyhow!("IM Agent launch is unsupported on this platform"))
 }
 
 pub(crate) fn development_terminal_available() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        [
-            "x-terminal-emulator",
-            "gnome-terminal",
-            "konsole",
-            "xfce4-terminal",
-            "xterm",
-        ]
-        .into_iter()
-        .any(|name| {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .any(|dir| is_executable(&dir.join(name)))
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        terminal_available()
-    }
+    terminal_available()
 }
 
-#[cfg(not(target_os = "linux"))]
 pub(crate) fn open_development_terminal(record: &LaunchRecord) -> Result<()> {
     open_terminal(record)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn open_development_terminal(record: &LaunchRecord) -> Result<()> {
-    let candidates = [
-        "x-terminal-emulator",
-        "gnome-terminal",
-        "konsole",
-        "xfce4-terminal",
-        "xterm",
-    ];
-    for candidate in candidates {
-        let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|directory| directory.join(candidate))
-            .find(|path| is_executable(path));
-        let Some(executable) = executable else {
-            continue;
-        };
-        let mut command = Command::new(executable);
-        command.arg(match candidate {
-            "gnome-terminal" => "--",
-            "xfce4-terminal" => "-x",
-            _ => "-e",
-        });
-        command
-            .arg(&record.askhuman_executable)
-            .arg("__agent-launch")
-            .arg(&record.id)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        crate::daemon::spawn::spawn_and_reap(&mut command)?;
-        return Ok(());
-    }
-    Err(anyhow!(
-        "no supported terminal is installed; use AskHuman dev session --stdio"
-    ))
+/// Only the formal instance shares the user's ordinary tmux server.
+#[cfg(any(target_os = "macos", target_os = "linux", all(test, unix)))]
+pub(crate) fn tmux_socket_name() -> Option<String> {
+    crate::dev_instance::is_dev_instance_context().then(|| {
+        let digest = sha256(paths::config_dir().as_os_str().as_encoded_bytes());
+        format!("askhuman-{}", &digest[..16])
+    })
 }
 
-/// Hidden helper entry point. Returns only on validation failure; success replaces this process
-/// with the selected Agent so it inherits the terminal's real TTY.
+/// Run the selected Agent on the terminal's real TTY, optionally retaining a failure shell.
 pub fn run_helper(args: &[String]) -> Result<()> {
     let token = args
         .first()
         .ok_or_else(|| anyhow!("missing launch token"))?;
-    let record = claim_record(token)?;
+    let mut record = claim_record(token)?;
     let result = run_claimed(
-        &record,
+        &mut record,
         token,
         #[cfg(windows)]
         args.get(1).is_some_and(|arg| arg == "--console-host"),
@@ -2052,8 +2068,43 @@ pub fn run_helper(args: &[String]) -> Result<()> {
     result
 }
 
+#[cfg(unix)]
+fn run_wrapped(
+    record: &mut LaunchRecord,
+    mut command: Command,
+) -> std::io::Result<super::launch_ctrl::ManagedExit> {
+    use super::launch_ctrl::{self, ManagedExit};
+    let Some(secret) = record
+        .control_token
+        .as_deref()
+        .filter(|_| record.kind != AgentKind::Dsh)
+    else {
+        return command.status().map(ManagedExit::Natural);
+    };
+    let setup = || -> Result<(tokio::runtime::Runtime, launch_ctrl::BoundCtrlSocket)> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let bound = {
+            let _guard = runtime.enter();
+            launch_ctrl::bind_ctrl_socket(&record.id)?
+        };
+        Ok((runtime, bound))
+    };
+    match setup() {
+        Ok((runtime, bound)) => runtime.block_on(launch_ctrl::run_managed_child(
+            bound, command, &record.id, secret,
+        )),
+        Err(error) => {
+            record.ctrl_socket_path = None;
+            eprintln!("AskHuman: launch control unavailable: {error}");
+            command.status().map(ManagedExit::Natural)
+        }
+    }
+}
+
 fn run_claimed(
-    record: &LaunchRecord,
+    record: &mut LaunchRecord,
     token: &str,
     #[cfg(windows)] console_host: bool,
 ) -> Result<()> {
@@ -2086,15 +2137,16 @@ fn run_claimed(
     {
         use std::os::unix::process::CommandExt;
         if record.keep_open_on_error {
-            match command.status() {
-                Ok(status) if status.success() => return Ok(()),
-                Ok(status) => eprintln!("AskHuman: Agent exited with {status}"),
+            use super::launch_ctrl::ManagedExit;
+            match run_wrapped(record, command) {
+                Ok(ManagedExit::ControlledShutdown) => return Ok(()),
+                Ok(ManagedExit::Natural(status)) if status.success() => return Ok(()),
+                Ok(ManagedExit::Natural(status)) => {
+                    eprintln!("AskHuman: Agent exited with {status}")
+                }
                 Err(error) => eprintln!("AskHuman: failed to start Agent: {error}"),
             }
-            let shell = std::env::var_os("SHELL")
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "/bin/zsh".into());
-            return Err(Command::new(shell).arg("-i").exec())
+            return Err(Command::new(login_shell()).arg("-i").exec())
                 .context("failed to open interactive shell");
         }
         Err(command.exec()).context("failed to start Agent")
@@ -2195,14 +2247,10 @@ fn write_private_record(mut record: LaunchRecord) -> Result<LaunchRecord> {
     record.payload_sha256 = record.payload_sha256();
     #[cfg(windows)]
     check_windows_batch_cwd(record.windows_cwd(), Path::new(&record.executable))?;
-    let dir = paths::agent_launch_dir();
-    fs::create_dir_all(&dir)?;
-    harden(&dir, 0o700);
-    let path = record_path(&record.id);
-    let tmp = dir.join(format!(".{}.tmp", record.id));
-    fs::write(&tmp, serde_json::to_vec(&record)?)?;
-    harden(&tmp, 0o600);
-    fs::rename(tmp, path)?;
+    super::hook_edit::atomic_write_private(
+        &record_path(&record.id),
+        &serde_json::to_vec(&record)?,
+    )?;
     Ok(record)
 }
 
@@ -2891,13 +2939,22 @@ pub(crate) fn lookup_with_login_path(name: &'static str) -> (EnvLookup, String) 
     }
 }
 
-/// `$SHELL` when it is an absolute path, else zsh (macOS's default).
+/// A Linux user service can start before login, without the account's shell in its environment.
 #[cfg(unix)]
 fn login_shell() -> String {
-    std::env::var("SHELL")
+    let shell = std::env::var("SHELL")
         .ok()
-        .filter(|value| Path::new(value).is_absolute())
-        .unwrap_or_else(|| "/bin/zsh".to_string())
+        .filter(|value| Path::new(value).is_absolute());
+    #[cfg(target_os = "linux")]
+    {
+        shell
+            .or_else(crate::paths::account::shell)
+            .unwrap_or_else(|| "/bin/sh".into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        shell.unwrap_or_else(|| "/bin/zsh".into())
+    }
 }
 
 /// What one run of the login shell produced.
@@ -3567,7 +3624,7 @@ fn shell_quote(value: &str) -> String {
 }
 
 #[cfg(unix)]
-pub(super) fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.is_file() && fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
 }
@@ -3586,23 +3643,14 @@ pub(super) fn is_windows_launchable(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     is_windows_launchable(path)
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
-
-#[cfg(unix)]
-fn harden(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
-}
-
-#[cfg(not(unix))]
-fn harden(_path: &Path, _mode: u32) {}
 
 #[cfg(all(test, unix))]
 mod listing_tests;
@@ -4831,6 +4879,7 @@ mod tests {
             let mut record = stub_record(dir.path(), kind, &ModelChoice::default());
             let old = serde_json::to_value(&record).unwrap();
             assert!(old.get("readOnly").is_none() && old.get("keepOpenOnError").is_none());
+            assert!(old.get("controlToken").is_none() && old.get("ctrlSocketPath").is_none());
             let legacy: LaunchRecord = serde_json::from_value(old).unwrap();
             assert_eq!(legacy.payload_sha256(), record.payload_sha256);
             record.keep_open_on_error = true;
@@ -4846,6 +4895,47 @@ mod tests {
             assert!(args.starts_with(flags));
             assert_eq!(args.last().copied(), Some(record.task.as_str()));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapper_credentials_stay_in_private_records_and_out_of_agent_commands() {
+        use crate::integrations::launch_ctrl;
+        use crate::onboarding::testutil;
+        if !testutil::in_child() {
+            return testutil::run_in_child(
+                module_path!(),
+                "wrapper_credentials_stay_in_private_records_and_out_of_agent_commands",
+            );
+        }
+        let home = testutil::throwaway_home();
+        let mut record = stub_record(&home, AgentKind::Claude, &ModelChoice::default());
+        let secret = launch_ctrl::generate_token();
+        let socket = paths::agent_launch_ctrl_socket_path(&record.id)
+            .to_string_lossy()
+            .into_owned();
+        record.control_token = Some(secret.clone());
+        record.ctrl_socket_path = Some(socket.clone());
+        record.keep_open_on_error = true;
+        write_spawn_record(&record).unwrap();
+        let claimed = claim_record(&record.id).unwrap();
+        assert_eq!(claimed.payload_sha256, claimed.payload_sha256());
+        assert_eq!(launch_ctrl::load_token(&record.id), Some(secret.clone()));
+        assert_eq!(claimed.ctrl_socket_path, Some(socket.clone()));
+        let command = assemble_command(&claimed, None, None).unwrap();
+        for value in command
+            .get_args()
+            .chain(command.get_envs().filter_map(|(_, v)| v))
+        {
+            assert!(!value.to_string_lossy().contains(&secret));
+            assert!(!value.to_string_lossy().contains(&socket));
+        }
+        launch_ctrl::remove_token(&record.id);
+        record.keep_open_on_error = false;
+        write_spawn_record(&record).unwrap();
+        let claimed = claim_record(&record.id).unwrap();
+        assert!(claimed.control_token.is_none() && claimed.ctrl_socket_path.is_none());
+        assert!(launch_ctrl::load_token(&record.id).is_none());
     }
 
     /// A claimable record with a local stand-in for the Agent.
@@ -4892,6 +4982,8 @@ mod tests {
             custom_launch: false,
             read_only: false,
             keep_open_on_error: false,
+            control_token: None,
+            ctrl_socket_path: None,
             powershell_executable: None,
             executable: fs::canonicalize(&executable)
                 .unwrap()

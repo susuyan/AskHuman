@@ -660,14 +660,14 @@ internal fun titleSyncSummary(states: List<String>): TitleSyncSummary = when {
  */
 @StringRes
 internal fun taskBlockedReasonRes(reason: String?): Int = when (reason) {
-    "disabled" -> DesignR.string.agent_tasks_are_turned_off_in_askhuman_settings_on_33bdc9
-    "notReady" -> DesignR.string.askhuman_on_this_mac_has_to_run_as_a_login_item_4716ff
-    "noTerminal" -> DesignR.string.this_mac_has_no_supported_terminal_or_codex_app_to_2c6c85
-    "noWorkspace" -> DesignR.string.this_mac_has_no_workspace_to_start_a_task_in_yet_aca4f6
-    "noAgent" -> DesignR.string.no_agent_on_this_mac_is_ready_to_start_tasks
-    "timeout" -> DesignR.string.the_mac_did_not_answer_in_time
-    "offline", "Mac is offline" -> DesignR.string.the_mac_is_offline_try_again_when_it_is_back
-    else -> DesignR.string.this_mac_cannot_start_tasks_right_now
+    "disabled" -> DesignR.string.agent_tasks_are_turned_off_in_askhuman_settings_on_505b8f
+    "notReady" -> DesignR.string.to_start_tasks_run_the_askhuman_background_service_58493f
+    "noTerminal" -> DesignR.string.no_supported_terminal_desktop_app_or_connected_b38af8
+    "noWorkspace" -> DesignR.string.this_computer_has_no_workspace_to_start_a_task_in_ab1c78
+    "noAgent" -> DesignR.string.no_agent_on_this_computer_is_ready_to_start_tasks
+    "timeout" -> DesignR.string.the_computer_did_not_answer_in_time
+    "offline", "Mac is offline" -> DesignR.string.the_computer_is_offline_try_again_when_it_is_back
+    else -> DesignR.string.this_computer_cannot_start_tasks_right_now
 }
 
 /**
@@ -677,24 +677,24 @@ internal fun taskBlockedReasonRes(reason: String?): Int = when (reason) {
  */
 @StringRes
 internal fun taskFailureReasonRes(reason: String?): Int? = when (reason) {
-    "connection" -> DesignR.string.the_connection_dropped_the_mac_may_or_may_not_have_93251d
+    "connection" -> DesignR.string.the_connection_dropped_the_computer_may_or_may_not_afeeb6
     "disabled", "notReady", "noTerminal", "noWorkspace", "noAgent", "timeout", "offline", "Mac is offline" ->
         taskBlockedReasonRes(reason)
-    "workspaceGone" -> DesignR.string.the_workspace_folder_no_longer_exists_on_the_mac
+    "workspaceGone" -> DesignR.string.the_workspace_folder_no_longer_exists_on_the_29e02e
     "workspaceExpired" -> R.string.agents_workspace_expired
-    "agentNotReady" -> DesignR.string.the_agent_is_not_ready_on_the_mac
-    "permissionChanged" -> DesignR.string.the_permission_setting_on_the_mac_changed_open_the_538260
-    "todoGone" -> DesignR.string.that_todo_is_gone_from_the_mac
-    "modelUnavailable" -> DesignR.string.the_agent_on_the_mac_no_longer_offers_that_model_9693cd
+    "agentNotReady" -> DesignR.string.the_agent_is_not_ready_on_the_computer
+    "permissionChanged" -> DesignR.string.the_permission_setting_on_the_computer_changed_open_5bffba
+    "todoGone" -> DesignR.string.that_todo_is_gone_from_the_computer
+    "modelUnavailable" -> DesignR.string.the_agent_on_the_computer_no_longer_offers_that_0eebdb
     "effortUnavailable" -> DesignR.string.that_effort_is_not_available_for_the_chosen_model_4c3586
-    "skillUnavailable" -> DesignR.string.a_selected_skill_is_no_longer_available_on_your_mac_5a7cd8
+    "skillUnavailable" -> DesignR.string.a_selected_skill_is_no_longer_available_on_your_7ad3be
     "attachment" -> DesignR.string.the_task_attachments_are_not_available_your_task_638070
-    "attachmentsUnsupported" -> DesignR.string.update_askhuman_on_this_mac_to_start_tasks_with_2d6507
+    "attachmentsUnsupported" -> DesignR.string.update_askhuman_on_this_computer_to_start_tasks_a00fae
     "maxRequired" -> DesignR.string.that_model_needs_max_which_this_task_does_not_allow_c7a48f
-    "speedUnavailable" -> DesignR.string.that_speed_is_no_longer_available_on_the_mac_open_12cbf1
-    "markInvalid" -> DesignR.string.the_mac_did_not_accept_the_mark_of_this_task_check_43ab51
-    "terminalFailed" -> DesignR.string.the_mac_could_not_open_a_terminal_for_the_agent
-    "invalid", "empty" -> DesignR.string.the_mac_did_not_accept_this_task
+    "speedUnavailable" -> DesignR.string.that_speed_is_no_longer_available_on_the_computer_3d3ff2
+    "markInvalid" -> DesignR.string.the_computer_did_not_accept_the_mark_of_this_task_e4a608
+    "terminalFailed" -> DesignR.string.the_computer_could_not_open_a_terminal_for_the_agent
+    "invalid", "empty" -> DesignR.string.the_computer_did_not_accept_this_task
     null, "" -> DesignR.string.the_agent_could_not_be_started
     else -> null
 }
@@ -717,11 +717,11 @@ internal fun taskUnmatchedReasonRes(reason: String?, location: TaskLaunchLocatio
     "codexTrustAndHooks" -> DesignR.string.no_session_appeared_within_a_minute_codex_is_da712d
     "terminalBlocked" -> DesignR.string.no_session_appeared_within_a_minute_the_terminal_on_a64df2
     else -> when (location) {
-        TaskLaunchLocation.TERMINAL -> DesignR.string.no_session_appeared_within_a_minute_check_the_2c8905
-        TaskLaunchLocation.CODEX_DESKTOP -> DesignR.string.no_session_appeared_within_a_minute_check_codex_777876
-        TaskLaunchLocation.CURSOR_AGENTS -> DesignR.string.no_session_appeared_within_a_minute_check_cursors_365194
-        TaskLaunchLocation.ANTIGRAVITY_APP -> DesignR.string.no_session_appeared_within_a_minute_check_the_b407d0
-        TaskLaunchLocation.CONNECTED_HARNESS -> DesignR.string.no_session_appeared_within_a_minute_check_the_d84e27
-        null -> DesignR.string.no_session_appeared_within_a_minute_check_whether_7e83e8
+        TaskLaunchLocation.TERMINAL -> DesignR.string.no_session_appeared_within_a_minute_check_the_f31943
+        TaskLaunchLocation.CODEX_DESKTOP -> DesignR.string.no_session_appeared_within_a_minute_check_codex_a325c3
+        TaskLaunchLocation.CURSOR_AGENTS -> DesignR.string.no_session_appeared_within_a_minute_check_cursors_3ed76e
+        TaskLaunchLocation.ANTIGRAVITY_APP -> DesignR.string.no_session_appeared_within_a_minute_check_the_df6cc9
+        TaskLaunchLocation.CONNECTED_HARNESS -> DesignR.string.no_session_appeared_within_a_minute_check_the_34eec6
+        null -> DesignR.string.no_session_appeared_within_a_minute_check_whether_b76647
     }
 }

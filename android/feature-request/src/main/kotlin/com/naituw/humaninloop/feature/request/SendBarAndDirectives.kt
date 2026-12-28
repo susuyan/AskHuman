@@ -1122,7 +1122,7 @@ private fun RequestStatusBanners(
         )
     } else if (isSending) {
         FloatingStatusPill(
-            text = stringResource(DesignR.string.waiting_for_your_mac_to_confirm),
+            text = stringResource(DesignR.string.waiting_for_your_computer_to_confirm),
             tint = colors.accent,
         )
     } else if (isOffline) {

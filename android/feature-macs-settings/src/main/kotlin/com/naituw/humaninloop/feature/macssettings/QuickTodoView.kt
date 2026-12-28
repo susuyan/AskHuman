@@ -288,10 +288,10 @@ fun QuickTodoView(
 
     val canSend = !sending && unavailableMessage == null && TodoText.validate(text).isSuccess
 
-    val errOffline = stringResource(DesignR.string.the_mac_is_offline_try_again_when_it_is_back)
-    val errTimeout = stringResource(DesignR.string.the_mac_did_not_answer_in_time_check_that_it_is_7124fd)
+    val errOffline = stringResource(DesignR.string.the_computer_is_offline_try_again_when_it_is_back)
+    val errTimeout = stringResource(DesignR.string.the_computer_did_not_answer_in_time_check_that_it_2c3cfb)
     val errProjectGone = stringResource(DesignR.string.this_project_is_no_longer_there)
-    val errNotSaved = stringResource(DesignR.string.the_mac_could_not_save_that)
+    val errNotSaved = stringResource(DesignR.string.the_computer_could_not_save_that)
 
     fun submitQuickTodo() {
         if (!canSend) return
@@ -629,7 +629,7 @@ fun QuickTodoView(
                 val sourceTitle = when (src) {
                     TodoSource.ICloud -> stringResource(DesignR.string.icloud)
                     is TodoSource.Mac -> engine.macs.firstOrNull { it.id == src.macId }?.name
-                        ?: stringResource(DesignR.string.mac)
+                        ?: stringResource(DesignR.string.computer)
                 }
 
                 Row(

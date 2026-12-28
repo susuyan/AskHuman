@@ -466,6 +466,7 @@ fn state_inheriting(inherited: Arc<Inherited>) -> Arc<ServerState> {
         ),
         collab_notify,
         collab_supervision: Default::default(),
+        close_coord: Arc::new(crate::agents::collab::close_coord::CloseCoordinator::default()),
         pending_spawns: Mutex::default(),
         collab_rate_limiter: Mutex::default(),
         collab_audit: crate::agents::collab::audit::PeerAuditStore::for_test(
@@ -2242,6 +2243,8 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap();
+        #[cfg(target_os = "linux")]
+        let _display = std::os::unix::net::UnixListener::bind(home.join("wayland-0")).unwrap();
         let state = home.join("state");
         std::fs::create_dir(&state).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -2256,8 +2259,7 @@ async fn open_inbox_applies_a_just_written_persistent_flag_before_focus() {
                 crate::development::routing::TARGET_ENV,
                 crate::development::testkit::isolated_target_json(&state),
             )
-            // Linux CI is headless; `open_inbox` refuses to run without DISPLAY.
-            .env("DISPLAY", ":0")
+            .env("WAYLAND_DISPLAY", home.join("wayland-0"))
             .output()
             .unwrap();
         assert!(
@@ -2350,6 +2352,8 @@ async fn open_inbox_reuses_open_embedded_settings_after_classic_switch() {
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap();
+        #[cfg(target_os = "linux")]
+        let _display = std::os::unix::net::UnixListener::bind(home.join("wayland-0")).unwrap();
         let state = home.join("state");
         std::fs::create_dir(&state).unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -2364,7 +2368,7 @@ async fn open_inbox_reuses_open_embedded_settings_after_classic_switch() {
                 crate::development::routing::TARGET_ENV,
                 crate::development::testkit::isolated_target_json(&state),
             )
-            .env("DISPLAY", ":0")
+            .env("WAYLAND_DISPLAY", home.join("wayland-0"))
             .output()
             .unwrap();
         assert!(

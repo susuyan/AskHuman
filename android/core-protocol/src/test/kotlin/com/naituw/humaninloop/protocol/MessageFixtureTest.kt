@@ -62,8 +62,8 @@ class MessageFixtureTest {
             assertEquals("Round-trip mismatch for $label", body, normalized)
         }
 
-        assertEquals(91, MessageRegistry.allTypes.size)
-        assertEquals(92, MessageRegistry.allTypesIncludingTraffic.size)
+        assertEquals(104, MessageRegistry.allTypes.size)
+        assertEquals(105, MessageRegistry.allTypesIncludingTraffic.size)
         assertEquals(MessageRegistry.allTypes, seen)
     }
 

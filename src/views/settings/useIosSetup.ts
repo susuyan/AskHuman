@@ -1,10 +1,12 @@
-// What the iOS App card shows is decided by facts the Mac already knows, never by a wizard position
+// What the mobile app card shows is decided by facts the Mac already knows, never by a wizard position
 // (docs/specs/ios-setup-experience.md §3.3): the settings, the connection, the paired phones, and the
 // one thing only the person can say, that the app is installed. A pure function, so the rules can be
 // tested.
+import type { IosTransportMode } from "../../lib/types";
 import { channelState, channelTone, type ChannelState } from "../setup/channelDefs";
 
 export interface IosSetupInput {
+  mode?: IosTransportMode;
   enabled: boolean;
   host: string;
   username: string;
@@ -18,13 +20,19 @@ export interface IosSetupInput {
   appInstalled: boolean;
 }
 
-export type IosStepNumber = 1 | 2 | 3;
+export const MOBILE_SETUP_STEPS = [
+  { n: 1, key: "broker" },
+  { n: 2, key: "app" },
+  { n: 3, key: "pair" },
+] as const;
+
+export type IosStepNumber = (typeof MOBILE_SETUP_STEPS)[number]["n"];
 export type IosStepStatus = "done" | "current" | "upcoming";
 
 export interface IosSetup {
-  /** Host, user name and password are all there. */
+  /** The selected transport has its required settings. */
   configured: boolean;
-  /** The gateway is running and connected to the broker. */
+  /** The gateway is listening directly or connected to the broker. */
   connected: boolean;
   /** The status tag of the card header. */
   tag: ChannelState;
@@ -43,7 +51,8 @@ export interface IosSetup {
 
 export function deriveIosSetup(input: IosSetupInput): IosSetup {
   const configured =
-    input.host.trim() !== "" && input.username.trim() !== "" && input.passwordFilled;
+    input.mode === "direct" ||
+    (input.host.trim() !== "" && input.username.trim() !== "" && input.passwordFilled);
   const connected = input.gateway?.connected === true;
   const hasIssue =
     input.enabled &&

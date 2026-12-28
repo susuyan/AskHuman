@@ -186,7 +186,7 @@ fun TodoProjectScreen(
     val mac = remember(engineState.macs, target.macId) {
         engineState.macs.firstOrNull { it.id == target.macId }
     }
-    val defaultMacName = stringResource(R.string.the_mac)
+    val defaultMacName = stringResource(R.string.the_computer)
     val macName = mac?.name ?: target.macName.ifBlank { defaultMacName }
     val online = mac != null && mac.link == MacLink.ONLINE && mac.caps.todos
     val canWrite = online && projectList?.found == true && uiState.servedByMacId != null
@@ -758,7 +758,7 @@ private fun buildProjectHeaderLines(
                 if (macName != null) {
                     stringResource(R.string.only_on_arg_not_synced, macName)
                 } else {
-                    stringResource(R.string.only_on_this_mac_not_synced)
+                    stringResource(R.string.only_on_arg_not_synced, stringResource(R.string.this_computer))
                 },
             ),
         )
@@ -1312,7 +1312,7 @@ private fun TodoAddBar(
     AHComposerDock {
         if (!canWrite && text.isEmpty() && error == null) {
             Text(
-                text = stringResource(R.string.todos_can_be_added_when_the_mac_is_reachable),
+                text = stringResource(R.string.todos_can_be_added_when_the_computer_is_reachable),
                 color = colors.secondaryForeground,
                 style = AskHumanTextStyles.footnote,
                 modifier = Modifier

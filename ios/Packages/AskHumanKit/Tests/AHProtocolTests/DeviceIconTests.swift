@@ -3,7 +3,7 @@ import XCTest
 
 final class DeviceIconTests: XCTestCase {
     func testCanonicalCasesAndSFSymbols() {
-        XCTAssertEqual(DeviceIcon.allCases.count, 12)
+        XCTAssertEqual(DeviceIcon.allCases.count, 13)
         XCTAssertEqual(DeviceIcon.macbook.sfSymbol, "laptopcomputer")
         XCTAssertEqual(DeviceIcon.macMini.sfSymbol, "macmini")
         XCTAssertEqual(DeviceIcon.macStudio.sfSymbol, "macstudio")
@@ -15,7 +15,10 @@ final class DeviceIconTests: XCTestCase {
         XCTAssertEqual(DeviceIcon.iphone.sfSymbol, "iphone")
         XCTAssertEqual(DeviceIcon.ipad.sfSymbol, "ipad")
         XCTAssertEqual(DeviceIcon.android.sfSymbol, "apps.iphone")
+        XCTAssertEqual(DeviceIcon.androidPhone.sfSymbol, "rectangle.portrait")
         XCTAssertEqual(DeviceIcon.androidTablet.sfSymbol, "apps.ipad")
+        XCTAssertEqual(DeviceIcon(wireValue: "android-phone"), .androidPhone)
+        XCTAssertEqual(DeviceIcon(wireValue: "android-tablet"), .androidTablet)
     }
 
     func testWireValueNormalizationAndFallback() {
@@ -27,8 +30,11 @@ final class DeviceIconTests: XCTestCase {
         XCTAssertNil(DeviceIcon(wireValue: "future-device"))
         XCTAssertNil(DeviceIcon(wireValue: nil))
 
-        XCTAssertEqual(DeviceIcon.effective(override: "server", reported: "mac-mini", fallback: .imac), .server)
-        XCTAssertEqual(DeviceIcon.effective(override: nil, reported: "mac-mini", fallback: .imac), .macMini)
+        XCTAssertEqual(DeviceIcon.effective(override: "server", reported: "mac-mini"), .server)
+        XCTAssertEqual(DeviceIcon.effective(override: nil, reported: "mac-mini"), .macMini)
+        XCTAssertEqual(DeviceIcon.effective(override: "unknown", reported: "imac"), .imac)
+        XCTAssertEqual(DeviceIcon.effective(override: nil, reported: nil), .pc)
+        XCTAssertEqual(DeviceIcon.effective(override: nil, reported: "future-device"), .pc)
         XCTAssertEqual(DeviceIcon.effective(override: "unknown", reported: "unknown", fallback: .iphone), .iphone)
     }
 

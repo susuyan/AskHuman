@@ -113,6 +113,15 @@ describe("the places", () => {
       expect(build("en", { isMac: false, newWindowDesign: false }).some((entry) => entry.element === element), `${element} elsewhere`).toBe(false);
     }
   });
+
+  it("only advertises the terminal picker on macOS, while keeping the terminal test searchable", () => {
+    const elsewhere = build("en", { isMac: false });
+    for (const query of ["Terminal.app", "Rex"]) {
+      expect(find(build(), query).some((entry) => entry.element === "task-terminal")).toBe(true);
+      expect(find(elsewhere, query).some((entry) => entry.element === "task-terminal")).toBe(false);
+    }
+    expect(find(elsewhere, "Test terminal").some((entry) => entry.element === "task-terminal")).toBe(true);
+  });
 });
 
 describe("what an Agent's page offers", () => {
@@ -183,6 +192,15 @@ describe("what an Agent's page offers", () => {
 });
 
 describe("wording", () => {
+  it.each(["zh", "en"] as const)("finds the child auto-close row in Labs in %s", locale => {
+    const entries = build(locale);
+    for (const query of ["auto-close", "自动关闭"]) {
+      expect(find(entries, query)).toContainEqual(expect.objectContaining({
+        route: { page: "labs", child: "" }, element: "agent-collaboration-autoclose",
+      }));
+    }
+  });
+
   it.each(["zh", "en"] as const)("finds the window design without Labs in %s", (locale) => {
     const entries = build(locale);
     const inbox = entries.filter(entry => entry.element === "persistent-inbox");
@@ -215,8 +233,8 @@ describe("wording", () => {
   });
 
   it.each([
-    ["en", ["iphone", "android", "apk", "broker host", "keep this mac", "multi-mac", "interconnect", "invite", "pause"]],
-    ["zh", ["iPhone", "Android", "安卓", "APK", "保持此 Mac", "发送测试问题", "多设备", "互联", "邀请", "暂停"]],
+    ["en", ["iphone", "android", "apk", "broker host", "keep this computer", "linked computers", "interconnect", "invite", "pause"]],
+    ["zh", ["iPhone", "Android", "安卓", "APK", "保持此电脑", "发送测试问题", "多设备", "互联", "邀请", "暂停"]],
   ] as const)("finds the multi-device page by what people call it, in %s", (locale, queries) => {
     const entries = build(locale);
     for (const query of queries) {
@@ -225,9 +243,10 @@ describe("wording", () => {
         query,
       ).toBe(true);
     }
-    // The device itself: the page, anchored on its first group.
-    expect(find(entries, queries[0]).some((entry) => entry.element === "channel-ios")).toBe(true);
-    expect(find(entries, queries[1]).some((entry) => entry.element === "channel-ios")).toBe(true);
+    for (const query of ["iPhone", "Android", "Mac", "Multi-Mac"]) {
+      const page = find(entries, query).find((entry) => entry.element === "channel-ios");
+      expect(page?.title, query).toBe(locale === "en" ? "Multi-Device Interconnect" : "多设备互联");
+    }
   });
 
   it.each([

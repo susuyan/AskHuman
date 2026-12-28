@@ -172,6 +172,12 @@ pub enum CollabAction {
     #[serde(rename_all = "camelCase")]
     Detach { target: String },
     #[serde(rename_all = "camelCase")]
+    Close {
+        target: String,
+        #[serde(default)]
+        force: bool,
+    },
+    #[serde(rename_all = "camelCase")]
     History {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
@@ -282,9 +288,41 @@ pub struct PeerAuditEntry {
     pub transport: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_hook_event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_thread_id: Option<String>,
 }
 
 pub mod audit;
+pub mod close_coord;
 pub mod policy;
 pub mod supervision;
 pub mod timeline;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn close_defaults_to_unforced() {
+        let action: CollabAction = from_value(json!({"action":"close","target":"s1"})).unwrap();
+        assert_eq!(
+            action,
+            CollabAction::Close {
+                target: "s1".into(),
+                force: false,
+            }
+        );
+    }
+
+    #[test]
+    fn forced_close_round_trips() {
+        let body = json!({"action":"close","target":"s1","force":true});
+        let action: CollabAction = from_value(body.clone()).unwrap();
+        assert_eq!(to_value(action).unwrap(), body);
+    }
+}

@@ -42,7 +42,10 @@ class CoreStoreEngineStorage(
         BrokerSettings(host, port, wsPort, username, password, relayUrl, lastTransport)
 
     private fun PairingRecord.stored() =
-        StoredPairing(macId, macName, alias, macIcon, iconOverride, m2p, p2m, caps, pairedAtMs)
+        StoredPairing(
+            macId, macName, alias, macIcon, iconOverride, m2p, p2m, caps, pairedAtMs,
+            direct, directHosts, directPort, directFixedHost,
+        )
 
     private fun StoredPairing.persisted(): PairingRecord {
         val existing = vault.pairing(macId)
@@ -50,6 +53,7 @@ class CoreStoreEngineStorage(
             macId = macId, macName = macName, alias = alias, macIcon = macIcon, iconOverride = iconOverride,
             phoneId = vault.phoneId(), m2p = m2pKey, p2m = p2mKey, pairedAtMs = pairedAtMs, caps = caps,
             lastEpoch = existing?.lastEpoch, lastRev = existing?.lastRev, lastMarksRev = existing?.lastMarksRev,
+            direct = direct, directHosts = directHosts, directPort = directPort, directFixedHost = directFixedHost,
         )
     }
 
@@ -65,6 +69,34 @@ class CoreStoreEngineStorage(
 
     override fun commitPairing(candidate: PendingPairing) = vault.commitPairing(candidate.persisted())
     override fun deleteAllMacData() = localStore.forgetAll()
+    override fun loadPushRegistration(): StoredPushRegistration? = vault.push?.let {
+        StoredPushRegistration(
+            handle = it.handle,
+            env = it.env,
+            expiresAtSec = it.expiresAt,
+            tokenDigest = it.tokenDigest,
+            provider = it.provider,
+            p256dh = it.p256dh,
+            auth = it.auth,
+        )
+    }
+
+    override fun savePushRegistration(registration: StoredPushRegistration?) {
+        val previous = vault.push
+        vault.push = registration?.let {
+            com.naituw.humaninloop.store.PushRegistration(
+                handle = it.handle,
+                env = it.env,
+                expiresAt = it.expiresAtSec,
+                tokenDigest = it.tokenDigest,
+                provider = it.provider,
+                p256dh = it.p256dh,
+                auth = it.auth,
+                privateKeyPkcs8 = previous?.privateKeyPkcs8,
+            )
+        }
+    }
+
     override fun loadBroker(): StoredBrokerSettings? = vault.broker?.stored()
     override fun saveBroker(settings: StoredBrokerSettings?) {
         vault.broker = settings?.persisted()

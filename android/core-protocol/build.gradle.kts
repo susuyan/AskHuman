@@ -6,6 +6,7 @@ plugins {
 dependencies {
     api(project(":core-crypto"))
     api(libs.kotlinx.serialization.json)
+    implementation(libs.bouncycastle.prov)
 
     testImplementation(libs.junit4)
 }

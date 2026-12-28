@@ -29,7 +29,7 @@ struct AwayToolbarButton: View {
         .alert("Could not end away mode", isPresented: $problem) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("A Mac did not answer. Away mode is still on there.")
+            Text("A computer did not answer. Away mode is still on there.")
         }
     }
 
@@ -64,7 +64,7 @@ struct AwayStartSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Once it is on, an Agent's questions get an automatic reply: you are away, so it should go on by its own judgement. Only when it cannot go on does it ask you again, and then your phone and Mac let you know.")
+                    Text("Away mode automatically tells the Agent you’re away and asks it to use its own judgment. If it cannot continue, it asks again and you get a notification on this device and your computer.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
@@ -72,7 +72,7 @@ struct AwayStartSheet: View {
                     if away.macs.count > 1 {
                         macs(away)
                     } else if away.startable.isEmpty {
-                        let reason = away.macs.first.flatMap(AwayTexts.unavailable) ?? "No Mac is online with away mode right now."
+                        let reason = away.macs.first.flatMap(AwayTexts.unavailable) ?? "No computer is online with away mode right now."
                         Label(reason, systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                             .font(.footnote)
                             .foregroundStyle(.orange)
@@ -133,7 +133,7 @@ struct AwayStartSheet: View {
 
     private func macs(_ away: AwayOverview) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Macs it applies to")
+            Text("Applies to these computers")
                 .font(.subheadline.weight(.semibold))
                 .padding(.bottom, 6)
             ForEach(Array(away.macs.enumerated()), id: \.element.id) { index, mac in
@@ -211,7 +211,7 @@ struct AwayStartSheet: View {
                 problem = String(localized: "Not turned on for \(names): it did not answer.")
                 picked.subtract(ids.filter { !failed.contains($0) })
             } else {
-                problem = String(localized: "The Mac did not answer. Try again when it is online.")
+                problem = String(localized: "The computer did not answer. Try again when it is online.")
             }
         }
     }

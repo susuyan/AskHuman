@@ -624,7 +624,7 @@ fun localizedMarkEditBlockReason(
     SessionMarkEditBlockReason.MAC_UNAVAILABLE -> stringResource(reason.messageRes)
     else -> stringResource(
         reason.messageRes,
-        macName?.takeIf { it.isNotBlank() } ?: stringResource(DesignR.string.this_mac),
+        macName?.takeIf { it.isNotBlank() } ?: stringResource(DesignR.string.computer),
     )
 }
 

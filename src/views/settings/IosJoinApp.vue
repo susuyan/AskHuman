@@ -11,6 +11,7 @@ import SSeg from "./shell/SSeg.vue";
 
 type MobilePlatform = "ios" | "android";
 
+const props = withDefaults(defineProps<{ preview?: boolean }>(), { preview: false });
 const emit = defineEmits<{ done: [] }>();
 
 const { t } = useI18n();
@@ -80,7 +81,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="ios-join-wrap" data-testid="ios-join">
+  <div class="ios-join-wrap" :class="{ preview: props.preview }" data-testid="ios-join">
     <div class="ios-join-platform">
       <SSeg
         v-model="platform"
@@ -118,7 +119,7 @@ onBeforeUnmount(() => {
             {{ t("settings.channels.ios.app.openLink") }}
           </button>
           <span class="spacer"></span>
-          <button class="btn btn-primary" type="button" data-testid="ios-join-done" @click="emit('done')">
+          <button v-if="!props.preview" class="btn btn-primary" type="button" data-testid="ios-join-done" @click="emit('done')">
             {{ t("settings.channels.ios.app.done") }}
           </button>
         </div>

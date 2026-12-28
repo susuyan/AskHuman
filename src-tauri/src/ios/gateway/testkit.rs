@@ -21,11 +21,12 @@ use crate::config::IosChannelConfig;
 use crate::ios::crypto::{self, KeyPair, PairContext};
 use crate::ios::envelope::{self, Format, Opened, Plain, Scope};
 use crate::ios::push::{PushClient, PushOutcome};
-use crate::ios::store::{PhoneKeys, Store};
+use crate::ios::store::{JournalLookup, JournalResult, PhoneKeys, Store};
 use crate::ios::transport::{
     BrokerTransport, LoopbackBroker, LoopbackTransport, TransportEvent, Will,
 };
 use crate::ios::views::AssetSource;
+use crate::ios::webpush::UnifiedPushDelivery;
 use crate::ios::wire::{
     self, t, AgentRef, AgentView, AskView, CanInterject, Caps, ConfirmChoiceView,
     ConfirmDetailView, ConfirmView, Msg, OptionView, PairCode, Presence, ProjectRef, QuestionView,
@@ -38,9 +39,13 @@ pub const USER: &str = "u1";
 
 // ---------------------------------------------------------------- host and push
 
+type SubmissionReceipts = HashMap<(String, String), (String, JournalResult)>;
+
 /// Clock follows tokio's (pausable) time, so tests run instantly and deterministically. The
 /// scripted fields stand in for the daemon's Agent registry, terminal and interject queue.
 pub struct TestHost {
+    pub batch_note_ack: bool,
+    pub submission_receipts: Mutex<SubmissionReceipts>,
     pub recovery: Mutex<Option<Value>>,
     pub updating: std::sync::atomic::AtomicBool,
     pub pending_ios: Mutex<Vec<String>>,
@@ -228,6 +233,8 @@ impl TestHost {
     pub fn at(name: &str, start: tokio::time::Instant) -> Arc<Self> {
         Arc::new(Self {
             name: name.into(),
+            batch_note_ack: true,
+            submission_receipts: Mutex::default(),
             remote: Default::default(),
             muted: AtomicBool::new(false),
             mac_requests: Mutex::default(),
@@ -499,8 +506,25 @@ impl Host for TestHost {
         self.name.clone()
     }
 
+    fn submission_receipt(
+        &self,
+        id: &str,
+        phone: &str,
+        hash: &str,
+    ) -> Result<JournalLookup, String> {
+        let receipts = self.submission_receipts.lock().unwrap();
+        Ok(match receipts.get(&(phone.into(), id.into())) {
+            Some((stored, _)) if stored != hash => JournalLookup::Conflict,
+            Some((_, result)) => JournalLookup::Replay(Some(result.clone())),
+            None => JournalLookup::New,
+        })
+    }
+
     fn caps(&self) -> Caps {
         Caps {
+            bg_mqtt_push: true,
+            push_probe: true,
+            unified_push: true,
             traffic_usage: true,
             traffic_sync: false,
             live_update: false,
@@ -527,9 +551,11 @@ impl Host for TestHost {
             attachment_images: true,
             asset_preview: self.preview_supported.load(Ordering::SeqCst),
             notes: true,
+            batch_note_ack: self.batch_note_ack,
             inline_assets: true,
             message_refs: true,
             session_marks: self.marks_supported.load(Ordering::SeqCst),
+            local_transfer: true,
         }
     }
 
@@ -1025,6 +1051,7 @@ pub fn sample_agent(key: &str, state: &str) -> AgentView {
         waiting_request_id: None,
         waiting_preview: None,
         parent_session_id: None,
+        spawned_by_collab: false,
         spawn_label: None,
         supervisor_session_id: None,
         waiting_supervisor: false,
@@ -1082,6 +1109,7 @@ pub fn sample_choices() -> TaskChoices {
 #[derive(Default)]
 pub struct FakePusher {
     pub sent: Mutex<Vec<RelayPush>>,
+    pub sent_unified: Mutex<Vec<UnifiedPushDelivery>>,
     pub outcome: Mutex<Option<PushOutcome>>,
 }
 
@@ -1093,12 +1121,34 @@ impl FakePusher {
     pub fn last(&self) -> Option<RelayPush> {
         self.sent.lock().unwrap().last().cloned()
     }
+
+    pub fn unified_count(&self) -> usize {
+        self.sent_unified.lock().unwrap().len()
+    }
+
+    pub fn last_unified(&self) -> Option<UnifiedPushDelivery> {
+        self.sent_unified.lock().unwrap().last().cloned()
+    }
 }
 
 #[async_trait]
 impl PushClient for FakePusher {
-    async fn send(&self, _relay_url: &str, push: &RelayPush) -> PushOutcome {
+    async fn send(
+        &self,
+        _relay_url: &str,
+        push: &RelayPush,
+        _provider: Option<&str>,
+    ) -> PushOutcome {
         self.sent.lock().unwrap().push(push.clone());
+        self.outcome
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(PushOutcome::Accepted)
+    }
+
+    async fn send_unified_push(&self, delivery: &UnifiedPushDelivery) -> PushOutcome {
+        self.sent_unified.lock().unwrap().push(delivery.clone());
         self.outcome
             .lock()
             .unwrap()
@@ -1418,6 +1468,7 @@ pub fn test_config() -> IosChannelConfig {
         insecure_local: false,
         // The gateway reads the push timing from the host (`TestHost::set_alert_after`), not here.
         alert_after_secs: 0,
+        ..Default::default()
     }
 }
 
@@ -1531,7 +1582,7 @@ impl Fixture {
     /// Like [`Self::pair_phone`], but the phone never registered for push.
     pub async fn pair_phone_without_push(&self) -> TestPhone {
         let mut phone = TestPhone::connect(self).await;
-        phone.with_push = false;
+        phone.push_handle = None;
         phone.pair(self).await;
         phone
     }
@@ -1567,14 +1618,15 @@ pub struct Received {
 }
 
 pub struct TestPhone {
+    pub name: String,
+    pub platform: Option<String>,
     pub phone_id: String,
     transport: Arc<LoopbackTransport>,
     events: UnboundedReceiver<TransportEvent>,
     mac_id: String,
     pub keys: Option<PhoneKeys>,
     pub sas: String,
-    /// Whether `pair.done` carries a push handle.
-    pub with_push: bool,
+    pub push_handle: Option<String>,
     /// Whether its `hello` says that it merges lean watch frames.
     pub lean_watch: bool,
     /// Whether its `hello` says that it shows a working Agent nobody watches without live activity.
@@ -1650,7 +1702,9 @@ impl TestPhone {
             mac_id: fx.mac_id.clone(),
             keys: None,
             sas: String::new(),
-            with_push: true,
+            push_handle: Some("handle-1".into()),
+            name: "Test iPhone".into(),
+            platform: None,
             lean_watch: false,
             lean_agents: false,
             compression: false,
@@ -1726,8 +1780,9 @@ impl TestPhone {
             &k_t,
             &topic,
             &wire::PairRequest {
+                platform: self.platform.clone(),
                 phone_id: self.phone_id.clone(),
-                name: "Test iPhone".into(),
+                name: self.name.clone(),
                 ek: crypto::b64u(&key_pair.public),
                 app_ver: "1.0".into(),
                 proto: wire::PROTO,
@@ -1768,7 +1823,10 @@ impl TestPhone {
             Some(self.sas.as_str()),
             "check codes match"
         );
-        fx.gateway.pair_decision(&info.ticket_id, true);
+        fx.gateway
+            .pair_decision(&info.ticket_id, true)
+            .await
+            .unwrap();
         self.finish_pairing().await;
         fx.settle().await;
     }
@@ -1776,10 +1834,10 @@ impl TestPhone {
     /// After the Mac allowed: wait for `pair.accept` and confirm with `pair.done`.
     pub async fn finish_pairing(&mut self) {
         let _ = self.recv(t::PAIR_ACCEPT).await;
-        let with_push = self.with_push;
+        let with_push = self.push_handle.is_some();
         self.send(&wire::PairDone {
-            name: "Test iPhone".into(),
-            handle: with_push.then(|| "handle-1".to_string()),
+            name: self.name.clone(),
+            handle: self.push_handle.clone(),
             env: with_push.then(|| "dev".to_string()),
             expires_at: with_push.then_some(BASE_MS / 1000 + 86_400 * 100),
         })
@@ -1961,10 +2019,29 @@ impl TestPhone {
 
     /// Hello handshake; the four snapshots stay in the queue for the test to inspect.
     pub async fn hello(&mut self) -> wire::HelloAck {
+        self.hello_with(|_| {}).await
+    }
+
+    pub async fn android_hello(&mut self, deferred: bool) -> wire::HelloAck {
+        self.hello_with(|h| {
+            h.platform = Some("android".into());
+            h.bg_mqtt_push = true;
+            h.defer_sync = deferred;
+        })
+        .await
+    }
+
+    pub async fn hello_with(&mut self, configure: impl FnOnce(&mut wire::Hello)) -> wire::HelloAck {
         let nonce = crypto::new_msg_id();
         // A handshake starts from "the Mac does not take binary", whatever the last one said.
         self.mac_binary = false;
-        self.send(&wire::Hello {
+        let mut hello = wire::Hello {
+            platform: self.platform.clone(),
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -1975,9 +2052,8 @@ impl TestPhone {
             nonce: nonce.clone(),
             proto: wire::PROTO,
             app_ver: "1.0".into(),
-            device_name: "Test iPhone".into(),
+            device_name: self.name.clone(),
             device_icon: None,
-            platform: None,
             lifecycle_results: true,
             lean_watch: self.lean_watch,
             lean_agents: self.lean_agents,
@@ -1987,8 +2063,9 @@ impl TestPhone {
             inline_assets: true,
             message_refs: self.message_refs,
             session_marks: self.session_marks,
-        })
-        .await;
+        };
+        configure(&mut hello);
+        self.send(&hello).await;
         let ack: wire::HelloAck = self.recv_body(t::HELLO_ACK).await;
         assert_eq!(ack.nonce, nonce);
         self.mac_binary = ack.caps.binary;

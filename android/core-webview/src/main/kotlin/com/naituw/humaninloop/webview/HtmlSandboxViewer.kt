@@ -108,7 +108,7 @@ private data class HtmlHintBannerState(
  * Sandboxed offline HTML viewer and 4-tool interactive annotation workspace (`Browse`, `Element`,
  * `Area`, `Text`), mirroring iOS `HtmlAnnotationWorkspaceView` + `AnnotatableHtmlWebView`.
  *
- * Serves documents from the virtual origin `https://ah-html.invalid/doc/<token>` with a strict
+ * Serves documents from the virtual origin `https://sandbox.askhuman.invalid/doc/<token>` with a strict
  * offline CSP header, applies [HtmlPageLook] (all 35+ CSS theme variables), injects `annotator.js`
  * with a fresh per-load nonce, supports `Find-in-HTML` via [findController], and coordinates a
  * keyboard-avoidant [HtmlAnnotationNoteCard] with automatic WebView scroll avoidance.
@@ -698,7 +698,7 @@ fun HtmlAnnotationNoteCard(
 }
 
 /**
- * Coordinates the sandboxed HTML WebView, virtual `https://ah-html.invalid/` serving, nonce
+ * Coordinates the sandboxed HTML WebView, virtual `https://sandbox.askhuman.invalid/` serving, nonce
  * authentication for `annotator.js`, Find-in-HTML (`htmlFindScript.js` + `find.js`), and
  * keyboard/note-card scroll avoidance.
  */

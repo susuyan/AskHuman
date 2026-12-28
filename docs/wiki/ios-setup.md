@@ -2,15 +2,26 @@
 
 简体中文 | [English](./ios-setup.en.md)
 
-Agent 在 Mac 上提问，你在 iPhone 或 Android 手机上回答。多台 Mac 可以和同一部手机配对，问题混排在同一个收件箱。配好之后怎么用，见 [手机 App 使用说明](./ios-usage.md)。
+Agent 在电脑上提问，你在 iPhone 或 Android 手机上回答。多台电脑可以和同一部手机配对，所有问题都在同一个收件箱。配好之后怎么用，见 [手机 App 使用说明](./ios-usage.md)。
 
-**需要准备**：
+**需要准备**
 
-- 一台装了 AskHuman 的 Mac，和一部 iOS 17 及以上版本的 iPhone，或一部 Android 8.0（API 26）及以上版本的 Android 手机 / 平板；
-- 一个自备的 MQTT broker：托管服务的免费额度或自建都可以（EMQX Cloud Serverless、flespi、Cloudflare Workers 或自建 Mosquitto，同一套 Broker 同时支持 iOS、Android 和关联 Mac），见 [Broker 的要求、选择与验证](./ios-broker.md)；
-- 不需要 Apple 开发者账号，也不需要 Google Play / FCM：iOS 后台推送默认走公共推送中继，Android 通过前台保活服务直连 MQTT 实时接收端到端加密提醒。
+- 一台安装了 AskHuman 的 macOS、Windows 或 Linux 电脑，以及一部运行 iOS 17 或更高版本的 iPhone，或一部 Android 8.0（API 26）及以上版本的 Android 手机 / 平板。
+- 手机（iOS 或 [Android](./android-setup.md)）与电脑在同一 Wi-Fi 或可互通的私有网络时，可用**直连模式**。需要跨网络连接时，可用 [MQTT Broker](./ios-broker.md)。[关联电脑](./ios-usage.md#关联另一台电脑)需要使用 Broker。
+- 两种连接方式默认都使用公共推送中继，不需要 Apple 开发者账号。
 
-在 AskHuman 设置 → **远程控制** → **多设备互联** 点「开始设置」，页面按三步带你完成：连接 Broker、安装手机端（iOS / Android）、配对手机。也可以点「交给 Agent 配置」，把复制的文字发给你的 Agent。下面是同样的步骤。
+在 AskHuman 设置 → **远程控制** → **多设备互联** 点「开始设置」。也可以点「交给 Agent 配置」，把复制的文字发给你的 Agent。在终端或 SSH 会话中运行 `AskHuman channel ios --agent-guide` 可查看适用于当前系统的步骤。`AskHuman channel mobile` 是 `AskHuman channel ios` 的别名。
+
+如果手机不使用 Broker，在设置中选择「直连模式」并点「检查直连状态」。也可以在终端或 SSH 会话中选择直连模式、启用渠道并查看监听端口。
+
+```sh
+AskHuman config set channels.ios.mode direct
+AskHuman channel enable ios
+AskHuman channel test ios
+AskHuman channel ios status
+```
+
+然后跳到第 2 步。要切回 Broker，可选择一个服务商或运行 `AskHuman config set channels.ios.mode broker`。切换连接方式后需重新配对手机，别名、图标和历史记录都会保留。
 
 ## 1. 连接 Broker
 
@@ -20,15 +31,14 @@ Agent 在 Mac 上提问，你在 iPhone 或 Android 手机上回答。多台 Mac
    - **访问控制**：这个账号只能读写 `ah/<用户名>/#`。多人共用一个 broker 时必须配，各服务的写法见 Broker 文档。
 2. 在第 1 步选 Broker 服务商，填上面这些，点 **测试连接**。它会连上 broker 发一条回环消息（显示走的是 TLS 还是 WSS，以及往返耗时），向推送中继要健康信息（仅用于 iOS APNs，推送中继告警不挡 Android 或关联 Mac），并检查这个账号能不能读写自己话题之外的主题。能的话会给出警告（不挡保存与配对），请到 broker 的访问规则里把账号限制在 `ah/<用户名>/#`。
 
-命令行的等价写法：
+在命令行中，替换占位符后通过标准输入传入密码，避免把密码写入命令历史或聊天记录。
 
 ```bash
-AskHuman channel set ios --enable --host <主机> --username <用户名> \
-  --password-stdin                              # 密码从 stdin 读
+AskHuman channel set ios --enable --host <主机> --username <用户名> --password-stdin
 AskHuman channel test ios
 ```
 
-「更多设置」里还有推送中继（默认「使用公共中继」，仅用于 iOS APNs 后台推送；Android 与关联 Mac 直接走 MQTT 通信）和本机显示名（手机上显示的 Mac 名字，留空用电脑名），一般不用改。
+「更多设置」里可以更改推送中继和手机上显示的本机名称。默认使用电脑名，也可以在 `channel set ios` 命令中加上 `--computer-name <名称>` 指定。
 
 ## 2. 安装手机 App
 
@@ -36,7 +46,8 @@ AskHuman channel test ios
 
 ### iOS（TestFlight）
 
-在 iPhone 上安装 [TestFlight](https://apps.apple.com/app/testflight/id899247664)，再打开第 2 步的二维码或链接指向的[加入页面](https://naituw.github.io/AskHuman/)：加入测试，安装 AskHuman，首次启动时允许通知。
+在 iPhone 上安装 [TestFlight](https://apps.apple.com/app/testflight/id899247664)，再打开第 2 步中的[加入页面](https://naituw.github.io/AskHuman/)，加入测试并安装 AskHuman。首次启动时允许通知。
+使用直连模式时，请按提示允许访问本地网络。
 
 ### Android（Android 8.0+ / API 26+）
 
@@ -52,52 +63,63 @@ AskHuman channel test ios
 
 ## 3. 配对手机
 
-等 Mac 连上 Broker 后，选择一种方式完成配对。配对码**仅可使用一次，5 分钟内有效**。生成新码会取消上一张配对票据。
+1. 在电脑上点第 3 步的 **配对新手机**，或在自己的交互式终端（包括 SSH）中运行 `AskHuman channel mobile pair`。二维码和配对码**仅 5 分钟内有效、只能用一次**，请妥善保管。
+2. 在 iPhone 上打开 AskHuman →「电脑」→ **添加电脑** → **扫描二维码**。也可以粘贴配对码。
+3. 核对手机和电脑上的 **6 位确认码**，仅在一致时点电脑上的 **允许** 或在终端输入 `y`。配对后，手机会立刻收到这台电脑当前的请求。
 
-- **在 Mac 设置中扫码配对**。在第 3 步点 **配对新手机**。在手机上打开 AskHuman，点 **配对 Mac** → **扫描二维码**。核对两端的 **6 位确认码（SAS）**，一致才在 Mac 设置中点 **允许**，否则点 **拒绝**。
-- **在终端配对**。运行 `AskHuman channel ios pair`，在手机上点 **配对 Mac** → **粘贴配对码**，粘贴终端显示的 `ahpair1.` 配对码。仅在两端确认码一致时在终端批准。配对码含 Broker 密码，只在自己的设备之间传递。此时不要再点设置里的「配对新手机」。
-
-**Android 配对完成后**，按提示允许通知，再到 **Mac → 后台与通知** 检查**后台保活服务**是否开启。若厂商限制后台运行，请将 AskHuman 的省电策略设为**无限制**，并允许自启动和后台运行，保持 MQTT 连接。
-
-要撤销：在 Mac 设置里点这部手机的 **撤销**（`AskHuman channel ios revoke <名称>`）；手机上在 Mac 详情里点「解除与这台 Mac 的配对」，或在「Mac」页底部点「忘记所有配对」/「忘记所有 Mac 与数据」。iOS 重装 App 后会提示是否沿用钥匙串里遗留的配对；Android 的密钥保存在 Android Keystore（`allowBackup="false"`），卸载后会一并清除，重装后重新配对即可。
+如需撤销，在电脑设置里点这部手机旁的 **撤销**，或运行 `AskHuman channel mobile revoke <名称>`。在手机上可以进入电脑详情，点「解除与这台电脑的配对」，或在「电脑」页底部点「忘记所有配对」。重装 App 后，可以选择沿用 iOS 钥匙串里保存的配对。
 
 ## 4. 发送测试问题
 
-设置完成后页面显示「已就绪」。点 **发送测试问题**，在手机上回答。这项测试不调用模型，测试问题会立即提醒。想测后台通知，先将手机上的 AskHuman 切到后台再发一次。
+页面显示「已就绪」后，点 **发送测试问题** 或运行 `AskHuman channel mobile test-question`，在 120 秒内用手机点「收到」。测试不调用模型，问题会立即推送。想测通知，可以把 App 切到后台再发一次。
 
-**iOS 端**其它问题默认要等 Mac 空闲 15 分钟才发 APNs 推送，页面里的 **推送时机** 可以改成 5 分钟，或「立即」。**Android 端**在开启**后台保活服务**时通过 `remoteMessaging` 前台 MQTT 长连立即提醒（不经过 APNs 推送中继，也不受空闲等待限制）。两端手机收件箱本身都不受等待限制，问题一出现就能看到。
+其他问题默认在这台电脑空闲 15 分钟后推送。**推送时机**也可以选 5 分钟或「立即」。无法获取空闲时间时（例如无桌面的 Linux 服务器），通知会立即推送。手机在线时，收件箱始终实时更新。
 
-## 多台 Mac
+**Android 配对完成后**，按提示允许通知，再到 **Mac → 后台与通知** 检查**后台保活服务**是否开启。若厂商限制后台运行，请将 AskHuman 的省电策略设为**无限制**，并允许自启动和后台运行，保持 MQTT 连接。Android 的密钥保存在 Android Keystore（`allowBackup="false"`），卸载后会一并清除，重装后重新配对即可。
 
-第二台 Mac 沿用第一台的 Broker 账号。在已配好的那台，展开「连接设置」点 **复制连接串**（含 Broker 密码，只在自己的设备之间传递）。在第二台的第 1 步选一个服务商，点「从另一台 Mac 导入…」，粘贴并点「导入」。在手机「Mac」页打开 **配对 Mac**（iOS 点加号），按第 3 步完成配对。也可用 `AskHuman channel ios export` 和 `AskHuman channel ios import -` 传递连接串。
+## 配对多台电脑
 
-## 让手机随时看到这台 Mac
+同一部手机一次只用一个 Broker 账号。在已配好的电脑上，展开「连接设置」并点 **复制连接串**。在第二台电脑的第 1 步选一个服务商，点「从另一台电脑导入…」，粘贴后点「导入」。连接串含有 Broker 密码，请私下传递，用完清空剪贴板。
 
-Agent 工作时，Mac 上的后台服务会运行。服务停止后，手机上这台 Mac 会显示离线。想让手机随时能看到这台 Mac，开启页面里的「保持此 Mac 随时可连接」，等同于在设置 → 通用 →「菜单栏与后台」里把「后台服务」设为「常驻」。打开「允许从手机 / IM 创建 Agent 任务」时会固定为常驻。
+通过 SSH 操作时，在已配好的电脑上运行下面的命令，将 `HOST` 换成第二台电脑的地址。
+
+```sh
+AskHuman channel ios export | ssh HOST 'AskHuman channel ios import -'
+```
+
+导入后会切到 Broker 模式。在第二台电脑上运行 `AskHuman channel enable ios`，再按第 3 步配对手机。如需让两台电脑共享提问，见[关联另一台电脑](./ios-usage.md#关联另一台电脑)。
+
+## 保持此电脑随时可连接
+
+后台服务停止后，手机上这台电脑会显示离线。打开「保持此电脑随时可连接」，在没有 Agent 工作时也能保持在线。这等同于在设置 → 通用 → 菜单栏与后台中将「后台服务」设为「常驻」。开启「允许从手机 / IM 创建 Agent 任务」时会固定为常驻。
+
+在 Linux 上，`AskHuman doctor` 可查看服务是否已安装、启用和受托管。使用 `systemd --user` 时，服务可在登录时启动。如需开机启动并在注销后继续运行，可自行运行 `loginctl enable-linger`。没有用户服务管理器时，AskHuman 会在登录图形桌面时自动启动。两者都不可用时，登录后运行 `AskHuman daemon start`，服务可保持常驻，但不会自动启动。
 
 ## 它怎么工作（以及谁能看到什么）
 
 ```
-Agent ─► Mac 上的 AskHuman ──MQTT（TLS/WSS）──► 你的 broker ──► iOS / Android 上的 AskHuman
-                 └──（仅 iOS）推送中继（云函数）──► APNs ──► iPhone 通知
+Agent ─► 电脑上的 AskHuman ─┬─ MQTT（TLS/WSS）─► Broker ─► iPhone
+                         ├─ 直连（Wi-Fi 或私有网络）─► iPhone
+                         └─ 推送中继 ─► APNs ─► iPhone 通知
 ```
 
-- **端到端加密**：每次配对都会生成一对只有这台 Mac 和这部手机知道的密钥（X25519 + HKDF-SHA256 + ChaCha20-Poly1305）。broker 和推送中继只看得到密文和「谁在线」这类元数据，看不到问题和答案。iOS 锁屏上的问题摘要同样是加密的，由手机上的通知扩展解密，解密失败时只显示一句通用提示。
-- **公共推送中继只转发 iOS 推送，不保存任何数据**：它看到登记推送时的设备 token 与 App 的 Bundle ID、推送时的加密信封与句柄，以及请求的网络地址（只在内存里用来限制滥用，不写日志；腾讯云平台自己的访问日志另算）。Apple 的推送密钥只在中继的云函数里，Mac 不保存任何 Apple 密钥。详见[隐私政策](https://naituw.github.io/AskHuman/privacy-zh/)。
-- **Android 不依赖推送中继或 Google FCM**：Android 客户端通过 `remoteMessaging` 前台服务直连你的 MQTT broker（TLS 8883 或 WSS 443/8084），在设备本地完成解密并弹出通知；退到后台时会自动关闭实时观察流以降低流量。
+- **端到端加密**：每次配对都会生成一对只有这台电脑和这部手机知道的密钥。broker 和推送中继只看得到密文和「谁在线」这类元数据，看不到问题和答案。锁屏上的问题摘要同样是加密的，由手机上的通知扩展解密，解密失败时只显示一句通用提示。
+- **公共推送中继只转发推送，不保存任何数据**：它看到登记推送时的设备 token 与 App 的 Bundle ID、推送时的加密信封与句柄，以及请求的网络地址（只在内存里用来限制滥用，不写日志；腾讯云平台自己的访问日志另算）。Apple 的推送密钥只在中继的云函数里，电脑不保存任何 Apple 密钥。详见[隐私政策](https://naituw.github.io/AskHuman/privacy-zh/)。
+- **本 fork 的 Android 客户端**通过前台保活服务直连 MQTT 实时接收提醒；离线时可用 Server酱 作为补充推送。详见 [android/README.md](../../android/README.md)。
 
 ## 排查
 
 | 现象 | 处理 |
 |---|---|
-| 设置页显示「Broker 未连接」 | 点「测试连接」看具体原因。公司网络封了 8883 时会自动改走 WSS 8084；认证失败多半是密码或访问控制不对 |
-| **仅 iOS** · App 打开时能收到提问，但没有 APNs 推送 | 检查系统通知权限和 Mac 设置里这部手机下是否有「推送已失效」。使用公共中继时，打开 `https://askhuman-relay.maipo.me/v1/health`，应该返回 `"apns":true` |
-| Android 切到后台后收不到通知 | 确认已授予系统通知权限，并在手机 **Mac → 后台与通知** 中开启**后台保活服务**（状态为「运行中」）。在 HyperOS / MIUI、ColorOS、OriginOS、MagicOS、OneUI 等机型上，将 AskHuman 省电策略设为「无限制」并允许自启动 / 后台运行 |
-| **仅 iOS** · 提问发出后一直没有通知 | 普通提问要等 Mac 键盘和鼠标空闲满「推送时机」（默认 15 分钟）才推送。检查「Mac 已空闲 N 分钟」是否在增长，或把推送时机改成「立即」。打开 App 可查看待答提问 |
-| **仅 iOS** · 推送只显示通用文案 | 通知扩展未能解密。确认两边是同一次配对。重装 App 后需要重新配对，或选择沿用旧配对 |
-| 「手机时间与 Mac 相差过大」 | 消息允许的时钟偏差为 ±5 分钟。请校准手机和 Mac 的日期与时间 |
-| 手机上这台 Mac 显示离线 | Mac 上的后台服务没在运行（没有 Agent 活动时它会空闲退出）。让 Agent 提问一次，或开启页面里的「保持此 Mac 随时可连接」 |
-| 想让手机上不再出现某台 Mac | 在手机的 Mac 详情里解除配对，同时在 Mac 上撤销该手机 |
+| 直连失败 | 检查 iOS 本地网络权限和 `AskHuman channel ios status` 中的监听端口。在电脑的防火墙中允许私有网络访问该端口。如果自动发现失败，可在直连设置中填写手机能访问的主机名或 IP，再扫描新的二维码 |
+| 设置页显示「Broker 未连接」 | 点「测试连接」查看原因。TLS 受限时检查服务商的 WSS 端口，认证失败时检查密码和访问规则 |
+| **仅 iOS** · App 打开时能收到提问，但没有 APNs 推送 | 检查系统通知权限；看电脑上的 AskHuman 设置里这部手机下是否有「推送已失效」；打开 `https://askhuman-relay.maipo.me/v1/health`，应该返回 `"apns":true` |
+| **仅 iOS** · 提问发出很久后仍未收到通知 | 普通提问要等电脑键盘和鼠标空闲满「推送时机」（默认 15 分钟）才推送。看页面中的「本机已空闲…」是否在增长，或把「推送时机」改成「立即」。打开 App 可查看所有待答提问 |
+| **仅 iOS** · 推送能到，但只显示通用文案 | 通知扩展没能解密：确认两边是同一次配对；重装 App 后需要重新配对，或选择沿用旧配对 |
+| 手机提示时间相差过大 | 消息允许的时钟偏差为 ±5 分钟。请检查手机和电脑上的日期与时间 |
+| 手机上这台电脑显示离线 | 确认电脑处于唤醒状态、网络连通且后台服务正在运行。见[保持此电脑随时可连接](#保持此电脑随时可连接) |
+| 想从手机上移除某台电脑 | 在手机的电脑详情里解除配对，同时在这台电脑上撤销该手机 |
+| Android 切到后台后收不到通知 | 确认已授予系统通知权限，并在手机 **Mac → 后台与通知** 中开启**后台保活服务**。在厂商系统上，将 AskHuman 省电策略设为「无限制」并允许自启动 / 后台运行 |
 
 ## 进阶
 

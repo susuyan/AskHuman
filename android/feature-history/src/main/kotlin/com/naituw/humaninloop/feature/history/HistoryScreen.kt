@@ -453,7 +453,7 @@ fun HistoryListPane(
                         EmptyStateView(
                             title = stringResource(DesignR.string.no_history_yet),
                             description = stringResource(
-                                DesignR.string.requests_you_answer_or_cancel_are_listed_here_they_37b9a5,
+                                DesignR.string.requests_you_answer_or_cancel_are_listed_here_they_e68163,
                             ),
                             icon = Icons.Rounded.History,
                         )
@@ -543,7 +543,7 @@ fun HistoryListPane(
     DestructiveConfirmDialog(
         visible = confirmClearVisible,
         title = stringResource(DesignR.string.clear_the_whole_history),
-        message = stringResource(DesignR.string.this_cannot_be_undone_nothing_is_removed_from_your_e494d5),
+        message = stringResource(DesignR.string.this_cannot_be_undone_nothing_is_removed_from_your_df9321),
         confirmLabel = stringResource(DesignR.string.clear_history),
         onConfirm = {
             confirmClearVisible = false

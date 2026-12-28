@@ -2,6 +2,7 @@
 <resources>
     <!-- Settings & Navigation -->
     <string name="ms_settings">设置</string>
+    <string name="ms_computers_own_name">电脑自己的名称</string>
     <string name="ms_appearance">外观</string>
     <string name="ms_theme">主题</string>
     <string name="ms_theme_system">跟随系统</string>
@@ -68,6 +69,11 @@
     <string name="ms_go_to_inbox">前往收件箱</string>
     <string name="ms_connection_protocol">连接与协议</string>
     <string name="ms_transport">传输方式</string>
+    <string name="ms_transport_direct">直连</string>
+    <string name="ms_transport_direct_offline">直连已断开</string>
+    <string name="ms_unified_push_title">UnifiedPush 离线提醒</string>
+    <string name="ms_unified_push_desc">可选。默认仍使用实时 MQTT 保活。安装 UnifiedPush 分发器后，应用关闭时也可接收加密提醒。</string>
+    <string name="ms_unified_push_missing">尚未安装 UnifiedPush 分发器。</string>
     <string name="ms_protocol_version">协议版本</string>
     <string name="ms_epoch">会话纪元</string>
     <string name="ms_revision">同步版本</string>

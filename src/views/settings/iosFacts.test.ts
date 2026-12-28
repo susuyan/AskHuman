@@ -98,7 +98,7 @@ describe("the figures of the hosted services", () => {
       en: { username: "username", number: "number" },
     };
     for (const locale of LOCALES) {
-      for (const preset of IOS_BROKERS.filter((p) => p.id !== "custom")) {
+      for (const preset of IOS_BROKERS.filter((p) => p.hostSuffixes.length > 0)) {
         const topic = `ah/<${text(`guide.word.${preset.aclWord}`, locale)}>/#`;
         expect(topic).toBe(`ah/<${words[locale][preset.aclWord]}>/#`);
         expect(WIKI[locale], `${locale} wiki: ${topic}`).toContain(topic);
@@ -173,8 +173,8 @@ describe("what the card asks of the phone and the app", () => {
     }
     expect(setupZh).toContain("±5 分钟");
     expect(setupEn).toContain("±5 minutes");
-    expect(setupZh).toMatch(/第二台 Mac.*「Mac」页打开 \*\*配对 Mac\*\*/);
-    expect(setupZh).not.toContain("添加 Mac");
+    expect(setupZh).toContain("第二台电脑");
+    expect(setupZh).toContain("添加电脑");
   });
 
   it("uses the commands the Agent prompt names", () => {

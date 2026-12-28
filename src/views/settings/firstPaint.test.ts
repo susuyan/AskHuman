@@ -98,7 +98,7 @@ describe("Settings first paint", () => {
     await ctx.changeTheme("dark");
     const [saved, actions] = vi.mocked(ipc.saveSettings).mock.calls[0];
     expect(saved.general.theme).toBe("dark");
-    expect(Object.values(actions)).toEqual(Array(6).fill({ kind: "unchanged" }));
+    expect(Object.values(actions)).toEqual(Array(7).fill({ kind: "unchanged" }));
     presence.resolve(secrets({ telegramToken: true }));
     await flushPromises();
     expect(ctx.config.value!.general.theme).toBe("dark");

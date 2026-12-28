@@ -44,6 +44,7 @@ pub const ASSET_CHUNK_BYTES: usize = 192 * 1024;
 /// Number of consecutive upload chunks the receiving Mac acknowledges together (and always on the final chunk).
 pub const UPLOAD_ACK_EVERY_CHUNKS: u64 = 4;
 pub const MAX_ASSET_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAX_NOTE_ACK_BATCH: usize = 64;
 pub const MAX_REPLY_ATTACHMENTS: usize = 5;
 pub const MAX_IMAGE_EDGE: u32 = 2048;
 pub const MAX_ASSET_CHUNKS_PER_GET: usize = 8;
@@ -173,6 +174,12 @@ pub mod t {
     pub const HELLO_ACK: &str = "hello.ack";
     pub const ERROR: &str = "error";
     pub const RESYNC: &str = "resync";
+    pub const DIRECT_REQUEST: &str = "direct.request";
+    pub const DIRECT_OFFER: &str = "direct.offer";
+    pub const PREVIEW_START: &str = "preview.start";
+    pub const PREVIEW_READY: &str = "preview.ready";
+    pub const PREVIEW_DATA: &str = "preview.data";
+    pub const PREVIEW_END: &str = "preview.end";
     pub const PING: &str = "ping";
     pub const PONG: &str = "pong";
     pub const MAC_INFO: &str = "mac.info";
@@ -180,6 +187,11 @@ pub mod t {
     pub const UNPAIRED: &str = "unpaired";
     pub const PUSH_REGISTER: &str = "push.register";
     pub const PUSH_STATE: &str = "push.state";
+    pub const PUSH_DELIVER: &str = "push.deliver";
+    pub const PUSH_ACK: &str = "push.ack";
+    pub const PUSH_UNREGISTER: &str = "push.unregister";
+    pub const PUSH_PROBE: &str = "push.probe";
+    pub const PUSH_PROBE_ACK: &str = "push.probe.ack";
 
     pub const INBOX_SNAPSHOT: &str = "inbox.snapshot";
     pub const REQUEST_NEW: &str = "request.new";
@@ -190,6 +202,8 @@ pub mod t {
     pub const REQUEST_RESOLVED: &str = "request.resolved";
     pub const ANSWER_SUBMIT: &str = "answer.submit";
     pub const ANSWER_ACK: &str = "answer.ack";
+    pub const NOTE_ACK_BATCH: &str = "note.ackBatch";
+    pub const NOTE_ACK_BATCH_ACK: &str = "note.ackBatchAck";
     pub const CONFIRM_DECIDE: &str = "confirm.decide";
     pub const CONFIRM_ACK: &str = "confirm.ack";
 
@@ -294,6 +308,10 @@ macro_rules! msg {
     };
 }
 
+fn is_none_or_empty(v: &Option<String>) -> bool {
+    v.as_deref().is_none_or(str::is_empty)
+}
+
 fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -307,6 +325,12 @@ fn is_zero(v: &u64) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Caps {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bg_mqtt_push: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub push_probe: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unified_push: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub traffic_usage: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -396,6 +420,8 @@ pub struct Caps {
     /// The Mac serves non-blocking notes and routes replies to them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub notes: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub batch_note_ack: bool,
     /// The Mac resolves local Markdown links and inline images into `inlineAssets` sidecars
     /// (`docs/specs/remote-inline-assets.md`). Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -410,6 +436,9 @@ pub struct Caps {
     /// it, and the device then shows no marks and offers no way to edit one. Left out when false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub session_marks: bool,
+    /// Authenticated local transfer and optional, session-scoped localhost forwarding.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub local_transfer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,6 +472,8 @@ pub struct ProjectRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub phone_id: String,
     pub name: String,
     /// Phone ephemeral X25519 public key, base64url.
@@ -494,6 +525,16 @@ msg!(PairDone, t::PAIR_DONE);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bg_mqtt_push: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub defer_sync: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displayed_request_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub displayed_overflow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_kind: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -565,6 +606,14 @@ pub fn normalize_platform(raw: &str) -> Option<&'static str> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HelloAck {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sync_deferred: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_hosts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "is_none_or_empty")]
+    pub direct_fixed_host: Option<String>,
     pub nonce: String,
     /// Gateway epoch (16 hex chars); changes on every Mac gateway start.
     pub epoch: String,
@@ -627,18 +676,79 @@ msg!(Unpaired, t::UNPAIRED);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushRegister {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
     pub handle: String,
     pub env: String,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p256dh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
 }
 msg!(PushRegister, t::PUSH_REGISTER);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PushState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reg_generation: Option<u64>,
+    /// Relay progress for the current FCM probe: sent, accepted or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_status: Option<String>,
     /// `ok`, `missing`, `gone` or `error`.
     pub status: String,
 }
 msg!(PushState, t::PUSH_STATE);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushDeliver {
+    pub event_id: String,
+    pub kind: String,
+    pub collapse_id: String,
+    pub payload: PushPlain,
+}
+msg!(PushDeliver, t::PUSH_DELIVER);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushAck {
+    pub event_id: String,
+}
+msg!(PushAck, t::PUSH_ACK);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushUnregister {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reg_generation: Option<u64>,
+}
+msg!(PushUnregister, t::PUSH_UNREGISTER);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushProbe {
+    pub probe_nonce: String,
+    pub reg_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_secs: Option<u32>,
+}
+msg!(PushProbe, t::PUSH_PROBE);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushProbeAck {
+    pub probe_nonce: String,
+    pub reg_generation: u64,
+}
+msg!(PushProbeAck, t::PUSH_PROBE_ACK);
 
 // ---------------------------------------------------------------- requests
 
@@ -1186,6 +1296,33 @@ msg!(AnswerAck, t::ANSWER_ACK);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NoteAckBatch {
+    pub client_msg_id: String,
+    pub request_ids: Vec<String>,
+}
+msg!(NoteAckBatch, t::NOTE_ACK_BATCH);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteAckBatchItem {
+    pub request_id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteAckBatchAck {
+    pub client_msg_id: String,
+    pub results: Vec<NoteAckBatchItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+}
+msg!(NoteAckBatchAck, t::NOTE_ACK_BATCH_ACK);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConfirmDecide {
     pub client_msg_id: String,
     pub request_id: String,
@@ -1255,6 +1392,8 @@ pub struct AgentView {
     pub followed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spawned_by_collab: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2828,6 +2967,55 @@ msg!(HtmlChunk, t::HTML_CHUNK);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DirectRequest {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close: bool,
+}
+msg!(DirectRequest, t::DIRECT_REQUEST);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectOffer {
+    pub id: String,
+    pub hosts: Vec<String>,
+    pub port: u16,
+    pub secret: String,
+}
+msg!(DirectOffer, t::DIRECT_OFFER);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewStart {
+    pub id: String,
+    pub broker: bool,
+}
+msg!(PreviewStart, t::PREVIEW_START);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewReady {
+    pub id: String,
+}
+msg!(PreviewReady, t::PREVIEW_READY);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewData {
+    pub id: String,
+    pub seq: u64,
+}
+msg!(PreviewData, t::PREVIEW_DATA);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewEnd {
+    pub id: String,
+}
+msg!(PreviewEnd, t::PREVIEW_END);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssetChunk {
     pub asset_id: String,
     pub index: u64,
@@ -2954,6 +3142,11 @@ registry!(
     Unpaired,
     PushRegister,
     PushState,
+    PushDeliver,
+    PushAck,
+    PushUnregister,
+    PushProbe,
+    PushProbeAck,
     InboxSnapshot,
     RequestNew,
     RequestGet,
@@ -2963,6 +3156,8 @@ registry!(
     RequestResolved,
     AnswerSubmit,
     AnswerAck,
+    NoteAckBatch,
+    NoteAckBatchAck,
     ConfirmDecide,
     ConfirmAck,
     AgentsSnapshot,
@@ -3022,6 +3217,12 @@ registry!(
     AssetLink,
     HtmlGet,
     HtmlChunk,
+    DirectRequest,
+    DirectOffer,
+    PreviewStart,
+    PreviewReady,
+    PreviewData,
+    PreviewEnd,
     AssetGet,
     AssetChunk,
     AssetError,
@@ -3033,10 +3234,12 @@ registry!(
 
 // ---------------------------------------------------------------- push plaintext (plan §4.8)
 
-/// Plaintext carried (encrypted) inside an APNs push; the notification extension decrypts it.
+/// Authenticated notification payload shared by MQTT and the push relay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushPlain {
-    /// `ask`, `confirm`, `follow.done`, `follow.failed` or `resolved` (older Macs also sent
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eid: Option<String>,
+    /// `ask`, `confirm`, `follow.done`, `follow.failed`, `probe` or `resolved` (older Macs also sent
     /// `follow.waiting`).
     pub k: String,
     /// Request id (or agent key for follow events).
@@ -3049,7 +3252,7 @@ pub struct PushPlain {
     /// Title of the Agent session behind a request (cut short for a notification).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Preview text (<= 120 characters).
+    /// Preview text (<= 120 characters) or the nonce for a probe.
     pub text: String,
     pub ts: i64,
 }
@@ -3072,6 +3275,14 @@ pub struct RelayPush {
 /// `ahpair1.` + base64url(JSON): everything a phone needs to pair (also shown as a QR code).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairCode {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dm: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dh: Vec<String>,
+    #[serde(default, skip_serializing_if = "crate::config::is_zero_u16")]
+    pub dp: u16,
+    #[serde(default, skip_serializing_if = "is_none_or_empty")]
+    pub df: Option<String>,
     pub v: u32,
     /// Broker host.
     pub h: String,
@@ -3099,6 +3310,7 @@ pub struct PairCode {
     pub x: i64,
 }
 
+pub const DIRECT_USER: &str = "direct";
 pub const PAIR_CODE_PREFIX: &str = "ahpair1.";
 
 impl PairCode {
@@ -3116,6 +3328,33 @@ impl PairCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hello_ack_only_advertises_direct_fields_when_set() {
+        let mut ack: HelloAck = serde_json::from_value(serde_json::json!({
+            "nonce":"n","epoch":"e","macName":"Mac",
+            "caps":{"newTask":false,"interject":false,"watch":false},
+            "slot":{"active":true,"autoActivation":false}
+        }))
+        .unwrap();
+        let broker = serde_json::to_value(&ack).unwrap();
+        for key in ["directHosts", "directPort", "directFixedHost"] {
+            assert!(broker.get(key).is_none());
+        }
+        ack.direct_port = Some(48791);
+        ack.direct_hosts = Some(vec!["192.0.2.1".into()]);
+        ack.direct_fixed_host = Some(String::new());
+        assert!(serde_json::to_value(&ack)
+            .unwrap()
+            .get("directFixedHost")
+            .is_none());
+        ack.direct_fixed_host = Some("mac.example".into());
+        let direct = serde_json::to_value(&ack).unwrap();
+        assert_eq!(direct["directHosts"][0], "192.0.2.1");
+        assert_eq!(direct["directPort"], 48791);
+        assert_eq!(direct["directFixedHost"], "mac.example");
+        assert_eq!(serde_json::from_value::<HelloAck>(direct).unwrap(), ack);
+    }
 
     #[test]
     fn agent_silent_defaults_to_false_and_round_trips_when_true() {
@@ -3158,6 +3397,10 @@ mod tests {
     #[test]
     fn pair_code_round_trip() {
         let code = PairCode {
+            dm: false,
+            dh: vec![],
+            dp: 0,
+            df: None,
             v: PROTO,
             h: "broker.example".into(),
             p: 8883,
@@ -3172,6 +3415,25 @@ mod tests {
             ek: super::super::crypto::b64u(&[2u8; 32]),
             x: 1_800_000_000,
         };
+        let broker = serde_json::to_value(&code).unwrap();
+        for key in ["dm", "dh", "dp", "df"] {
+            assert!(broker.get(key).is_none());
+        }
+        let mut direct = PairCode {
+            dm: true,
+            dh: vec!["192.0.2.1".into()],
+            dp: 48791,
+            df: Some("mac.example".into()),
+            u: DIRECT_USER.into(),
+            h: String::new(),
+            pw: String::new(),
+            p: 0,
+            w: 0,
+            ..code.clone()
+        };
+        assert_eq!(PairCode::decode(&direct.encode()), Some(direct.clone()));
+        direct.df = Some(String::new());
+        assert!(serde_json::to_value(&direct).unwrap().get("df").is_none());
         let text = code.encode();
         assert!(text.starts_with("ahpair1."));
         assert_eq!(PairCode::decode(&text), Some(code.clone()));
@@ -3200,6 +3462,11 @@ mod tests {
     #[test]
     fn the_lean_watch_bit_of_a_hello_is_additive_in_both_directions() {
         let hello = |lean_watch: bool| Hello {
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -3236,6 +3503,18 @@ mod tests {
         }))
         .unwrap();
         assert!(!old.lean_watch);
+        assert_eq!(old.foreground, None);
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("foreground")
+            .is_none());
+        let background = Hello {
+            foreground: Some(false),
+            ..old
+        };
+        let body = serde_json::to_value(&background).unwrap();
+        assert_eq!(body["foreground"], false);
+        assert_eq!(serde_json::from_value::<Hello>(body).unwrap(), background);
         let new: Hello =
             serde_json::from_value(serde_json::to_value(hello(true)).unwrap()).unwrap();
         assert!(new.lean_watch);
@@ -3352,6 +3631,11 @@ mod tests {
     #[test]
     fn the_traffic_reduction_bits_are_additive_in_both_directions() {
         let hello = |lean_agents: bool, compression: bool| Hello {
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -3391,6 +3675,9 @@ mod tests {
 
         // The Mac's bit is left out when false, so the capability sets pinned by the fixtures keep their shape.
         let caps = |lean_agents: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3416,9 +3703,11 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3520,6 +3809,9 @@ mod tests {
     #[test]
     fn the_notes_fields_are_additive_in_both_directions() {
         let caps = |annotations: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3545,9 +3837,11 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3595,6 +3889,7 @@ mod tests {
     #[test]
     fn the_session_title_is_optional_in_both_directions() {
         let plain = |session: Option<&str>| PushPlain {
+            eid: None,
             k: "ask".into(),
             rid: Some("r".into()),
             mac: "Home".into(),
@@ -3688,6 +3983,9 @@ mod tests {
     #[test]
     fn the_session_history_additions_are_additive_in_both_directions() {
         let caps = |session_history: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3713,9 +4011,11 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -3963,6 +4263,9 @@ mod tests {
     #[test]
     fn the_picture_additions_are_additive_in_both_directions() {
         let caps = |history_pictures: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -3988,9 +4291,11 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()
@@ -4123,6 +4428,9 @@ mod tests {
 
         // The Mac's capability bit.
         let caps = |asset_preview: bool| Caps {
+            bg_mqtt_push: false,
+            push_probe: false,
+            unified_push: false,
             traffic_usage: false,
             traffic_sync: false,
             live_update: false,
@@ -4148,9 +4456,11 @@ mod tests {
             attachment_links: false,
             attachment_images: false,
             notes: false,
+            batch_note_ack: false,
             inline_assets: false,
             message_refs: false,
             session_marks: false,
+            local_transfer: false,
         };
         assert!(serde_json::to_value(caps(false))
             .unwrap()

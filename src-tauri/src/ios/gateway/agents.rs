@@ -48,6 +48,9 @@ pub(crate) struct Live {
     /// Latest list from the host (per-phone fields left at their defaults).
     pub agents: Vec<AgentView>,
     pub agents_at: i64,
+    // Events update the visible list between polls. Only a result seen on a host read
+    // can be retired by its absence on the next read.
+    host_results: HashSet<String>,
     /// Sessions whose last turn failed (cleared by the next turn).
     pub failed: HashSet<String>,
     pub results: HashMap<String, TurnResult>,
@@ -70,6 +73,19 @@ pub(crate) struct Live {
     pub workspace_add_inflight: HashSet<String>,
     /// `task.create` message → Agent session that showed up before the launcher returned.
     pub task_early: HashMap<String, String>,
+}
+
+impl Live {
+    pub(super) fn last_turn_failed(&self, key: &str, result: Option<&TurnResult>) -> bool {
+        result
+            .map(|r| r.outcome == TurnOutcome::Failed)
+            .unwrap_or_else(|| self.failed.contains(key))
+    }
+
+    fn clear_result(&mut self, key: &str) {
+        self.failed.remove(key);
+        self.results.remove(key);
+    }
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -196,6 +212,19 @@ impl Actor {
         // message that was lost on the way needs this line.
         let held: HashSet<&str> = self.live.agents.iter().map(|a| a.key.as_str()).collect();
         let read: HashSet<&str> = agents.iter().map(|a| a.key.as_str()).collect();
+        let mut resumed = Vec::new();
+        for agent in &agents {
+            if let Some(previous) = self.live.agents.iter().find(|old| old.key == agent.key) {
+                let started_work = matches!(previous.state.as_str(), "idle" | "ended")
+                    && (agent.state == "working"
+                        || (agent.state == "waiting" && agent.last_turn_result.is_none()));
+                let retired_result =
+                    self.live.host_results.contains(&agent.key) && agent.last_turn_result.is_none();
+                if started_work || retired_result {
+                    resumed.push((&agent.key, started_work));
+                }
+            }
+        }
         if held != read {
             let names = |keys: Vec<&str>| {
                 keys.iter()
@@ -207,13 +236,26 @@ impl Actor {
             let mut gone: Vec<&str> = held.difference(&read).copied().collect();
             added.sort_unstable();
             gone.sort_unstable();
+            for &key in &gone {
+                self.live.failed.remove(key);
+                self.live.results.remove(key);
+                self.live.failure_cards.remove(key);
+            }
             self.trace(format_args!(
-                "agent list from the Mac: {} now, new [{}], gone [{}]",
+                "agent list from this computer: {} now, new [{}], gone [{}]",
                 agents.len(),
                 names(added),
                 names(gone)
             ));
         }
+        for (key, started_work) in resumed {
+            self.retire_turn(key, started_work);
+        }
+        self.live.host_results = agents
+            .iter()
+            .filter(|a| a.last_turn_result.is_some())
+            .map(|a| a.key.clone())
+            .collect();
         self.live.agents = agents;
         self.live.agents_at = now;
     }
@@ -245,11 +287,9 @@ impl Actor {
             .map(|agent| {
                 let mut agent = agent.clone();
                 agent.followed = follow.contains(&agent.key);
-                agent.last_turn_failed = agent
-                    .last_turn_result
-                    .as_ref()
-                    .map(|result| result.outcome == TurnOutcome::Failed)
-                    .unwrap_or_else(|| self.live.failed.contains(&agent.key));
+                agent.last_turn_failed = self
+                    .live
+                    .last_turn_failed(&agent.key, agent.last_turn_result.as_ref());
                 agent
             })
             .collect()
@@ -276,6 +316,9 @@ impl Actor {
     }
 
     pub(super) fn send_agents_delta(&mut self, phone_id: &str) {
+        if self.rt.get(phone_id).is_some_and(|rt| rt.sync_deferred) {
+            return;
+        }
         let views = self.agents_for(phone_id);
         let Some(rt) = self.rt.get_mut(phone_id) else {
             return;
@@ -363,6 +406,13 @@ impl Actor {
     // ------------------------------------------------------------ follow
 
     fn send_follow_state(&mut self, phone_id: &str, error: Option<&str>) {
+        if self
+            .rt
+            .get(phone_id)
+            .is_some_and(|rt| rt.sync_deferred || (rt.bg_mqtt_push && !rt.foreground))
+        {
+            return;
+        }
         let keys = self
             .store
             .state
@@ -436,6 +486,7 @@ impl Actor {
             phone
                 .follow_turns
                 .insert(agent_key.into(), control.turn_id.clone());
+            self.live.clear_result(agent_key);
         }
         self.store.save_state();
         self.revs.follow += 1;
@@ -511,26 +562,33 @@ impl Actor {
 
     // ------------------------------------------------------------ events
 
+    fn retire_turn(&mut self, key: &str, started_work: bool) {
+        if started_work {
+            self.live.failure_cards.remove(key);
+        }
+        self.live.done_at.remove(key);
+        self.live.clear_result(key);
+        self.drop_notices(key);
+    }
+
     pub(super) fn on_agent_event(&mut self, info: AgentEventInfo) {
         let now = self.now();
         let key = info.agent_key;
         if let Some(control) = info.started_control {
-            if self.activate_control_follow(&key, &control) {
-                self.live.results.remove(&key);
-            }
+            self.activate_control_follow(&key, &control);
         }
         match info.event {
             // The Agent works again: the result that was about to be announced is no result.
-            AgentEventKind::TurnStart => {
-                self.live.failure_cards.remove(&key);
-                self.live.done_at.remove(&key);
-                self.live.failed.remove(&key);
-                self.live.results.remove(&key);
-                self.drop_notices(&key);
-            }
-            AgentEventKind::Activity => {
-                self.live.done_at.remove(&key);
-                self.drop_notices(&key);
+            // Keep a result that the host explicitly retained (for example SessionStart on an
+            // idle conversation, which maps onto Activity without starting a new turn).
+            AgentEventKind::TurnStart | AgentEventKind::Activity => {
+                if info.event == AgentEventKind::Activity && info.result.is_some() {
+                    return;
+                }
+                if let Some(agent) = self.live.agents.iter_mut().find(|a| a.key == key) {
+                    agent.last_turn_result = None;
+                }
+                self.retire_turn(&key, info.event == AgentEventKind::TurnStart);
             }
             AgentEventKind::SessionEnd => {
                 self.live.failure_cards.remove(&key);
@@ -547,7 +605,21 @@ impl Actor {
                         } else {
                             TurnOutcome::Unknown
                         });
+                if outcome != TurnOutcome::Failed {
+                    self.live.failed.remove(&key);
+                }
+                if let Some(agent) = self.live.agents.iter_mut().find(|a| a.key == key) {
+                    agent.last_turn_result = info.result.clone();
+                }
                 if let Some(result) = info.result {
+                    if self
+                        .live
+                        .failure_cards
+                        .get(&key)
+                        .is_some_and(|id| id != &result.id)
+                    {
+                        self.live.failure_cards.remove(&key);
+                    }
                     if self.live.results.get(&key).is_some_and(|old| {
                         old.turn_id == result.turn_id
                             && old.outcome == result.outcome
@@ -557,6 +629,9 @@ impl Actor {
                         return;
                     }
                     self.live.results.insert(key.clone(), result);
+                } else {
+                    self.live.results.remove(&key);
+                    self.live.failure_cards.remove(&key);
                 }
                 self.live.done_at.remove(&key);
                 self.drop_notices(&key);
@@ -579,7 +654,6 @@ impl Actor {
                         self.announce(&key, "incomplete", now);
                     }
                 } else if outcome == TurnOutcome::Completed {
-                    self.live.failed.remove(&key);
                     let quiet = self
                         .live
                         .results
@@ -589,7 +663,6 @@ impl Actor {
                         self.live.done_at.insert(key, now + DONE_DEBOUNCE_MS);
                     }
                 } else if outcome == TurnOutcome::Interrupted {
-                    self.live.failed.remove(&key);
                     let turn = self
                         .live
                         .results
@@ -738,6 +811,7 @@ impl Actor {
             .filter(|at| *at > 0 && *at <= now)
             .unwrap_or(now);
         let plain = PushPlain {
+            eid: None,
             k: format!("follow.{kind}"),
             rid: Some(agent_key.to_string()),
             mac: self.mac_name(),
@@ -773,7 +847,7 @@ impl Actor {
                     },
                 );
                 self.deliver_follow(&phone_id, agent_key);
-            } else if self.can_push(&phone_id, now) {
+            } else if self.wants_follow_notify(&phone_id, now) {
                 // A newer result replaces an older one that was not pushed yet.
                 self.live.follow_notices.retain(|notice| {
                     !(notice.phone_id == phone_id && notice.agent_key == agent_key)
@@ -795,7 +869,7 @@ impl Actor {
 
     /// The result of `agent_key` reached the phone, or does not need to any more: the follow was
     /// for that one result, so the Agent leaves the phone's follow set.
-    fn deliver_follow(&mut self, phone_id: &str, agent_key: &str) {
+    pub(super) fn deliver_follow(&mut self, phone_id: &str, agent_key: &str) {
         let Some(phone) = self.store.state.phone_mut(phone_id) else {
             return;
         };
@@ -832,7 +906,7 @@ impl Actor {
         };
         let mut waiting = Vec::new();
         let mut dealt = Vec::new();
-        for notice in std::mem::take(&mut self.live.follow_notices) {
+        for mut notice in std::mem::take(&mut self.live.follow_notices) {
             let following = self
                 .store
                 .state
@@ -872,22 +946,35 @@ impl Actor {
                 waiting.push(notice);
                 continue;
             }
-            if !self.can_push(&notice.phone_id, now) {
-                // The push registration vanished while the result waited: nothing can reach the
-                // phone, so it stays a follower.
+            if !self.wants_follow_notify(&notice.phone_id, now) {
                 continue;
             }
-            let mut plain = notice.plain.clone();
-            plain.ts = now;
-            self.spawn_push(
+            // A sent MQTT notice remains here until acknowledged so the normal
+            // invalidation rules also apply during the fallback window.
+            if self.push_pending(&notice.phone_id, notice.plain.eid.as_deref())
+                || !self.can_notify(&notice.phone_id, now)
+            {
+                waiting.push(notice);
+                continue;
+            }
+            notice
+                .plain
+                .eid
+                .get_or_insert_with(crate::ios::crypto::new_msg_id);
+            notice.plain.ts = now;
+            let route = self.notify(
                 &notice.phone_id,
                 "alert",
                 notice.loc_key,
                 &format!("fw-{}", notice.agent_key),
-                &plain,
+                &notice.plain,
                 now,
             );
-            dealt.push(target);
+            if route == Some(super::notifications::Route::Relay) {
+                dealt.push(target);
+            } else {
+                waiting.push(notice);
+            }
         }
         self.live.follow_notices.extend(waiting);
         for (phone_id, agent_key) in dealt {

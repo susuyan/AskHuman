@@ -472,6 +472,77 @@ async fn a_failed_turn_is_announced_at_once_and_marks_the_agent() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn activity_and_unknown_end_retire_an_event_only_failure() {
+    let key = "claude:s1";
+    for kind in [AgentEventKind::Activity, AgentEventKind::TurnEnd] {
+        let (fx, mut phone) = with_agent().await;
+        fx.gateway
+            .agent_event(event(key, AgentEventKind::TurnEnd, true));
+        let failed: wire::AgentsDelta = phone.recv_body(t::AGENTS_DELTA).await;
+        assert!(failed.upsert[0].last_turn_failed);
+
+        let mut next = event(key, kind, false);
+        next.result = None;
+        fx.gateway.agent_event(next);
+        fx.host.set_agents(vec![sample_agent(key, "idle")]);
+        let idle: wire::AgentsDelta = phone.recv_body(t::AGENTS_DELTA).await;
+        assert_eq!(idle.upsert[0].state, "idle");
+        assert!(!idle.upsert[0].last_turn_failed);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn host_work_or_retirement_clears_failure_without_a_start_event() {
+    let key = "claude:s1";
+    for state in ["idle", "working"] {
+        let (fx, mut phone) = with_agent().await;
+        let failure = event(key, AgentEventKind::TurnEnd, true);
+        let mut agent = sample_agent(key, state);
+        if state == "working" {
+            agent.last_turn_result = failure.result.clone();
+        }
+        fx.host.set_agents(vec![agent]);
+        fx.gateway.agent_event(failure);
+        let failed: wire::AgentsDelta = phone.recv_body(t::AGENTS_DELTA).await;
+        assert!(failed.upsert[0].last_turn_failed);
+
+        for phase in ["working", "idle"] {
+            fx.host.set_agents(vec![sample_agent(key, phase)]);
+            let delta: wire::AgentsDelta = phone.recv_body(t::AGENTS_DELTA).await;
+            assert_eq!(delta.upsert[0].state, phase);
+            assert!(!delta.upsert[0].last_turn_failed);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn watch_prefers_the_host_result_and_refreshes_when_only_failure_changes() {
+    let key = "claude:s1";
+    let (fx, mut phone) = with_agent().await;
+    fx.host.set_frame(key, "same", "Text", false);
+    fx.gateway
+        .agent_event(event(key, AgentEventKind::TurnEnd, true));
+    phone.send(&watch(key)).await;
+    let first: wire::WatchFrame = phone.recv_body(t::WATCH_FRAME).await;
+    assert_eq!(first.frame["failed"], true);
+    fx.gateway
+        .agent_event(event(key, AgentEventKind::Activity, false));
+    let cleared: wire::WatchFrame = phone.recv_body(t::WATCH_FRAME).await;
+    assert_eq!(cleared.frame["failed"], false);
+
+    for failed in [true, false] {
+        let mut agent = sample_agent(key, "idle");
+        agent.last_turn_result = event(key, AgentEventKind::TurnEnd, failed).result;
+        fx.host.set_agents(vec![agent]);
+        fx.gateway
+            .agent_event(event(key, AgentEventKind::TurnEnd, !failed));
+        fx.gateway.refresh_agents_now(key.into());
+        let frame: wire::WatchFrame = phone.recv_body(t::WATCH_FRAME).await;
+        assert_eq!(frame.frame["failed"], failed);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn nothing_is_announced_for_agents_nobody_follows() {
     let (fx, mut phone) = with_agent().await;
     fx.gateway
@@ -667,6 +738,77 @@ async fn a_failure_card_suppresses_the_result_push_and_a_failed_submission_resto
     fx.gateway.release_failure("claude:s1", "result");
     tokio::time::sleep(SECOND).await;
     assert_eq!(fx.pusher.count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_on_the_same_failure_keeps_the_card_release_announcement() {
+    let key = "claude:s1";
+    let (fx, _phone) = away_follower().await;
+    fx.host.set_alert_after(0);
+    let failure = turn_end(true);
+    let mut agent = sample_agent(key, "idle");
+    agent.last_turn_result = failure.result.clone();
+    fx.host.set_agents(vec![agent]);
+    fx.gateway.hold_failure(key, "result");
+    fx.gateway.agent_event(failure);
+    tokio::time::sleep(2 * SECOND).await;
+    fx.host.update_agent(key, |agent| {
+        agent.state = "waiting".into();
+        agent.waiting_request_id = Some("card".into());
+    });
+    tokio::time::sleep(2 * SECOND).await;
+    assert_eq!(fx.pusher.count(), 0);
+    fx.gateway.release_failure(key, "result");
+    tokio::time::sleep(SECOND).await;
+    assert_eq!(fx.pusher.last().unwrap().loc_key, "PUSH_FOLLOW_FAILED");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resultless_end_cancels_a_held_failure_before_release() {
+    let key = "claude:s1";
+    let (fx, _phone) = away_follower().await;
+    fx.host.set_alert_after(0);
+    fx.gateway.hold_failure(key, "result");
+    fx.gateway.agent_event(turn_end(true));
+    let mut unknown = turn_end(false);
+    unknown.result = None;
+    fx.gateway.agent_event(unknown);
+    fx.gateway.release_failure(key, "result");
+    tokio::time::sleep(5 * SECOND).await;
+    assert_eq!(fx.pusher.count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn activity_carrying_the_hosts_result_preserves_a_held_failure() {
+    let key = "claude:s1";
+    let (fx, _phone) = away_follower().await;
+    fx.host.set_alert_after(0);
+    let failure = turn_end(true);
+    fx.gateway.hold_failure(key, "result");
+    fx.gateway.agent_event(failure.clone());
+    // SessionStart on the same conversation maps onto Activity while the registry keeps the failure.
+    let mut session_start = event(key, AgentEventKind::Activity, false);
+    session_start.result = failure.result;
+    fx.gateway.agent_event(session_start);
+    fx.gateway.release_failure(key, "result");
+    tokio::time::sleep(SECOND).await;
+    assert_eq!(fx.pusher.count(), 1);
+    assert_eq!(fx.pusher.last().unwrap().loc_key, "PUSH_FOLLOW_FAILED");
+}
+
+#[tokio::test(start_paused = true)]
+async fn host_only_resumption_cancels_a_delayed_failure_push() {
+    let key = "claude:s1";
+    let (fx, mut phone) = away_follower().await;
+    fx.host.set_alert_after(900);
+    fx.host.touch_input();
+    fx.host.set_agents(vec![sample_agent(key, "idle")]);
+    fx.gateway.agent_event(turn_end(true));
+    tokio::time::sleep(2 * SECOND).await;
+    fx.host.set_agents(vec![sample_agent(key, "working")]);
+    tokio::time::sleep(16 * MINUTE).await;
+    assert_eq!(fx.pusher.count(), 0);
+    assert!(!follows_nothing(&mut phone).await);
 }
 
 fn incomplete_end() -> AgentEventInfo {
@@ -937,6 +1079,41 @@ async fn frames_are_at_least_two_seconds_apart() {
             .await
     );
     assert!(phone.gets(t::WATCH_FRAME, 2 * SECOND).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_opened_before_the_next_poll_does_not_replay_a_cached_failure() {
+    let key = "claude:s1";
+    for (events, ended) in [(true, false), (true, true), (false, true)] {
+        let (fx, mut phone) = with_agent().await;
+        let mut agent = sample_agent(key, "idle");
+        agent.last_turn_result = turn_end(true).result;
+        fx.host.set_agents(vec![agent]);
+        fx.gateway.refresh_agents_now(key.into());
+        let cached: wire::AgentsDelta = phone.recv_body(t::AGENTS_DELTA).await;
+        assert!(cached.upsert[0].last_turn_failed);
+
+        if events {
+            fx.gateway
+                .agent_event(event(key, AgentEventKind::TurnStart, false));
+            fx.gateway.agent_event(turn_end(false));
+        }
+        if ended {
+            let mut completed = sample_agent(key, "ended");
+            completed.last_turn_result = turn_end(false).result;
+            fx.host.set_agents(vec![completed]);
+        }
+        fx.host.set_frame(key, "next", "Done", ended);
+        phone.send(&watch(key)).await;
+        let frame: wire::WatchFrame = phone.recv_body(t::WATCH_FRAME).await;
+        assert_eq!(
+            frame.frame["failed"], false,
+            "events={events}, ended={ended}"
+        );
+        if ended {
+            phone.recv(t::WATCH_CLOSED).await;
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1339,6 +1516,11 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
     let (fx, mut phone) = away_follower().await;
     phone
         .send(&wire::Hello {
+            bg_mqtt_push: false,
+            defer_sync: false,
+            displayed_request_ids: Vec::new(),
+            displayed_overflow: false,
+            foreground: None,
             device_kind: None,
             receive_paused: false,
             mac_request_deflate: false,
@@ -1369,5 +1551,44 @@ async fn an_old_phone_never_receives_an_unknown_incomplete_push_key() {
     incomplete.result.as_mut().unwrap().outcome = TurnOutcome::Incomplete;
     fx.gateway.agent_event(incomplete);
     tokio::time::sleep(10 * SECOND).await;
+    assert_eq!(fx.pusher.count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn mqtt_only_follow_survives_a_disconnect_and_waits_for_authentication() {
+    let fx = Fixture::new().await;
+    fx.host
+        .set_agents(vec![sample_agent("claude:s1", "working")]);
+    let mut phone = fx.pair_phone_without_push().await;
+    phone.set_presence(true, true).await;
+    phone.android_hello(false).await;
+    snapshot(&mut phone).await;
+    phone.send(&follow("claude:s1", true)).await;
+    phone.recv(t::FOLLOW_STATE).await;
+    phone.set_presence(false, false).await;
+    fx.gateway.agent_event(turn_end(true));
+    tokio::time::sleep(2 * SECOND).await;
+    phone.set_presence(true, false).await;
+    assert!(!phone.gets(t::PUSH_DELIVER, SECOND).await);
+    phone.android_hello(true).await;
+    let push: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(push.payload.k, "follow.failed");
+    assert_eq!(push.payload.rid.as_deref(), Some("claude:s1"));
+    phone.set_presence(false, false).await;
+    tokio::time::advance(61 * MINUTE).await;
+    phone.set_presence(true, false).await;
+    phone.android_hello(true).await;
+    let retry: wire::PushDeliver = phone.recv_body(t::PUSH_DELIVER).await;
+    assert_eq!(retry.event_id, push.event_id);
+    assert_eq!(retry.payload.eid, push.payload.eid);
+    assert!(retry.payload.ts > push.payload.ts + 3_600_000);
+    assert!((fx.host.now_ms() - retry.payload.ts).abs() < 1000);
+    phone
+        .send(&wire::PushAck {
+            event_id: push.event_id,
+        })
+        .await;
+    assert!(!phone.gets(t::FOLLOW_STATE, SECOND).await);
+    assert!(follows_nothing(&mut phone).await);
     assert_eq!(fx.pusher.count(), 0);
 }
