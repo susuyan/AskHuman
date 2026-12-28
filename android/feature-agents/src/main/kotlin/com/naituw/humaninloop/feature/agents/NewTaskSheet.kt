@@ -939,6 +939,14 @@ private fun NewTaskFormContent(
                 }
             }
             val composerEnabled = !submitting && selectedMac != null && opts?.enabled == true
+            var didAutoFocusPrompt by remember(editor) { mutableStateOf(false) }
+            LaunchedEffect(composerEnabled) {
+                if (composerEnabled && !didAutoFocusPrompt) {
+                    didAutoFocusPrompt = true
+                    runCatching { promptFocusRequester.requestFocus() }
+                    keyboard?.show()
+                }
+            }
             val photosLabel = stringResource(DesignR.string.photo_library)
             val cameraLabel = stringResource(DesignR.string.take_photo)
             val filesLabel = stringResource(DesignR.string.choose_file)

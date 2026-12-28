@@ -3,7 +3,7 @@ package com.naituw.humaninloop.design
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -27,16 +27,18 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -72,8 +74,10 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -100,13 +104,18 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -132,8 +141,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** Test tag for the composer grabber that expands and collapses the writing surface. */
 internal const val COMPOSER_GRABBER_TAG = "composer-grabber"
@@ -141,10 +153,24 @@ internal const val COMPOSER_GRABBER_TAG = "composer-grabber"
 internal const val COMPOSER_EXPANDED_MIN_LINES = 12
 internal const val COMPOSER_EXPANDED_MAX_LINES = 18
 internal val COMPOSER_EXPAND_DRAG_THRESHOLD = 24.dp
+internal val COMPOSER_DISMISS_DRAG_THRESHOLD = 44.dp
+internal val COMPOSER_FLING_VELOCITY_THRESHOLD = 450.dp
 internal val COMPOSER_EXPANDED_INPUT_MIN_HEIGHT = 280.dp
+internal val COMPOSER_EXPANDED_TOP_CLEARANCE = 52.dp
+internal val COMPOSER_EXPANDED_BOTTOM_CLEARANCE = 16.dp
+internal val COMPOSER_EXPANDED_MIN_CARD_HEIGHT = 360.dp
+internal val COMPOSER_OVERSCROLL_MAX = 24.dp
+internal val COMPOSER_DISMISS_OFFSET_MAX = 44.dp
 
 /** True while [AHComposerCard] is dragged or tapped into the tall writing surface. */
 internal val LocalComposerExpanded = compositionLocalOf { false }
+
+/**
+ * True while [AHComposerCard] is actively driving the input slot's height (during live grabber drag
+ * or while snapped to full height) so [AHComposerTextField] fills the full writing box smoothly
+ * without line-count jumps.
+ */
+internal val LocalComposerFillHeight = compositionLocalOf { false }
 
 internal fun composerEffectiveMinLines(minLines: Int, expanded: Boolean): Int =
     if (expanded) max(minLines, COMPOSER_EXPANDED_MIN_LINES) else minLines
@@ -164,6 +190,62 @@ internal fun composerExpandedAfterDrag(
     !expanded && dragYPx <= -thresholdPx -> true
     expanded && dragYPx >= thresholdPx -> false
     else -> expanded
+}
+
+/**
+ * Computes the snapped expanded state after a continuous finger-tracking grabber drag using final
+ * progress, total displacement ([dragYPx], negative = up), and release velocity ([velocityYPx]).
+ */
+internal fun composerExpandedAfterInteractiveDrag(
+    startExpanded: Boolean,
+    progress: Float,
+    dragYPx: Float,
+    velocityYPx: Float,
+    thresholdPx: Float,
+    flingVelocityPx: Float,
+): Boolean = when {
+    velocityYPx <= -flingVelocityPx -> true
+    velocityYPx >= flingVelocityPx -> false
+    !startExpanded -> progress >= 0.30f || dragYPx <= -thresholdPx
+    else -> !(progress <= 0.72f || dragYPx >= thresholdPx)
+}
+
+/**
+ * Returns true when dragging down from the normal focused card should dismiss the keyboard and
+ * collapse the composer back to its resting pill (or close a modal sheet).
+ */
+internal fun shouldDismissComposerAfterDrag(
+    startExpanded: Boolean,
+    nextExpanded: Boolean,
+    dragYPx: Float,
+    velocityYPx: Float,
+    dismissThresholdPx: Float,
+    flingVelocityPx: Float,
+): Boolean = !startExpanded && !nextExpanded &&
+    (dragYPx >= dismissThresholdPx || (dragYPx > 0f && velocityYPx >= flingVelocityPx))
+
+/** Asymptotic rubber-band curve for gentle overscroll and pull-to-dismiss feedback. */
+internal fun rubberBandOffset(excessPx: Float, maxPx: Float): Float {
+    if (excessPx <= 0f || maxPx <= 0f) return 0f
+    return maxPx * (1f - 1f / (1f + excessPx / maxPx))
+}
+
+/**
+ * Computes the full-height target for an expanded [AHComposerCard] so it fills the available
+ * viewport between the top status/header safe area and the software keyboard (or navigation bar).
+ */
+internal fun computeComposerExpandedCardHeightPx(
+    windowHeightPx: Int,
+    topInsetPx: Int,
+    bottomInsetPx: Int,
+    topClearancePx: Int,
+    bottomClearancePx: Int,
+    minCardHeightPx: Int,
+): Int {
+    val maxAllowed = (windowHeightPx - topInsetPx - bottomInsetPx).coerceAtLeast(0)
+    if (maxAllowed <= 0) return minCardHeightPx
+    val available = windowHeightPx - topInsetPx - topClearancePx - bottomInsetPx - bottomClearancePx
+    return available.coerceIn(minCardHeightPx.coerceAtMost(maxAllowed), maxAllowed)
 }
 
 /**
@@ -448,9 +530,10 @@ fun AHComposerTextField(
     }
 
     val composerExpanded = LocalComposerExpanded.current && !singleLine
-    val effectiveMinLines = composerEffectiveMinLines(minLines, composerExpanded)
-    val effectiveMaxLines = composerEffectiveMaxLines(maxLines, composerExpanded)
-    val effectiveAlignment = if (composerExpanded) Alignment.TopStart else contentAlignment
+    val composerFillHeight = LocalComposerFillHeight.current && !singleLine
+    val effectiveMinLines = if (composerFillHeight) minLines else composerEffectiveMinLines(minLines, composerExpanded)
+    val effectiveMaxLines = if (composerFillHeight) Int.MAX_VALUE else composerEffectiveMaxLines(maxLines, composerExpanded)
+    val effectiveAlignment = if (composerExpanded || composerFillHeight) Alignment.TopStart else contentAlignment
     val lineLimits = if (singleLine) {
         TextFieldLineLimits.SingleLine
     } else {
@@ -465,6 +548,7 @@ fun AHComposerTextField(
 
     val fieldModifier = Modifier
         .fillMaxWidth()
+        .then(if (composerFillHeight) Modifier.fillMaxHeight() else Modifier)
         .bringIntoViewRequester(bringIntoViewRequester)
         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
         .onFocusChanged { focusState ->
@@ -492,6 +576,7 @@ fun AHComposerTextField(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (composerFillHeight) Modifier.fillMaxHeight() else Modifier)
                     .padding(contentPadding),
                 contentAlignment = effectiveAlignment,
             ) {
@@ -798,42 +883,119 @@ fun AHComposerCard(
         animationSpec = if (reduceMotion) snap() else tween(150),
         label = "composer-card-border",
     )
-    var sheetExpanded by remember { mutableStateOf(false) }
-    LaunchedEffect(expanded) {
-        if (!expanded) sheetExpanded = false
+    val coroutineScope = rememberCoroutineScope()
+    val configuration = LocalConfiguration.current
+    val windowContainerHeightPx = LocalWindowInfo.current.containerSize.height
+    val windowHeightPx = if (windowContainerHeightPx > 0) {
+        windowContainerHeightPx
+    } else {
+        with(density) { configuration.screenHeightDp.dp.roundToPx() }
     }
+    val topInsetPx = maxOf(
+        WindowInsets.statusBars.getTop(density),
+        WindowInsets.displayCutout.getTop(density),
+    )
+    val bottomInsetPx = maxOf(
+        WindowInsets.ime.getBottom(density),
+        WindowInsets.navigationBars.getBottom(density),
+    )
+    val topClearancePx = with(density) { COMPOSER_EXPANDED_TOP_CLEARANCE.roundToPx() }
+    val bottomClearancePx = with(density) { COMPOSER_EXPANDED_BOTTOM_CLEARANCE.roundToPx() }
+    val minCardHeightPx = with(density) { COMPOSER_EXPANDED_MIN_CARD_HEIGHT.roundToPx() }
+    val minExpandedInputPx = with(density) { COMPOSER_EXPANDED_INPUT_MIN_HEIGHT.roundToPx() }
+    val maxExpandedCardHeightPx = computeComposerExpandedCardHeightPx(
+        windowHeightPx = windowHeightPx,
+        topInsetPx = topInsetPx,
+        bottomInsetPx = bottomInsetPx,
+        topClearancePx = topClearancePx,
+        bottomClearancePx = bottomClearancePx,
+        minCardHeightPx = minCardHeightPx,
+    )
+
+    var sheetExpanded by remember { mutableStateOf(false) }
+    var isDraggingHandle by remember { mutableStateOf(false) }
+    val expandProgress = remember { Animatable(0f) }
+    val dismissOffsetPx = remember { Animatable(0f) }
+    var lastNaturalInputHeightPx by remember { mutableIntStateOf(0) }
+    var lastFullInputHeightPx by remember { mutableIntStateOf(0) }
+    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    LaunchedEffect(expanded) {
+        if (!expanded) {
+            sheetExpanded = false
+            isDraggingHandle = false
+            expandProgress.snapTo(0f)
+            dismissOffsetPx.snapTo(0f)
+        }
+    }
+
     val latestSheetExpanded by rememberUpdatedState(sheetExpanded)
     val expandThresholdPx = with(density) { COMPOSER_EXPAND_DRAG_THRESHOLD.toPx() }
-    val inputMinHeight by animateDpAsState(
-        targetValue = if (sheetExpanded && expanded) COMPOSER_EXPANDED_INPUT_MIN_HEIGHT else 0.dp,
-        animationSpec = if (reduceMotion) snap() else tween(180),
-        label = "composer-expand-height",
-    )
+    val dismissThresholdPx = with(density) { COMPOSER_DISMISS_DRAG_THRESHOLD.toPx() }
+    val flingVelocityPx = with(density) { COMPOSER_FLING_VELOCITY_THRESHOLD.toPx() }
+    val overscrollMaxPx = with(density) { COMPOSER_OVERSCROLL_MAX.toPx() }
+    val dismissOffsetMaxPx = with(density) { COMPOSER_DISMISS_OFFSET_MAX.toPx() }
+    val minTravelPx = with(density) { 160.dp.roundToPx() }
+
     val expandLabel = stringResource(R.string.expand)
     val collapseLabel = stringResource(R.string.collapse)
     val expandedLabel = stringResource(R.string.expanded)
     val collapsedLabel = stringResource(R.string.collapsed)
 
-    fun setSheetExpanded(next: Boolean) {
-        if (next == latestSheetExpanded) return
+    fun animateSheetExpanded(next: Boolean, hapticOnChange: Boolean) {
+        val changed = next != latestSheetExpanded
         sheetExpanded = next
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (changed && hapticOnChange) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        val target = if (next) 1f else 0f
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (reduceMotion) {
+                dismissOffsetPx.snapTo(0f)
+                expandProgress.snapTo(target)
+            } else {
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    dismissOffsetPx.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+                    )
+                }
+                expandProgress.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+                )
+            }
+        }
     }
 
     val hasSplitActions = leadingAction != null || trailingAction != null || middleActions != null
     val isCollapsedPill = !expanded && hasSplitActions
-    val sizeAnimModifier = if (reduceMotion) {
-        Modifier
-    } else {
+    val fillExpandedHeight by remember {
+        derivedStateOf { expandProgress.value > 0.001f }
+    }
+    val useContentSizeAnimation = !reduceMotion && !isDraggingHandle && !fillExpandedHeight && !expandProgress.isRunning
+    val sizeAnimModifier = if (useContentSizeAnimation) {
         Modifier.animateContentSize(
             animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f),
         )
+    } else {
+        Modifier
     }
 
-    CompositionLocalProvider(LocalComposerExpanded provides sheetExpanded) {
+    CompositionLocalProvider(
+        LocalComposerExpanded provides (sheetExpanded || fillExpandedHeight),
+        LocalComposerFillHeight provides (!isCollapsedPill && fillExpandedHeight),
+    ) {
         Layout(
             modifier = modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    val downOffset = dismissOffsetPx.value
+                    translationY = downOffset
+                    if (downOffset > 0f && dismissOffsetMaxPx > 0f) {
+                        alpha = 1f - (downOffset / dismissOffsetMaxPx).coerceIn(0f, 1f) * 0.12f
+                    }
+                }
                 .shadow(
                     elevation = if (colors.isDark) 10.dp else 6.dp,
                     shape = shape,
@@ -847,9 +1009,8 @@ fun AHComposerCard(
             content = {
                 // Fixed persistent slots: input / leading / trailing NEVER leave composition on morph.
                 Box(
-                    modifier = Modifier
-                        .layoutId("input")
-                        .then(if (!isCollapsedPill) Modifier.heightIn(min = inputMinHeight) else Modifier),
+                    modifier = Modifier.layoutId("input"),
+                    propagateMinConstraints = true,
                 ) {
                     inputContent()
                 }
@@ -872,44 +1033,114 @@ fun AHComposerCard(
                                 .layoutId("handle")
                                 .fillMaxWidth()
                                 .height(32.dp)
-                                .pointerInput(expandThresholdPx) {
+                                .onGloballyPositioned { handleCoords = it }
+                                .pointerInput(expandThresholdPx, dismissThresholdPx, flingVelocityPx) {
                                     awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val startRootY = handleCoords?.localToRoot(down.position)?.y ?: down.position.y
+                                        val startExpanded = latestSheetExpanded
+                                        val startProgress = expandProgress.value.coerceIn(0f, 1f)
+                                        val velocityTracker = VelocityTracker()
+                                        velocityTracker.addPosition(down.uptimeMillis, Offset(0f, startRootY))
+                                        var lastMoveUptimeMs = down.uptimeMillis
                                         var totalDragY = 0f
                                         var dragged = false
                                         val touchSlop = viewConfiguration.touchSlop
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull() ?: break
-                                            if (change.changedToUp() || !change.pressed) {
-                                                if (dragged) {
-                                                    val next = composerExpandedAfterDrag(
-                                                        expanded = latestSheetExpanded,
-                                                        dragYPx = totalDragY,
-                                                        thresholdPx = expandThresholdPx,
-                                                    )
-                                                    if (next != latestSheetExpanded) {
-                                                        setSheetExpanded(next)
-                                                    } else if (!latestSheetExpanded && totalDragY >= expandThresholdPx) {
-                                                        val custom = latestOnCollapse
-                                                        if (custom != null) {
-                                                            custom()
-                                                        } else {
-                                                            keyboard?.hide()
-                                                            focusManager.clearFocus(force = false)
-                                                        }
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                    ?: break
+                                                val currentRootY = handleCoords?.localToRoot(change.position)?.y
+                                                    ?: change.position.y
+                                                totalDragY = currentRootY - startRootY
+
+                                                if (change.changedToUp() || !change.pressed) {
+                                                    // Do not add the stationary UP sample (Lsq2 overshoots and can
+                                                    // invert velocity when the final sample repeats the last move).
+                                                    val velocityY = if (change.uptimeMillis - lastMoveUptimeMs > 80L) {
+                                                        0f
+                                                    } else {
+                                                        velocityTracker.calculateVelocity().y
                                                     }
-                                                } else {
-                                                    setSheetExpanded(!latestSheetExpanded)
+                                                    if (dragged) {
+                                                        val next = composerExpandedAfterInteractiveDrag(
+                                                            startExpanded = startExpanded,
+                                                            progress = expandProgress.value,
+                                                            dragYPx = totalDragY,
+                                                            velocityYPx = velocityY,
+                                                            thresholdPx = expandThresholdPx,
+                                                            flingVelocityPx = flingVelocityPx,
+                                                        )
+                                                        val dismiss = shouldDismissComposerAfterDrag(
+                                                            startExpanded = startExpanded,
+                                                            nextExpanded = next,
+                                                            dragYPx = totalDragY,
+                                                            velocityYPx = velocityY,
+                                                            dismissThresholdPx = dismissThresholdPx,
+                                                            flingVelocityPx = flingVelocityPx,
+                                                        )
+                                                        isDraggingHandle = false
+                                                        if (dismiss) {
+                                                            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                                dismissOffsetPx.snapTo(0f)
+                                                                expandProgress.snapTo(0f)
+                                                            }
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            val custom = latestOnCollapse
+                                                            if (custom != null) {
+                                                                custom()
+                                                            } else {
+                                                                keyboard?.hide()
+                                                                focusManager.clearFocus(force = false)
+                                                            }
+                                                        } else {
+                                                            animateSheetExpanded(next, hapticOnChange = next != startExpanded)
+                                                        }
+                                                    } else {
+                                                        animateSheetExpanded(!startExpanded, hapticOnChange = true)
+                                                    }
+                                                    break
                                                 }
-                                                break
+
+                                                velocityTracker.addPosition(change.uptimeMillis, Offset(0f, currentRootY))
+                                                lastMoveUptimeMs = change.uptimeMillis
+
+                                                if (!dragged && abs(totalDragY) >= touchSlop) {
+                                                    dragged = true
+                                                    isDraggingHandle = true
+                                                }
+                                                if (dragged) {
+                                                    change.consume()
+                                                    val travelPx = (lastFullInputHeightPx - lastNaturalInputHeightPx)
+                                                        .coerceAtLeast(minTravelPx)
+                                                        .toFloat()
+                                                    val rawProgress = startProgress + (-totalDragY / travelPx)
+                                                    val clampedProgress = when {
+                                                        rawProgress > 1f -> {
+                                                            val excessPx = (rawProgress - 1f) * travelPx
+                                                            1f + rubberBandOffset(excessPx, overscrollMaxPx) / overscrollMaxPx
+                                                        }
+                                                        rawProgress < 0f -> 0f
+                                                        else -> rawProgress
+                                                    }
+                                                    val downExcessPx = if (!startExpanded && rawProgress < 0f) {
+                                                        -rawProgress * travelPx
+                                                    } else {
+                                                        0f
+                                                    }
+                                                    val targetDismissPx = rubberBandOffset(downExcessPx, dismissOffsetMaxPx)
+                                                    coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                        expandProgress.snapTo(clampedProgress)
+                                                        dismissOffsetPx.snapTo(targetDismissPx)
+                                                    }
+                                                }
                                             }
-                                            totalDragY += change.position.y - change.previousPosition.y
-                                            if (!dragged && abs(totalDragY) >= touchSlop) {
-                                                dragged = true
-                                            }
-                                            if (dragged) {
-                                                change.consume()
+                                        } finally {
+                                            if (isDraggingHandle) {
+                                                isDraggingHandle = false
+                                                animateSheetExpanded(latestSheetExpanded, hapticOnChange = false)
                                             }
                                         }
                                     }
@@ -920,19 +1151,25 @@ fun AHComposerCard(
                                     contentDescription = if (sheetExpanded) collapseLabel else expandLabel
                                     stateDescription = if (sheetExpanded) expandedLabel else collapsedLabel
                                     onClick {
-                                        setSheetExpanded(!latestSheetExpanded)
+                                        animateSheetExpanded(!latestSheetExpanded, hapticOnChange = true)
                                         true
                                     }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
+                            val handleAlpha = if (isDraggingHandle) {
+                                if (colors.isDark) 0.40f else 0.34f
+                            } else {
+                                if (colors.isDark) 0.22f else 0.18f
+                            }
                             Box(
                                 modifier = Modifier
                                     .padding(top = 4.dp)
-                                    .size(width = 36.dp, height = 4.dp)
+                                    .size(width = if (isDraggingHandle) 42.dp else 36.dp, height = 4.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (colors.isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.15f),
+                                        if (colors.isDark) Color.White.copy(alpha = handleAlpha)
+                                        else Color.Black.copy(alpha = handleAlpha),
                                     ),
                             )
                         }
@@ -996,7 +1233,14 @@ fun AHComposerCard(
                 val leftInset = if (leadingP != null) edgePad + leadingP.width + gap else 0
                 val rightInset = if (trailingP != null) edgePad + trailingP.width + gap else edgePad
                 val inputMaxW = (fullW - leftInset - rightInset).coerceAtLeast(0)
-                val inputP = inputM?.measure(loose.copy(minWidth = inputMaxW, maxWidth = inputMaxW))
+                val inputMinH = minPillH.coerceAtMost(constraints.maxHeight)
+                val inputP = inputM?.measure(
+                    loose.copy(
+                        minWidth = inputMaxW,
+                        maxWidth = inputMaxW,
+                        minHeight = inputMinH,
+                    ),
+                )
                 val totalH = maxOf(
                     minPillH,
                     leadingP?.height ?: 0,
@@ -1012,7 +1256,6 @@ fun AHComposerCard(
                 val handleP = measurables.firstOrNull { it.layoutId == "handle" }?.measure(fullWConstraints)
                 val headerP = measurables.firstOrNull { it.layoutId == "header" }?.measure(fullWConstraints)
                 val topP = measurables.firstOrNull { it.layoutId == "top" }?.measure(fullWConstraints)
-                val inputP = inputM?.measure(fullWConstraints)
 
                 val rowSidePad = 10.dp.roundToPx()
                 val rowBottomPad = 10.dp.roundToPx()
@@ -1037,12 +1280,50 @@ fun AHComposerCard(
                     null
                 }
 
-                val totalH = (handleP?.height ?: 0) +
+                val chromeH = (handleP?.height ?: 0) +
                     (headerP?.height ?: 0) +
                     (topP?.height ?: 0) +
-                    (inputP?.height ?: 0) +
                     splitBottomH +
                     (legacyBottomP?.height ?: 0)
+
+                val maxConstraintH = if (constraints.hasBoundedHeight) {
+                    constraints.maxHeight
+                } else {
+                    maxExpandedCardHeightPx
+                }
+                val maxExpandedCardH = minOf(maxExpandedCardHeightPx, maxConstraintH)
+                val maxRemainingH = (maxConstraintH - chromeH).coerceAtLeast(0)
+                val fullInputH = (maxExpandedCardH - chromeH)
+                    .coerceAtLeast(minExpandedInputPx.coerceAtMost(maxRemainingH))
+                    .coerceAtMost(maxRemainingH)
+
+                val progress = expandProgress.value
+                val inputP = if (progress <= 0.001f) {
+                    val naturalP = inputM?.measure(
+                        fullWConstraints.copy(maxHeight = maxRemainingH.coerceAtLeast(0)),
+                    )
+                    val naturalH = naturalP?.height ?: 0
+                    lastNaturalInputHeightPx = naturalH
+                    lastFullInputHeightPx = fullInputH.coerceAtLeast(naturalH)
+                    naturalP
+                } else {
+                    val baseH = lastNaturalInputHeightPx.coerceIn(0, fullInputH)
+                    lastFullInputHeightPx = fullInputH.coerceAtLeast(baseH)
+                    val targetInputH = if (progress <= 1f) {
+                        (baseH + (fullInputH - baseH) * progress).roundToInt()
+                    } else {
+                        val overPx = ((progress - 1f) * overscrollMaxPx).roundToInt()
+                        (fullInputH + overPx).coerceAtMost(maxRemainingH.coerceAtLeast(fullInputH))
+                    }.coerceIn(baseH, maxRemainingH.coerceAtLeast(baseH))
+                    inputM?.measure(
+                        fullWConstraints.copy(
+                            minHeight = targetInputH,
+                            maxHeight = targetInputH,
+                        ),
+                    )
+                }
+
+                val totalH = chromeH + (inputP?.height ?: 0)
 
                 layout(fullW, totalH) {
                     var y = 0

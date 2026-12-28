@@ -90,4 +90,98 @@ class ComposerComponentsTest {
         assertEquals(COMPOSER_EXPANDED_MAX_LINES, composerEffectiveMaxLines(maxLines = 6, expanded = true))
         assertEquals(20, composerEffectiveMaxLines(maxLines = 20, expanded = true))
     }
+
+    @Test
+    fun interactiveGrabberSnapHonorsVelocityProgressAndReversal() {
+        // Fast upward flick expands even with short displacement.
+        assertTrue(
+            composerExpandedAfterInteractiveDrag(
+                startExpanded = false,
+                progress = 0.08f,
+                dragYPx = -20f,
+                velocityYPx = -900f,
+                thresholdPx = 48f,
+                flingVelocityPx = 600f,
+            ),
+        )
+        // Fast downward flick collapses back to normal.
+        assertFalse(
+            composerExpandedAfterInteractiveDrag(
+                startExpanded = true,
+                progress = 0.92f,
+                dragYPx = 20f,
+                velocityYPx = 900f,
+                thresholdPx = 48f,
+                flingVelocityPx = 600f,
+            ),
+        )
+        // Slow drag up past 30% expands.
+        assertTrue(
+            composerExpandedAfterInteractiveDrag(
+                startExpanded = false,
+                progress = 0.35f,
+                dragYPx = -120f,
+                velocityYPx = 0f,
+                thresholdPx = 48f,
+                flingVelocityPx = 600f,
+            ),
+        )
+        // Dragging up and returning near rest cancels expansion.
+        assertFalse(
+            composerExpandedAfterInteractiveDrag(
+                startExpanded = false,
+                progress = 0.05f,
+                dragYPx = -12f,
+                velocityYPx = 80f,
+                thresholdPx = 48f,
+                flingVelocityPx = 600f,
+            ),
+        )
+        // Dragging down from normal signals dismiss; dragging down from expanded stops at normal.
+        assertTrue(
+            shouldDismissComposerAfterDrag(
+                startExpanded = false,
+                nextExpanded = false,
+                dragYPx = 120f,
+                velocityYPx = 0f,
+                dismissThresholdPx = 88f,
+                flingVelocityPx = 600f,
+            ),
+        )
+        assertFalse(
+            shouldDismissComposerAfterDrag(
+                startExpanded = true,
+                nextExpanded = false,
+                dragYPx = 220f,
+                velocityYPx = 900f,
+                dismissThresholdPx = 88f,
+                flingVelocityPx = 600f,
+            ),
+        )
+    }
+
+    @Test
+    fun expandedCardHeightFillsViewportAboveKeyboardAndClampsSafely() {
+        // 3200px tall phone with 140px status bar and 1220px keyboard leaves ~1602px card height.
+        val phoneHeight = computeComposerExpandedCardHeightPx(
+            windowHeightPx = 3200,
+            topInsetPx = 140,
+            bottomInsetPx = 1220,
+            topClearancePx = 182,
+            bottomClearancePx = 56,
+            minCardHeightPx = 1260,
+        )
+        assertEquals(1602, phoneHeight)
+
+        // Compact landscape viewport with keyboard never exceeds remaining window height.
+        val compactHeight = computeComposerExpandedCardHeightPx(
+            windowHeightPx = 1080,
+            topInsetPx = 0,
+            bottomInsetPx = 650,
+            topClearancePx = 140,
+            bottomClearancePx = 40,
+            minCardHeightPx = 900,
+        )
+        assertEquals(430, compactHeight)
+    }
 }

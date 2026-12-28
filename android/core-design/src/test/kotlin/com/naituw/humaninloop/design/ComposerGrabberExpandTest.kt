@@ -84,12 +84,59 @@ class ComposerGrabberExpandTest {
         compose.onNodeWithContentDescription("Expand").assertIsDisplayed()
     }
 
-    private fun setComposer() {
+    @Test
+    fun draggingTheGrabberTracksFingerHeightLiveBeforeRelease() {
+        setComposer()
+        val compactHeight = fieldHeight()
+
+        compose.onNodeWithTag(COMPOSER_GRABBER_TAG).performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -120f))
+        }
+        compose.waitForIdle()
+
+        val midDragHeight = fieldHeight()
+        assertTrue(
+            "Field should track finger height live before release ($compactHeight -> $midDragHeight)",
+            midDragHeight > compactHeight + 60.dp,
+        )
+
+        compose.onNodeWithTag(COMPOSER_GRABBER_TAG).performTouchInput {
+            up()
+        }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Collapse").assertIsDisplayed()
+        val fullHeight = fieldHeight()
+        assertTrue(
+            "Releasing an upward drag should snap taller than mid-drag ($midDragHeight -> $fullHeight)",
+            fullHeight > midDragHeight,
+        )
+    }
+
+    @Test
+    fun draggingDownFromNormalCardInvokesOnCollapse() {
+        var collapsed = false
+        setComposer(onCollapse = { collapsed = true })
+
+        compose.onNodeWithTag(COMPOSER_GRABBER_TAG).performTouchInput {
+            swipe(
+                start = center,
+                end = Offset(center.x, center.y + 140f),
+                durationMillis = 180,
+            )
+        }
+        compose.waitForIdle()
+
+        assertTrue("Dragging down from normal card should invoke onCollapse", collapsed)
+    }
+
+    private fun setComposer(onCollapse: (() -> Unit)? = null) {
         compose.setContent {
             AskHumanTheme(darkTheme = true, reduceMotion = true) {
                 Box(Modifier.fillMaxSize()) {
                     AHComposerCard(
                         focused = true,
+                        onCollapse = onCollapse,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(12.dp),
