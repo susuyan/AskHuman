@@ -1312,10 +1312,13 @@ private fun TodoAddBar(
             )
         } else {
             error?.let { TodoWriteError(it) }
+            val expanded = focused || text.isNotEmpty()
             AHComposerCard(
                 focused = focused,
-                bottomActions = {
-                    if (validation.showCounter) {
+                expanded = expanded,
+                showHandle = true,
+                middleActions = if (validation.showCounter) {
+                    {
                         Text(
                             text = stringResource(
                                 R.string.arg_arg_536897,
@@ -1327,7 +1330,10 @@ private fun TodoAddBar(
                             modifier = Modifier.padding(start = 8.dp),
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
+                } else {
+                    null
+                },
+                trailingAction = {
                     AHComposerSendButton(
                         onClick = {
                             val trimmed = text.trim()
@@ -1359,10 +1365,14 @@ private fun TodoAddBar(
                     placeholder = stringResource(R.string.new_todo),
                     fieldKey = "todo-add",
                     enabled = !sending,
-                    minLines = if (focused) 3 else 1,
-                    maxLines = 6,
+                    minLines = if (expanded) 3 else 1,
+                    maxLines = if (expanded) 6 else 1,
                     textStyle = MaterialTheme.typography.bodyLarge,
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 8.dp),
+                    contentPadding = if (expanded) {
+                        PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 8.dp)
+                    } else {
+                        PaddingValues(start = 20.dp, end = 6.dp, top = 14.dp, bottom = 14.dp)
+                    },
                     onFocusChanged = { focused = it },
                     revealCaretOnEdit = false,
                     modifier = Modifier.semantics { testTag = "todo-add-field" },

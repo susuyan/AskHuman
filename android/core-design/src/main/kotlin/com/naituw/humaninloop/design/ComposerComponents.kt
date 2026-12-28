@@ -2,6 +2,7 @@ package com.naituw.humaninloop.design
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -86,6 +87,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
@@ -98,7 +100,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -494,7 +498,7 @@ fun AHComposerTextField(
                 if (state.text.isEmpty()) {
                     Text(
                         text = placeholder,
-                        color = colors.secondaryForeground,
+                        color = colors.secondaryForeground.copy(alpha = 0.72f),
                         style = textStyle,
                         maxLines = if (singleLine) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
@@ -712,9 +716,9 @@ fun AHAnchoredComposerMenu(
 }
 
 /**
- * Flush bottom dock for composer bars: sits cleanly above the gesture/navigation bar when the
- * keyboard is closed, and snaps seamlessly onto the top edge of the keyboard with zero dead gap
- * when the IME opens.
+ * Flush bottom dock for composer bars: floats cleanly above the gesture/navigation bar when the
+ * keyboard is closed (with a subtle vertical fade so scrolling content glides underneath), and
+ * snaps seamlessly onto the top edge of the keyboard with zero dead gap when the IME opens.
  */
 @Composable
 fun AHComposerDock(
@@ -723,16 +727,16 @@ fun AHComposerDock(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = AskHumanTheme.colors
-    val dockFill = if (colors.isDark) {
-        colors.groupedBackground.copy(alpha = 0.96f)
-    } else {
-        colors.groupedBackground.copy(alpha = 0.96f)
-    }
+    val dockScrim = Brush.verticalGradient(
+        0f to colors.groupedBackground.copy(alpha = 0f),
+        0.28f to colors.groupedBackground.copy(alpha = 0.88f),
+        1f to colors.groupedBackground,
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
             .then(if (applyImePadding) Modifier.imePadding() else Modifier)
-            .background(dockFill)
+            .background(dockScrim)
             .imeAwareNavigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -741,18 +745,30 @@ fun AHComposerDock(
 }
 
 /**
- * Floating rounded composer card modeled on a mobile AI writing surface: optional grabber
- * that expands or collapses the writing area, quiet context labels, attachment chips, a
- * multi-line field, and a bottom action row (`+`, contextual selectors, circular send)
- * inside one surface.
+ * Floating two-state Grok Build–style composer surface:
+ * - When [expanded] is `false` (and [leadingAction] or [trailingAction] is supplied), renders as a
+ *   sleek `56.dp` single-row floating capsule pill (`[+]  Placeholder…  [↑]`) with zero grabber.
+ * - When [expanded] is `true`, morphs smoothly into a floating `28.dp`-radius writing card with an
+ *   interactive grabber handle (drag up or tap to expand to full writing height, drag down to
+ *   shrink back or collapse/dismiss the keyboard), optional quiet context [header], optional
+ *   [topContent] chips, a generous multi-line writing area, and a bottom action row.
+ *
+ * [inputContent], [leadingAction], and [trailingAction] stay mounted in fixed slots of a single
+ * [Layout] across collapsed ↔ expanded transitions so `BasicTextField` never unmounts or drops IME
+ * focus when morphing.
  */
 @Composable
 fun AHComposerCard(
     focused: Boolean,
     modifier: Modifier = Modifier,
-    showHandle: Boolean = true,
+    expanded: Boolean = true,
+    showHandle: Boolean = expanded,
+    onCollapse: (() -> Unit)? = null,
     header: (@Composable ColumnScope.() -> Unit)? = null,
     topContent: (@Composable ColumnScope.() -> Unit)? = null,
+    leadingAction: (@Composable () -> Unit)? = null,
+    middleActions: (@Composable RowScope.() -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
     bottomActions: (@Composable RowScope.() -> Unit)? = null,
     inputContent: @Composable () -> Unit,
 ) {
@@ -760,20 +776,36 @@ fun AHComposerCard(
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val latestOnCollapse by rememberUpdatedState(onCollapse)
     val shape = RoundedCornerShape(28.dp)
-    val surfaceColor = if (colors.isDark) Color(0xFF1C1C1E) else colors.surface
+
+    val targetSurface = when {
+        colors.isDark && !expanded -> Color(0xFF222225)
+        colors.isDark -> Color(0xFF1D1D20)
+        else -> colors.surface
+    }
+    val surfaceColor by animateColorAsState(
+        targetValue = targetSurface,
+        animationSpec = if (reduceMotion) snap() else tween(160),
+        label = "composer-card-surface",
+    )
     val unfocusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
-    val focusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.14f)
+    val focusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.15f)
     val borderColor by animateColorAsState(
         targetValue = if (focused) focusedBorder else unfocusedBorder,
         animationSpec = if (reduceMotion) snap() else tween(150),
         label = "composer-card-border",
     )
-    var expanded by remember { mutableStateOf(false) }
-    val latestExpanded by rememberUpdatedState(expanded)
+    var sheetExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(expanded) {
+        if (!expanded) sheetExpanded = false
+    }
+    val latestSheetExpanded by rememberUpdatedState(sheetExpanded)
     val expandThresholdPx = with(density) { COMPOSER_EXPAND_DRAG_THRESHOLD.toPx() }
     val inputMinHeight by animateDpAsState(
-        targetValue = if (expanded) COMPOSER_EXPANDED_INPUT_MIN_HEIGHT else 0.dp,
+        targetValue = if (sheetExpanded && expanded) COMPOSER_EXPANDED_INPUT_MIN_HEIGHT else 0.dp,
         animationSpec = if (reduceMotion) snap() else tween(180),
         label = "composer-expand-height",
     )
@@ -782,14 +814,24 @@ fun AHComposerCard(
     val expandedLabel = stringResource(R.string.expanded)
     val collapsedLabel = stringResource(R.string.collapsed)
 
-    fun setExpanded(next: Boolean) {
-        if (next == latestExpanded) return
-        expanded = next
+    fun setSheetExpanded(next: Boolean) {
+        if (next == latestSheetExpanded) return
+        sheetExpanded = next
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
-    CompositionLocalProvider(LocalComposerExpanded provides expanded) {
-        Column(
+    val hasSplitActions = leadingAction != null || trailingAction != null || middleActions != null
+    val isCollapsedPill = !expanded && hasSplitActions
+    val sizeAnimModifier = if (reduceMotion) {
+        Modifier
+    } else {
+        Modifier.animateContentSize(
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f),
+        )
+    }
+
+    CompositionLocalProvider(LocalComposerExpanded provides sheetExpanded) {
+        Layout(
             modifier = modifier
                 .fillMaxWidth()
                 .shadow(
@@ -800,103 +842,233 @@ fun AHComposerCard(
                 )
                 .clip(shape)
                 .background(surfaceColor, shape)
-                .border(width = 0.75.dp, color = borderColor, shape = shape),
-        ) {
-            if (showHandle) {
+                .border(width = 0.75.dp, color = borderColor, shape = shape)
+                .then(sizeAnimModifier),
+            content = {
+                // Fixed persistent slots: input / leading / trailing NEVER leave composition on morph.
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .pointerInput(expandThresholdPx) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false)
-                                var totalDragY = 0f
-                                var dragged = false
-                                val touchSlop = viewConfiguration.touchSlop
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull() ?: break
-                                    if (change.changedToUp() || !change.pressed) {
-                                        if (dragged) {
-                                            setExpanded(
-                                                composerExpandedAfterDrag(
-                                                    expanded = latestExpanded,
-                                                    dragYPx = totalDragY,
-                                                    thresholdPx = expandThresholdPx,
-                                                ),
-                                            )
-                                        } else {
-                                            setExpanded(!latestExpanded)
+                        .layoutId("input")
+                        .then(if (!isCollapsedPill) Modifier.heightIn(min = inputMinHeight) else Modifier),
+                ) {
+                    inputContent()
+                }
+                if (leadingAction != null) {
+                    Box(modifier = Modifier.layoutId("leading")) {
+                        leadingAction()
+                    }
+                }
+                if (trailingAction != null) {
+                    Box(modifier = Modifier.layoutId("trailing")) {
+                        trailingAction()
+                    }
+                }
+
+                // Expanded-only slots.
+                if (!isCollapsedPill) {
+                    if (showHandle) {
+                        Box(
+                            modifier = Modifier
+                                .layoutId("handle")
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .pointerInput(expandThresholdPx) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        var totalDragY = 0f
+                                        var dragged = false
+                                        val touchSlop = viewConfiguration.touchSlop
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull() ?: break
+                                            if (change.changedToUp() || !change.pressed) {
+                                                if (dragged) {
+                                                    val next = composerExpandedAfterDrag(
+                                                        expanded = latestSheetExpanded,
+                                                        dragYPx = totalDragY,
+                                                        thresholdPx = expandThresholdPx,
+                                                    )
+                                                    if (next != latestSheetExpanded) {
+                                                        setSheetExpanded(next)
+                                                    } else if (!latestSheetExpanded && totalDragY >= expandThresholdPx) {
+                                                        val custom = latestOnCollapse
+                                                        if (custom != null) {
+                                                            custom()
+                                                        } else {
+                                                            keyboard?.hide()
+                                                            focusManager.clearFocus(force = false)
+                                                        }
+                                                    }
+                                                } else {
+                                                    setSheetExpanded(!latestSheetExpanded)
+                                                }
+                                                break
+                                            }
+                                            totalDragY += change.position.y - change.previousPosition.y
+                                            if (!dragged && abs(totalDragY) >= touchSlop) {
+                                                dragged = true
+                                            }
+                                            if (dragged) {
+                                                change.consume()
+                                            }
                                         }
-                                        break
-                                    }
-                                    totalDragY += change.position.y - change.previousPosition.y
-                                    if (!dragged && abs(totalDragY) >= touchSlop) {
-                                        dragged = true
-                                    }
-                                    if (dragged) {
-                                        change.consume()
                                     }
                                 }
-                            }
+                                .semantics {
+                                    testTag = COMPOSER_GRABBER_TAG
+                                    role = Role.Button
+                                    contentDescription = if (sheetExpanded) collapseLabel else expandLabel
+                                    stateDescription = if (sheetExpanded) expandedLabel else collapsedLabel
+                                    onClick {
+                                        setSheetExpanded(!latestSheetExpanded)
+                                        true
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 4.dp)
+                                    .size(width = 36.dp, height = 4.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (colors.isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.15f),
+                                    ),
+                            )
                         }
-                        .semantics {
-                            testTag = COMPOSER_GRABBER_TAG
-                            role = Role.Button
-                            contentDescription = if (expanded) collapseLabel else expandLabel
-                            stateDescription = if (expanded) expandedLabel else collapsedLabel
-                            onClick {
-                                setExpanded(!latestExpanded)
-                                true
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .size(width = 36.dp, height = 4.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (colors.isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.16f),
-                            ),
-                    )
+                    }
+                    if (header != null) {
+                        Column(
+                            modifier = Modifier
+                                .layoutId("header")
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = if (showHandle) 2.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            content = header,
+                        )
+                    }
+                    if (topContent != null) {
+                        Column(
+                            modifier = Modifier
+                                .layoutId("top")
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            content = topContent,
+                        )
+                    }
+                    if (middleActions != null) {
+                        Row(
+                            modifier = Modifier.layoutId("middle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            content = middleActions,
+                        )
+                    }
+                    if (!hasSplitActions && bottomActions != null) {
+                        Row(
+                            modifier = Modifier
+                                .layoutId("bottom")
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            content = bottomActions,
+                        )
+                    }
                 }
-            }
-            if (header != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = if (showHandle) 6.dp else 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    content = header,
+            },
+        ) { measurables, constraints ->
+            val fullW = constraints.maxWidth
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val fullWConstraints = loose.copy(minWidth = fullW, maxWidth = fullW)
+
+            val inputM = measurables.firstOrNull { it.layoutId == "input" }
+            val leadingM = measurables.firstOrNull { it.layoutId == "leading" }
+            val trailingM = measurables.firstOrNull { it.layoutId == "trailing" }
+
+            if (isCollapsedPill) {
+                val edgePad = 9.dp.roundToPx()
+                val gap = 6.dp.roundToPx()
+                val minPillH = 56.dp.roundToPx()
+                val leadingP = leadingM?.measure(loose)
+                val trailingP = trailingM?.measure(loose)
+                val leftInset = if (leadingP != null) edgePad + leadingP.width + gap else 0
+                val rightInset = if (trailingP != null) edgePad + trailingP.width + gap else edgePad
+                val inputMaxW = (fullW - leftInset - rightInset).coerceAtLeast(0)
+                val inputP = inputM?.measure(loose.copy(minWidth = inputMaxW, maxWidth = inputMaxW))
+                val totalH = maxOf(
+                    minPillH,
+                    leadingP?.height ?: 0,
+                    trailingP?.height ?: 0,
+                    inputP?.height ?: 0,
                 )
-            }
-            if (topContent != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, top = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    content = topContent,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = inputMinHeight),
-            ) {
-                inputContent()
-            }
-            if (bottomActions != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    content = bottomActions,
-                )
+                layout(fullW, totalH) {
+                    leadingP?.placeRelative(edgePad, (totalH - leadingP.height) / 2)
+                    inputP?.placeRelative(leftInset, (totalH - inputP.height) / 2)
+                    trailingP?.placeRelative(fullW - edgePad - trailingP.width, (totalH - trailingP.height) / 2)
+                }
+            } else {
+                val handleP = measurables.firstOrNull { it.layoutId == "handle" }?.measure(fullWConstraints)
+                val headerP = measurables.firstOrNull { it.layoutId == "header" }?.measure(fullWConstraints)
+                val topP = measurables.firstOrNull { it.layoutId == "top" }?.measure(fullWConstraints)
+                val inputP = inputM?.measure(fullWConstraints)
+
+                val rowSidePad = 10.dp.roundToPx()
+                val rowBottomPad = 10.dp.roundToPx()
+                val rowGap = 8.dp.roundToPx()
+
+                val leadingP = if (hasSplitActions) leadingM?.measure(loose) else null
+                val trailingP = if (hasSplitActions) trailingM?.measure(loose) else null
+                val middleLeft = rowSidePad + (leadingP?.let { it.width + rowGap } ?: 0)
+                val middleRight = rowSidePad + (trailingP?.let { it.width + rowGap } ?: 0)
+                val middleMaxW = (fullW - middleLeft - middleRight).coerceAtLeast(0)
+                val middleP = if (hasSplitActions) {
+                    measurables.firstOrNull { it.layoutId == "middle" }
+                        ?.measure(loose.copy(minWidth = 0, maxWidth = middleMaxW))
+                } else {
+                    null
+                }
+                val actionRowH = maxOf(leadingP?.height ?: 0, middleP?.height ?: 0, trailingP?.height ?: 0)
+                val splitBottomH = if (actionRowH > 0) actionRowH + rowBottomPad else 0
+                val legacyBottomP = if (!hasSplitActions) {
+                    measurables.firstOrNull { it.layoutId == "bottom" }?.measure(fullWConstraints)
+                } else {
+                    null
+                }
+
+                val totalH = (handleP?.height ?: 0) +
+                    (headerP?.height ?: 0) +
+                    (topP?.height ?: 0) +
+                    (inputP?.height ?: 0) +
+                    splitBottomH +
+                    (legacyBottomP?.height ?: 0)
+
+                layout(fullW, totalH) {
+                    var y = 0
+                    handleP?.let {
+                        it.placeRelative(0, y)
+                        y += it.height
+                    }
+                    headerP?.let {
+                        it.placeRelative(0, y)
+                        y += it.height
+                    }
+                    topP?.let {
+                        it.placeRelative(0, y)
+                        y += it.height
+                    }
+                    inputP?.let {
+                        it.placeRelative(0, y)
+                        y += it.height
+                    }
+                    if (actionRowH > 0) {
+                        leadingP?.placeRelative(rowSidePad, y + (actionRowH - leadingP.height) / 2)
+                        middleP?.placeRelative(middleLeft, y + (actionRowH - middleP.height) / 2)
+                        trailingP?.placeRelative(fullW - rowSidePad - trailingP.width, y + (actionRowH - trailingP.height) / 2)
+                    }
+                    legacyBottomP?.placeRelative(0, y)
+                }
             }
         }
     }
@@ -926,19 +1098,19 @@ fun AHComposerPlusButton(
         label = "composer-plus-scale",
     )
     val fill = when {
-        active -> colors.accent.copy(alpha = 0.16f)
-        colors.isDark -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Black.copy(alpha = 0.05f)
+        active -> colors.accent.copy(alpha = 0.18f)
+        colors.isDark -> Color.White.copy(alpha = 0.09f)
+        else -> Color.Black.copy(alpha = 0.06f)
     }
     val tint = when {
         !enabled -> colors.secondaryForeground.copy(alpha = 0.40f)
         active -> colors.accent
-        else -> colors.heading
+        else -> colors.heading.copy(alpha = 0.88f)
     }
 
     Box(
         modifier = modifier
-            .size(40.dp)
+            .size(38.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -1008,18 +1180,18 @@ fun AHComposerSendButton(
     )
     val bg = when {
         sending || enabled -> tint
-        colors.isDark -> Color.White.copy(alpha = 0.10f)
-        else -> Color.Black.copy(alpha = 0.08f)
+        colors.isDark -> Color.White.copy(alpha = 0.09f)
+        else -> Color.Black.copy(alpha = 0.06f)
     }
     val iconTint = when {
         sending || enabled -> Color.White
-        colors.isDark -> Color.White.copy(alpha = 0.36f)
-        else -> Color.Black.copy(alpha = 0.32f)
+        colors.isDark -> Color.White.copy(alpha = 0.34f)
+        else -> Color.Black.copy(alpha = 0.28f)
     }
 
     Box(
         modifier = modifier
-            .size(40.dp)
+            .size(38.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -1050,7 +1222,7 @@ fun AHComposerSendButton(
                 imageVector = Icons.Rounded.ArrowUpward,
                 contentDescription = null,
                 tint = iconTint,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
     }
@@ -1058,7 +1230,7 @@ fun AHComposerSendButton(
 
 /**
  * Quiet context label used inside [AHComposerCard] (Mac, Workspace, Model, Permission).
- * Text plus an optional chevron, without a filled capsule, matching a mobile AI composer.
+ * Text plus an optional chevron, without a filled capsule, matching Grok Build's inline selectors.
  */
 @Composable
 fun AHComposerSelectorPill(
@@ -1074,7 +1246,7 @@ fun AHComposerSelectorPill(
 ) {
     val colors = AskHumanTheme.colors
     val alpha = if (enabled) 1f else 0.45f
-    val fg = (tint ?: if (accent) colors.heading else colors.secondaryForeground).copy(alpha = alpha)
+    val fg = (tint ?: if (accent) colors.heading.copy(alpha = 0.90f) else colors.secondaryForeground).copy(alpha = alpha)
 
     Row(
         modifier = modifier
@@ -1096,16 +1268,16 @@ fun AHComposerSelectorPill(
         Text(
             text = label,
             color = fg,
-            style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.Medium),
+            style = AskHumanTextStyles.subheadline.copy(fontWeight = FontWeight.Normal),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 168.dp),
+            modifier = Modifier.widthIn(max = 172.dp),
         )
         if (trailingIcon != null) {
             Icon(
                 imageVector = trailingIcon,
                 contentDescription = null,
-                tint = colors.secondaryForeground.copy(alpha = alpha),
+                tint = colors.secondaryForeground.copy(alpha = alpha * 0.85f),
                 modifier = Modifier.size(16.dp),
             )
         }

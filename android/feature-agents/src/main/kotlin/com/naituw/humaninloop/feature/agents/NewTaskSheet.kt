@@ -88,6 +88,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -182,7 +183,11 @@ fun NewTaskSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!submitting) onDismiss() },
         sheetState = sheetState,
-        containerColor = AskHumanTheme.colors.groupedBackground,
+        dragHandle = null,
+        shape = RectangleShape,
+        containerColor = Color.Transparent,
+        scrimColor = Color.Black.copy(alpha = 0.52f),
+        tonalElevation = 0.dp,
         contentWindowInsets = { WindowInsets(0) },
     ) {
         NewTaskFormContent(
@@ -647,35 +652,8 @@ private fun NewTaskFormContent(
             .imePadding()
             .imeAwareNavigationBarsPadding(),
     ) {
-        // Compact header bar (close + title)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AHGlassIconButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = stringResource(DesignR.string.cancel),
-                enabled = !submitting,
-                onClick = {
-                    keyboard?.hide()
-                    onDismiss()
-                },
-            )
-            Text(
-                text = stringResource(DesignR.string.new_task),
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.heading,
-                modifier = Modifier.weight(1f),
-            )
-            if (selectedAgent != null && opts?.enabled == true) {
-                AgentBadge(kind = selectedAgent.kind, label = selectedAgent.label, size = 28.dp)
-            }
-        }
-
-        // Scrollable status / hero / skill autocomplete canvas
+        // Floating status / warnings / linked todo / skill autocomplete above the composer card
+        // (occupies zero vertical space when idle so the floating writing card stays clean like Grok Build).
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -683,16 +661,18 @@ private fun NewTaskFormContent(
                 .dismissKeyboardOnTapOutside()
                 .dismissKeyboardOnUserDrag()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             DraftSaveWarning(editor)
             if (editor.openedExistingTask && rejectedTaskId == null) {
-                Text(
-                    text = stringResource(R.string.agents_existing_draft),
-                    style = AskHumanTextStyles.footnote,
-                    color = colors.secondaryForeground,
-                )
+                AHCard(padding = 10.dp) {
+                    Text(
+                        text = stringResource(R.string.agents_existing_draft),
+                        style = AskHumanTextStyles.footnote,
+                        color = colors.secondaryForeground,
+                    )
+                }
             }
             if (selectedMac == null) {
                 val message = when {
@@ -714,36 +694,52 @@ private fun NewTaskFormContent(
                 }
             }
             if (editor.missingFiles) {
-                Text(
-                    text = stringResource(R.string.agents_attachment_unreadable),
-                    style = AskHumanTextStyles.footnote,
-                    color = colors.dangerInk,
-                )
+                AHCard(tint = colors.danger, padding = 10.dp) {
+                    Text(
+                        text = stringResource(R.string.agents_attachment_unreadable),
+                        style = AskHumanTextStyles.footnote,
+                        color = colors.dangerInk,
+                    )
+                }
             }
             errorMessage?.let {
-                Text(it, style = AskHumanTextStyles.footnote, color = colors.dangerInk)
+                AHCard(tint = colors.danger, padding = 10.dp) {
+                    Text(it, style = AskHumanTextStyles.footnote, color = colors.dangerInk)
+                }
             }
             if (issue != null && issue != TaskIssue.DESTINATION && (issue != TaskIssue.PROMPT || promptText.isNotEmpty())) {
-                Text(
-                    text = stringResource(issue.messageId()),
-                    color = colors.dangerInk,
-                    style = AskHumanTextStyles.footnote,
-                )
+                AHCard(tint = colors.danger, padding = 10.dp) {
+                    Text(
+                        text = stringResource(issue.messageId()),
+                        color = colors.dangerInk,
+                        style = AskHumanTextStyles.footnote,
+                    )
+                }
             }
 
             when (optionsState) {
                 null, TaskOptionsState.Loading -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(vertical = 8.dp),
+                    Surface(
+                        shape = CircleShape,
+                        color = if (colors.isDark) Color(0xFF1D1D20) else colors.surface,
+                        modifier = Modifier.border(
+                            0.75.dp,
+                            if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f),
+                            CircleShape,
+                        ),
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text(
-                            stringResource(R.string.agents_loading_mac_options),
-                            style = AskHumanTextStyles.footnote,
-                            color = colors.secondaryForeground,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                            Text(
+                                stringResource(R.string.agents_loading_mac_options),
+                                style = AskHumanTextStyles.footnote,
+                                color = colors.secondaryForeground,
+                            )
+                        }
                     }
                 }
 
@@ -853,11 +849,13 @@ private fun NewTaskFormContent(
                         }
 
                         if (selectedSkills.size >= Wire.MAX_TASK_SKILLS) {
-                            Text(
-                                stringResource(R.string.agents_skills_limit, Wire.MAX_TASK_SKILLS),
-                                style = AskHumanTextStyles.caption2,
-                                color = colors.secondaryForeground,
-                            )
+                            AHCard(padding = 10.dp) {
+                                Text(
+                                    stringResource(R.string.agents_skills_limit, Wire.MAX_TASK_SKILLS),
+                                    style = AskHumanTextStyles.caption2,
+                                    color = colors.secondaryForeground,
+                                )
+                            }
                         }
 
                         // Inline /skill autocomplete suggestions directly above composer
@@ -915,11 +913,11 @@ private fun NewTaskFormContent(
             }
         }
 
-        // Pinned composer card directly above the keyboard, with context labels inside the card.
+        // Pinned floating Grok Build writing card directly above the keyboard.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp),
         ) {
             val macLabel = pinnedMac?.name ?: pinnedName.ifBlank { stringResource(DesignR.string.select_a_mac) }
             val macMenuItems = remember(capableMacs, ownerId) {
@@ -1053,14 +1051,34 @@ private fun NewTaskFormContent(
 
             AHComposerCard(
                 focused = promptFocused,
+                expanded = true,
+                showHandle = true,
+                onCollapse = {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                    if (!submitting) onDismiss()
+                },
                 header = {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        if (opts != null && opts.enabled) {
+                            AHComposerSelectorPill(
+                                label = selectedWorkspace?.label ?: stringResource(DesignR.string.select_a_project),
+                                leadingIcon = if (selectedWorkspace?.pinned == true) Icons.Rounded.PushPin else null,
+                                leadingIconTint = if (selectedWorkspace?.pinned == true) colors.accent else null,
+                                trailingIcon = Icons.Rounded.ExpandMore,
+                                accent = selectedWorkspace != null,
+                                enabled = !submitting && opts.workspaces.isNotEmpty(),
+                                onClick = { showWorkspacePicker = true },
+                                modifier = Modifier.semantics { testTag = "new-task-workspace-row" },
+                            )
+                        }
+
                         AHAnchoredComposerMenu(
                             expanded = macMenuExpanded && capableMacs.size > 1 && !submitting && !picker.preparing,
                             onDismiss = { macMenuExpanded = false },
@@ -1070,36 +1088,24 @@ private fun NewTaskFormContent(
                                 label = macLabel,
                                 leadingIcon = Icons.Rounded.Computer,
                                 trailingIcon = if (capableMacs.size > 1) Icons.Rounded.ExpandMore else null,
+                                accent = true,
                                 enabled = !submitting && !picker.preparing && capableMacs.size > 1,
                                 onClick = { macMenuExpanded = !macMenuExpanded },
                             )
                         }
 
-                        if (opts != null && opts.enabled) {
+                        // Architecture invariant: show Mark Preset row ONLY when agentOption.markPreset == true.
+                        if (opts != null && opts.enabled && AgentCapabilityGating.showMarkPresetRow(selectedAgent)) {
+                            val display = presetMark?.toMarkDisplay()
                             AHComposerSelectorPill(
-                                label = selectedWorkspace?.label ?: stringResource(DesignR.string.select_a_project),
-                                leadingIcon = if (selectedWorkspace?.pinned == true) Icons.Rounded.PushPin else Icons.Rounded.Folder,
-                                leadingIconTint = if (selectedWorkspace?.pinned == true) colors.accent else null,
-                                trailingIcon = Icons.Rounded.ExpandMore,
-                                accent = selectedWorkspace != null,
-                                enabled = !submitting && opts.workspaces.isNotEmpty(),
-                                onClick = { showWorkspacePicker = true },
-                                modifier = Modifier.semantics { testTag = "new-task-workspace-row" },
+                                label = display?.spokenLabel
+                                    ?: stringResource(if (display != null) R.string.agents_custom_mark else R.string.agents_session_mark),
+                                leadingIcon = Icons.Rounded.Tag,
+                                accent = display != null,
+                                enabled = !submitting,
+                                onClick = { showMarkPresetPicker = true },
+                                modifier = Modifier.semantics { testTag = "new-task-mark-preset-row" },
                             )
-
-                            // Architecture invariant: show Mark Preset row ONLY when agentOption.markPreset == true.
-                            if (AgentCapabilityGating.showMarkPresetRow(selectedAgent)) {
-                                val display = presetMark?.toMarkDisplay()
-                                AHComposerSelectorPill(
-                                    label = display?.spokenLabel
-                                        ?: stringResource(if (display != null) R.string.agents_custom_mark else R.string.agents_session_mark),
-                                    leadingIcon = Icons.Rounded.Tag,
-                                    accent = display != null,
-                                    enabled = !submitting,
-                                    onClick = { showMarkPresetPicker = true },
-                                    modifier = Modifier.semantics { testTag = "new-task-mark-preset-row" },
-                                )
-                            }
                         }
                     }
                 },
@@ -1150,8 +1156,8 @@ private fun NewTaskFormContent(
                 } else {
                     null
                 },
-                bottomActions = {
-                    if (plusMenuItems.isNotEmpty()) {
+                leadingAction = if (plusMenuItems.isNotEmpty()) {
+                    {
                         AHAnchoredComposerMenu(
                             expanded = plusMenuExpanded && composerEnabled,
                             onDismiss = { plusMenuExpanded = false },
@@ -1166,20 +1172,20 @@ private fun NewTaskFormContent(
                             )
                         }
                     }
-
+                } else {
+                    null
+                },
+                middleActions = {
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (opts != null && opts.enabled && opts.agents.isNotEmpty()) {
                             AHComposerSelectorPill(
                                 label = modelSummary.ifBlank { stringResource(DesignR.string.agents) },
-                                leadingIcon = Icons.Rounded.AutoAwesome,
-                                leadingIconTint = colors.accent,
                                 trailingIcon = Icons.Rounded.ExpandMore,
+                                accent = true,
                                 enabled = !submitting,
                                 onClick = { showModelSettingsSheet = true },
                             )
@@ -1210,13 +1216,14 @@ private fun NewTaskFormContent(
                                         imageVector = if (isYolo) Icons.Rounded.WarningAmber else Icons.Rounded.Shield,
                                         contentDescription = stringResource(DesignR.string.permissions),
                                         tint = if (isYolo) colors.warningInk else colors.secondaryForeground,
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(17.dp),
                                     )
                                 }
                             }
                         }
                     }
-
+                },
+                trailingAction = {
                     AHComposerSendButton(
                         onClick = ::submitTask,
                         contentDescription = stringResource(R.string.agents_start_agent_task),
@@ -1230,14 +1237,14 @@ private fun NewTaskFormContent(
                     state = promptState,
                     placeholder = stringResource(R.string.agents_prompt_placeholder),
                     enabled = composerEnabled,
-                    minLines = if (promptFocused) 4 else 3,
+                    minLines = 3,
                     maxLines = 8,
                     textStyle = MaterialTheme.typography.bodyLarge,
                     contentPadding = PaddingValues(
                         start = 18.dp,
                         end = 18.dp,
-                        top = 8.dp,
-                        bottom = 8.dp,
+                        top = 10.dp,
+                        bottom = 10.dp,
                     ),
                     focusRequester = promptFocusRequester,
                     onFocusChanged = { promptFocused = it },

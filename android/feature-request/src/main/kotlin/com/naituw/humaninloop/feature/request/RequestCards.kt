@@ -2,7 +2,9 @@ package com.naituw.humaninloop.feature.request
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -874,16 +876,32 @@ internal fun RequestInsetTextField(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var isFocused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(20.dp)
-    val surface = if (colors.isDark) Color(0xFF1C1C1E) else colors.surface
+    val expanded = !singleLine && (isFocused || value.isNotEmpty())
+    val shape = RoundedCornerShape(24.dp)
+    val surface by animateColorAsState(
+        targetValue = when {
+            colors.isDark && !expanded -> Color(0xFF222225)
+            colors.isDark -> Color(0xFF1D1D20)
+            else -> colors.surface
+        },
+        animationSpec = if (reduceMotion) snap() else tween(durationMillis = 160),
+        label = "inset-field-surface",
+    )
     val unfocusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
-    val focusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.14f)
+    val focusedBorder = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.15f)
     val borderColor by animateColorAsState(
         targetValue = if (isFocused) focusedBorder else unfocusedBorder,
         animationSpec = if (reduceMotion) snap() else tween(durationMillis = 150),
         label = "inset-field-border",
     )
-    val grownMinLines = if (!singleLine && isFocused) maxOf(minLines, 3) else minLines
+    val grownMinLines = if (expanded) maxOf(minLines, 3) else minLines
+    val sizeAnim = if (reduceMotion) {
+        Modifier
+    } else {
+        Modifier.animateContentSize(
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f),
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -895,7 +913,8 @@ internal fun RequestInsetTextField(
                 width = 0.75.dp,
                 color = borderColor,
                 shape = shape,
-            ),
+            )
+            .then(sizeAnim),
         contentAlignment = if (singleLine || grownMinLines == 1) Alignment.CenterStart else Alignment.TopStart,
     ) {
         AHComposerTextField(

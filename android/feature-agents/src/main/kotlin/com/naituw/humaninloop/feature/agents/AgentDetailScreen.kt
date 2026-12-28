@@ -1284,8 +1284,12 @@ fun InterjectBar(
                 )
             }
 
+            val expanded = inputFocused || draftText.isNotEmpty() || attachments.isNotEmpty()
+
             AHComposerCard(
                 focused = inputFocused,
+                expanded = expanded,
+                showHandle = true,
                 topContent = if (attachments.isNotEmpty()) {
                     {
                         FlowChipRow {
@@ -1311,7 +1315,7 @@ fun InterjectBar(
                 } else {
                     null
                 },
-                bottomActions = {
+                leadingAction = {
                     AHAnchoredComposerMenu(
                         expanded = attachMenuOpen && canInterject && picker.enabled,
                         onDismiss = { attachMenuOpen = false },
@@ -1325,7 +1329,8 @@ fun InterjectBar(
                             badgeCount = attachments.size,
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
+                },
+                trailingAction = {
                     AHComposerSendButton(
                         onClick = {
                             keyboard?.hide()
@@ -1345,15 +1350,19 @@ fun InterjectBar(
                     placeholder = stringResource(DesignR.string.send_message),
                     fieldKey = "interject-${agent.id}",
                     enabled = !locked,
-                    minLines = if (inputFocused) 3 else 1,
-                    maxLines = 6,
+                    minLines = if (expanded) 3 else 1,
+                    maxLines = if (expanded) 6 else 1,
                     textStyle = MaterialTheme.typography.bodyLarge,
-                    contentPadding = PaddingValues(
-                        start = 18.dp,
-                        end = 18.dp,
-                        top = if (attachments.isNotEmpty()) 8.dp else 10.dp,
-                        bottom = 8.dp,
-                    ),
+                    contentPadding = if (expanded) {
+                        PaddingValues(
+                            start = 18.dp,
+                            end = 18.dp,
+                            top = if (attachments.isNotEmpty()) 6.dp else 8.dp,
+                            bottom = 8.dp,
+                        )
+                    } else {
+                        PaddingValues(horizontal = 4.dp, vertical = 14.dp)
+                    },
                     onFocusChanged = { inputFocused = it },
                     revealCaretOnEdit = false,
                     modifier = Modifier.semantics { testTag = "interject-input" },
