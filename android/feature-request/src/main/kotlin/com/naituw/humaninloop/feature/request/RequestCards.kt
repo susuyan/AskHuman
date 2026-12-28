@@ -104,6 +104,7 @@ import com.naituw.humaninloop.android.ClipboardHelper
 import com.naituw.humaninloop.design.AHAnchoredComposerMenu
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerCard
 import com.naituw.humaninloop.design.AHComposerMenuItem
 import com.naituw.humaninloop.design.AHComposerPlusButton
 import com.naituw.humaninloop.design.AHComposerTextField
@@ -452,19 +453,17 @@ internal fun NoteVisitCard(
         if (noteItem.replyMode != NoteReplyMode.OFF || item.text.isNotEmpty() || item.attachments.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
             if (!isGrouped || isEditingReply || item.attachments.isNotEmpty()) {
-                RequestInsetTextField(
+                RequestInlineComposer(
                     value = replyText,
                     onValueChange = onReplyTextChange,
-                    fieldKey = "note-${noteItem.id}",
-                    maxLength = com.naituw.humaninloop.protocol.Wire.MAX_ANSWER_TEXT_CHARS,
-                    modifier = Modifier.semantics { testTag = "note-input-${noteItem.requestId}" },
                     placeholder = stringResource(DesignR.string.reply_to_this_note),
-                    minLines = 1,
+                    fieldKey = "note-${noteItem.id}",
+                    item = item,
+                    actions = actions,
                     maxLines = 5,
-                    enabled = actions.enabled,
                     onFocusChanged = onTypingChanged,
+                    modifier = Modifier.semantics { testTag = "note-input-${noteItem.requestId}" },
                 )
-                ReplyAttachmentStrip(item, actions)
             } else if (replyText.isNotBlank()) {
                 Row(
                     modifier = Modifier
@@ -680,6 +679,7 @@ internal fun QuestionCard(
     onFocusChange: (Boolean) -> Unit,
     actions: ReplyAttachmentActions,
     focusRequester: FocusRequester,
+    showInlineComposer: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
@@ -820,32 +820,29 @@ internal fun QuestionCard(
             }
         }
 
-        if (!selectOnly) {
+        if (!selectOnly && showInlineComposer) {
             if (question.options.isNotEmpty()) Spacer(modifier = Modifier.height(10.dp))
-            RequestInsetTextField(
+            RequestInlineComposer(
                 value = item.text,
                 onValueChange = onTextChange,
                 placeholder = stringResource(DesignR.string.answer),
                 fieldKey = "question-$questionIndex",
-                minLines = 1,
+                item = item,
+                actions = actions,
                 maxLines = 8,
-                maxLength = com.naituw.humaninloop.protocol.Wire.MAX_ANSWER_TEXT_CHARS,
-                onFocusChanged = onFocusChange,
-                enabled = actions.enabled,
                 focusRequester = focusRequester,
+                onFocusChanged = onFocusChange,
                 modifier = Modifier.semantics { testTag = "reply-input-$questionIndex" },
             )
-
-            ReplyAttachmentStrip(item, actions)
             if (uploadProgress != null) {
+                Spacer(modifier = Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { uploadProgress.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 6.dp),
+                        .padding(bottom = 4.dp),
                 )
             }
-
         }
     }
 }
@@ -968,38 +965,113 @@ internal data class ReplyAttachmentActions(
     val onRemove: (String) -> Unit,
 )
 
+/**
+ * Unified Grok Build–style inline composer for multi-question answers and folded note replies:
+ * folds the `+` attachment button inside the pill when collapsed (`[+]  Answer…`) and expands into
+ * a clean multi-line card with staged attachment thumbnails at top and `+` tucked at bottom-left,
+ * eliminating the hanging outside `+` button that used to clip behind the bottom bar.
+ */
 @Composable
-internal fun ReplyAttachmentStrip(item: QuestionComposerItem, actions: ReplyAttachmentActions) {
-    Spacer(modifier = Modifier.height(8.dp))
-    if (item.attachments.isNotEmpty()) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-            items(item.attachments, key = { it.id }) { file ->
-                StagedAttachmentChip(
-                    attachment = file,
-                    enabled = actions.enabled,
-                    onAnnotate = if (file.preparing || file.error != null) null else ({ actions.onOpen(file) }),
-                    onRemove = { actions.onRemove(file.id) },
+internal fun RequestInlineComposer(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    fieldKey: Any?,
+    item: QuestionComposerItem,
+    actions: ReplyAttachmentActions,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 8,
+    focusRequester: FocusRequester? = null,
+    onFocusChanged: ((Boolean) -> Unit)? = null,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val expanded = isFocused || value.isNotEmpty() || item.attachments.isNotEmpty()
+
+    AHComposerCard(
+        focused = isFocused,
+        expanded = expanded,
+        showHandle = false,
+        topContent = if (item.attachments.isNotEmpty()) {
+            { StagedReplyAttachmentsRow(item, actions) }
+        } else {
+            null
+        },
+        leadingAction = {
+            CompactAttachmentMenuButton(
+                enabled = actions.enabled && actions.canAdd,
+                attachmentCount = item.attachments.size,
+                onTakePhoto = actions.onCamera,
+                onPickPhotos = actions.onPhotos,
+                onPickFiles = actions.onFiles,
+            )
+        },
+    ) {
+        AHComposerTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = placeholder,
+            fieldKey = fieldKey,
+            enabled = actions.enabled,
+            minLines = if (expanded) 3 else 1,
+            maxLines = if (expanded) maxLines else 1,
+            maxLength = com.naituw.humaninloop.protocol.Wire.MAX_ANSWER_TEXT_CHARS,
+            textStyle = MaterialTheme.typography.bodyLarge,
+            contentPadding = if (expanded) {
+                PaddingValues(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = if (item.attachments.isNotEmpty()) 6.dp else 12.dp,
+                    bottom = 8.dp,
                 )
-            }
-        }
-        item.attachments.forEach { file ->
-            file.error?.let { issue ->
-                val reason = issue.ifBlank { stringResource(R.string.req_reselect) }
-                Text("${file.name} · $reason", color = AskHumanTheme.colors.danger, style = AskHumanTextStyles.footnote)
-            }
-        }
+            } else {
+                PaddingValues(start = 4.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)
+            },
+            focusRequester = focusRequester,
+            onFocusChanged = { focused ->
+                isFocused = focused
+                onFocusChanged?.invoke(focused)
+            },
+            revealCaretOnEdit = true,
+            extraBottomReveal = 56.dp,
+            modifier = modifier,
+        )
     }
-    CompactAttachmentMenuTrigger(
-        enabled = actions.enabled && actions.canAdd,
-        attachmentCount = item.attachments.size,
-        onTakePhoto = actions.onCamera,
-        onPickPhotos = actions.onPhotos,
-        onPickFiles = actions.onFiles,
-    )
 }
 
 @Composable
-private fun CompactAttachmentMenuTrigger(
+internal fun StagedReplyAttachmentsRow(
+    item: QuestionComposerItem,
+    actions: ReplyAttachmentActions,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (item.attachments.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(item.attachments, key = { it.id }) { file ->
+                    StagedAttachmentChip(
+                        attachment = file,
+                        enabled = actions.enabled,
+                        onAnnotate = if (file.preparing || file.error != null) null else ({ actions.onOpen(file) }),
+                        onRemove = { actions.onRemove(file.id) },
+                    )
+                }
+            }
+            item.attachments.forEach { file ->
+                file.error?.let { issue ->
+                    val reason = issue.ifBlank { stringResource(R.string.req_reselect) }
+                    Text(
+                        text = "${file.name} · $reason",
+                        color = AskHumanTheme.colors.danger,
+                        style = AskHumanTextStyles.footnote,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CompactAttachmentMenuButton(
     enabled: Boolean,
     attachmentCount: Int,
     onTakePhoto: () -> Unit,
@@ -1035,24 +1107,40 @@ private fun CompactAttachmentMenuTrigger(
         )
     }
 
+    AHAnchoredComposerMenu(
+        expanded = menuExpanded && enabled,
+        onDismiss = { menuExpanded = false },
+        items = menuItems,
+        modifier = modifier,
+    ) {
+        AHComposerPlusButton(
+            onClick = { menuExpanded = !menuExpanded },
+            contentDescription = stringResource(DesignR.string.attachments),
+            enabled = enabled,
+            active = menuExpanded,
+            badgeCount = attachmentCount,
+        )
+    }
+}
+
+@Composable
+internal fun ReplyAttachmentStrip(item: QuestionComposerItem, actions: ReplyAttachmentActions) {
+    Spacer(modifier = Modifier.height(8.dp))
+    if (item.attachments.isNotEmpty()) {
+        StagedReplyAttachmentsRow(item, actions, modifier = Modifier.padding(bottom = 8.dp))
+    }
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AHAnchoredComposerMenu(
-            expanded = menuExpanded && enabled,
-            onDismiss = { menuExpanded = false },
-            items = menuItems,
-        ) {
-            AHComposerPlusButton(
-                onClick = { menuExpanded = !menuExpanded },
-                contentDescription = stringResource(DesignR.string.attachments),
-                enabled = enabled,
-                active = menuExpanded,
-                badgeCount = attachmentCount,
-            )
-        }
+        CompactAttachmentMenuButton(
+            enabled = actions.enabled && actions.canAdd,
+            attachmentCount = item.attachments.size,
+            onTakePhoto = actions.onCamera,
+            onPickPhotos = actions.onPhotos,
+            onPickFiles = actions.onFiles,
+        )
     }
 }
 

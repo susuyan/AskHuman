@@ -76,7 +76,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -87,9 +91,12 @@ import androidx.compose.ui.unit.dp
 import com.naituw.humaninloop.design.AHAnchoredComposerMenu
 import com.naituw.humaninloop.design.AHCard
 import com.naituw.humaninloop.design.AHChip
+import com.naituw.humaninloop.design.AHComposerCard
+import com.naituw.humaninloop.design.AHComposerDock
 import com.naituw.humaninloop.design.AHComposerMenuItem
-import com.naituw.humaninloop.design.AHFrostedBottomBar
-import com.naituw.humaninloop.design.AHGlassIconButton
+import com.naituw.humaninloop.design.AHComposerPlusButton
+import com.naituw.humaninloop.design.AHComposerSendButton
+import com.naituw.humaninloop.design.AHComposerTextField
 import com.naituw.humaninloop.design.AHInsetDivider
 import com.naituw.humaninloop.design.AgentBadge
 import com.naituw.humaninloop.design.AskHumanColors
@@ -103,6 +110,7 @@ import com.naituw.humaninloop.engine.EndedRequestBanner
 import com.naituw.humaninloop.engine.HistoryOutcome
 import com.naituw.humaninloop.engine.SentReceipt
 import com.naituw.humaninloop.protocol.TodoItem
+import com.naituw.humaninloop.protocol.Wire
 import kotlinx.coroutines.launch
 
 /**
@@ -316,6 +324,307 @@ internal fun requestPrimaryPillButtonColors(
  * - `DirectiveMenu` (Quick Replies, Away mode, Stop using AskHuman) + expandable `DirectivePanel`
  * - Contextual hints above bar (offline `Remove for now`, select-only jump, submission status)
  */
+/**
+ * Docked Grok Build–style morphing composer for single-question freeform Ask requests:
+ * - Collapsed: sleek `56dp` floating capsule pill (`[+] [💬]  Answer…  [↑]`) — tapping an option
+ *   above lights up `[↑]` for one-tap send without ever opening the keyboard; tapping the pill
+ *   smoothly morphs into the `28dp` floating writing card with 3-stage grabber.
+ * - Expanded: integrates staged attachments, inline Away/Mute directive panel, annotation badge,
+ *   and semantic send button inside one cohesive floating surface.
+ */
+@Composable
+internal fun DockedRequestComposer(
+    item: QuestionComposerItem,
+    actions: ReplyAttachmentActions,
+    onTextChange: (String) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
+    focusRequester: FocusRequester,
+    uploadProgress: Float?,
+    annotationCount: Int,
+    canSubmit: Boolean,
+    isSending: Boolean,
+    canUseMenu: Boolean,
+    onMenuChanged: (Boolean) -> Unit,
+    isOffline: Boolean,
+    offlineMacName: String,
+    isEnded: Boolean,
+    quickReplies: List<String>,
+    directive: AnswerDirectiveChoice?,
+    supportsAwayDirective: Boolean,
+    onSend: () -> Unit,
+    onQuickReply: (String) -> Unit,
+    onSelectDirective: (AnswerDirectiveChoice?) -> Unit,
+    onOpenAnnotations: () -> Unit,
+    onRemoveForNow: () -> Unit,
+    onTypingChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AskHumanTheme.colors
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    var inputFocused by remember { mutableStateOf(false) }
+    var directiveMenuOpen by remember { mutableStateOf(false) }
+    fun setMenu(open: Boolean) {
+        directiveMenuOpen = open
+        onMenuChanged(open)
+    }
+
+    val expanded = inputFocused || item.text.isNotEmpty() || item.attachments.isNotEmpty() || directive != null
+    val sendTint = when (directive?.kind) {
+        AnswerDirectiveChoice.Kind.AWAY -> colors.awayTint
+        AnswerDirectiveChoice.Kind.MUTE -> colors.danger
+        null -> colors.accent
+    }
+    val sendLabel = when (directive?.kind) {
+        AnswerDirectiveChoice.Kind.AWAY -> stringResource(DesignR.string.send_and_go_away)
+        AnswerDirectiveChoice.Kind.MUTE -> stringResource(DesignR.string.send_and_stop)
+        null -> stringResource(DesignR.string.send)
+    }
+    val showDirectiveButton = !isEnded && (quickReplies.isNotEmpty() || supportsAwayDirective)
+
+    AHComposerDock(modifier = modifier) {
+        RequestStatusBanners(
+            isEnded = isEnded,
+            isSending = isSending,
+            isOffline = isOffline,
+            offlineMacName = offlineMacName,
+            selectOnlyMissingIndex = null,
+            uploadProgress = uploadProgress,
+            onJumpToQuestion = {},
+            onRemoveForNow = onRemoveForNow,
+        )
+
+        AHComposerCard(
+            focused = inputFocused,
+            expanded = expanded,
+            showHandle = true,
+            header = if (directive != null) {
+                {
+                    DirectivePanel(
+                        directive = directive,
+                        onUpdate = onSelectDirective,
+                        onClear = { onSelectDirective(null) },
+                        onTypingChanged = onTypingChanged,
+                    )
+                }
+            } else {
+                null
+            },
+            topContent = if (item.attachments.isNotEmpty()) {
+                { StagedReplyAttachmentsRow(item, actions) }
+            } else {
+                null
+            },
+            leadingAction = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CompactAttachmentMenuButton(
+                        enabled = actions.enabled && actions.canAdd,
+                        attachmentCount = item.attachments.size,
+                        onTakePhoto = actions.onCamera,
+                        onPickPhotos = actions.onPhotos,
+                        onPickFiles = actions.onFiles,
+                    )
+                    if (showDirectiveButton) {
+                        DirectiveMenuButton(
+                            expanded = directiveMenuOpen && canUseMenu,
+                            enabled = canUseMenu,
+                            quickReplies = quickReplies,
+                            directive = directive,
+                            supportsAwayDirective = supportsAwayDirective,
+                            onToggle = { setMenu(!directiveMenuOpen) },
+                            onDismiss = { setMenu(false) },
+                            onQuickReply = onQuickReply,
+                            onSelectDirective = onSelectDirective,
+                        )
+                    }
+                }
+            },
+            middleActions = if (annotationCount > 0) {
+                {
+                    AnnotationCountPill(
+                        count = annotationCount,
+                        onClick = onOpenAnnotations,
+                    )
+                }
+            } else {
+                null
+            },
+            trailingAction = {
+                AHComposerSendButton(
+                    onClick = {
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                        onSend()
+                    },
+                    contentDescription = sendLabel,
+                    enabled = canSubmit && !isSending && !isEnded,
+                    sending = isSending,
+                    tint = sendTint,
+                    modifier = Modifier.semantics { testTag = "send-bar-primary" },
+                )
+            },
+        ) {
+            AHComposerTextField(
+                value = item.text,
+                onValueChange = onTextChange,
+                placeholder = stringResource(DesignR.string.answer),
+                fieldKey = "question-0",
+                enabled = actions.enabled && !isSending && !isEnded,
+                minLines = if (expanded) 3 else 1,
+                maxLines = if (expanded) 8 else 1,
+                maxLength = Wire.MAX_ANSWER_TEXT_CHARS,
+                textStyle = MaterialTheme.typography.bodyLarge,
+                contentPadding = if (expanded) {
+                    PaddingValues(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = if (item.attachments.isNotEmpty() || directive != null) 6.dp else 8.dp,
+                        bottom = 8.dp,
+                    )
+                } else {
+                    PaddingValues(horizontal = 4.dp, vertical = 14.dp)
+                },
+                focusRequester = focusRequester,
+                onFocusChanged = { focused ->
+                    inputFocused = focused
+                    onFocusChange(focused)
+                },
+                revealCaretOnEdit = false,
+                modifier = Modifier.semantics { testTag = "reply-input-0" },
+            )
+        }
+    }
+}
+
+/**
+ * Docked Grok Build–style morphing composer for standalone single replyable Note requests:
+ * - Collapsed & clean: sleek `56dp` floating capsule (`[+]  Reply to this note…  [✓ Received]`).
+ * - Once focused or drafted: morphs into the `28dp` floating writing card and swaps the trailing
+ *   action to a crisp circular `↑` Interject / Wake send button.
+ */
+@Composable
+internal fun DockedSingleNoteComposer(
+    noteId: String,
+    noteRequestId: String,
+    item: QuestionComposerItem,
+    actions: ReplyAttachmentActions,
+    onTextChange: (String) -> Unit,
+    onTypingChanged: (Boolean) -> Unit,
+    hasReplyOrAnnotations: Boolean,
+    willWake: Boolean,
+    isSending: Boolean,
+    isOffline: Boolean,
+    isEnded: Boolean,
+    canSend: Boolean,
+    annotationCount: Int,
+    onAnnotations: () -> Unit,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AskHumanTheme.colors
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    var inputFocused by remember { mutableStateOf(false) }
+    val expanded = inputFocused || item.text.isNotEmpty() || item.attachments.isNotEmpty()
+    val enabled = canSend && !isOffline && !isSending && !isEnded
+    val sendLabel = when {
+        hasReplyOrAnnotations && willWake -> stringResource(DesignR.string.wake)
+        hasReplyOrAnnotations -> stringResource(DesignR.string.interject)
+        else -> stringResource(DesignR.string.note_received)
+    }
+
+    AHComposerDock(modifier = modifier) {
+        AHComposerCard(
+            focused = inputFocused,
+            expanded = expanded,
+            showHandle = true,
+            topContent = if (item.attachments.isNotEmpty()) {
+                { StagedReplyAttachmentsRow(item, actions) }
+            } else {
+                null
+            },
+            leadingAction = {
+                CompactAttachmentMenuButton(
+                    enabled = actions.enabled && actions.canAdd,
+                    attachmentCount = item.attachments.size,
+                    onTakePhoto = actions.onCamera,
+                    onPickPhotos = actions.onPhotos,
+                    onPickFiles = actions.onFiles,
+                )
+            },
+            middleActions = if (annotationCount > 0) {
+                {
+                    AnnotationCountPill(
+                        count = annotationCount,
+                        onClick = onAnnotations,
+                    )
+                }
+            } else {
+                null
+            },
+            trailingAction = {
+                if (hasReplyOrAnnotations || expanded) {
+                    AHComposerSendButton(
+                        onClick = {
+                            keyboard?.hide()
+                            focusManager.clearFocus()
+                            onAction()
+                        },
+                        contentDescription = sendLabel,
+                        enabled = enabled,
+                        sending = isSending,
+                        tint = if (hasReplyOrAnnotations) colors.accent else colors.noteTint,
+                    )
+                } else {
+                    NoteReceivedPill(
+                        label = sendLabel,
+                        enabled = enabled,
+                        isSending = isSending,
+                        onClick = onAction,
+                    )
+                }
+            },
+        ) {
+            AHComposerTextField(
+                value = item.text,
+                onValueChange = onTextChange,
+                placeholder = stringResource(DesignR.string.reply_to_this_note),
+                fieldKey = "note-$noteId",
+                enabled = actions.enabled && !isSending && !isEnded,
+                minLines = if (expanded) 3 else 1,
+                maxLines = if (expanded) 6 else 1,
+                maxLength = Wire.MAX_ANSWER_TEXT_CHARS,
+                textStyle = MaterialTheme.typography.bodyLarge,
+                contentPadding = if (expanded) {
+                    PaddingValues(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = if (item.attachments.isNotEmpty()) 6.dp else 8.dp,
+                        bottom = 8.dp,
+                    )
+                } else {
+                    PaddingValues(horizontal = 4.dp, vertical = 14.dp)
+                },
+                onFocusChanged = { focused ->
+                    inputFocused = focused
+                    onTypingChanged(focused)
+                },
+                revealCaretOnEdit = false,
+                modifier = Modifier.semantics { testTag = "note-input-$noteRequestId" },
+            )
+        }
+    }
+}
+
+/**
+ * Floating Grok Build–style bottom action capsule for multi-question and `selectOnly` Ask pages:
+ * - Left: unified `38dp` Directive/Quick-Reply button + `answered/total` progress pill + annotation pill
+ * - Top (when armed): inline Away / Mute `DirectivePanel` seamlessly inside the same `28dp` card
+ * - Right: `Next ↓` pill while unanswered questions remain, or semantic `Send` pill when ready
+ */
 @Composable
 internal fun SmartSendBar(
     primaryAction: SendBarPrimaryAction,
@@ -349,288 +658,445 @@ internal fun SmartSendBar(
         onMenuChanged(open)
     }
 
-    AHFrostedBottomBar(modifier = modifier) {
-        // Contextual hints & outbox failure banner inside the frosted bottom chrome
-        if (isEnded) {
-            HintBarRow(
-                text = stringResource(DesignR.string.this_request_has_ended),
-                tint = colors.secondaryForeground,
-            )
-            AHInsetDivider(startIndent = 0.dp)
-        } else if (isSending) {
-            HintBarRow(
-                text = stringResource(DesignR.string.waiting_for_your_mac_to_confirm),
-                tint = colors.accent,
-            )
-            AHInsetDivider(startIndent = 0.dp)
-        } else if (isOffline) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onRemoveForNow)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = stringResource(
-                        DesignR.string.arg_is_offline_its_requests_cannot_be_answered_c32637,
-                        offlineMacName,
-                    ),
-                    color = colors.secondaryForeground,
-                    style = AskHumanTextStyles.footnote,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${stringResource(DesignR.string.remove_for_now)} \u203a",
-                    color = colors.accent,
-                    style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
-                )
-            }
-            AHInsetDivider(startIndent = 0.dp)
-        } else if (selectOnlyMissingIndex != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onJumpToQuestion(selectOnlyMissingIndex) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "${stringResource(DesignR.string.choose_an_option_for_every_question)} \u203a",
-                    color = colors.warningInk,
-                    style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.Medium),
-                )
-            }
-            AHInsetDivider(startIndent = 0.dp)
-        }
+    val shape = RoundedCornerShape(28.dp)
+    val surfaceColor = if (colors.isDark) Color(0xFF222225) else colors.surface
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
 
-        // Armed Away / Mute Directive panel above action buttons
-        AnimatedVisibility(
-            visible = directive != null,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-        ) {
-            if (directive != null) {
-                DirectivePanel(
-                    directive = directive,
-                    onUpdate = onSelectDirective,
-                    onClear = { onSelectDirective(null) },
-                    onTypingChanged = onTypingChanged,
-                )
-            }
-        }
+    AHComposerDock(modifier = modifier) {
+        RequestStatusBanners(
+            isEnded = isEnded,
+            isSending = isSending,
+            isOffline = isOffline,
+            offlineMacName = offlineMacName,
+            selectOnlyMissingIndex = selectOnlyMissingIndex,
+            uploadProgress = null,
+            onJumpToQuestion = onJumpToQuestion,
+            onRemoveForNow = onRemoveForNow,
+        )
 
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = AskHumanSpacing.pageMargin, top = 8.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Circular glass Directive & Quick Replies menu trigger
-            if (!isEnded && (quickReplies.isNotEmpty() || supportsAwayDirective)) {
-                val directiveIcon = when (directive?.kind) {
-                    AnswerDirectiveChoice.Kind.AWAY -> Icons.Rounded.DarkMode
-                    AnswerDirectiveChoice.Kind.MUTE -> Icons.Rounded.NotificationsOff
-                    null -> Icons.Rounded.ChatBubbleOutline
-                }
-                val directiveActiveTint = when (directive?.kind) {
-                    AnswerDirectiveChoice.Kind.AWAY -> colors.awayTint
-                    AnswerDirectiveChoice.Kind.MUTE -> colors.danger
-                    null -> colors.accent
-                }
-                val awayModeLabel = stringResource(DesignR.string.away_mode)
-                val stopLabel = stringResource(DesignR.string.stop_using_askhuman)
-                val directiveMenuItems = remember(quickReplies, supportsAwayDirective, awayModeLabel, stopLabel, colors) {
-                    buildList {
-                        quickReplies.forEach { reply ->
-                            add(
-                                AHComposerMenuItem(
-                                    label = reply,
-                                    icon = Icons.Rounded.ChatBubbleOutline,
-                                    iconTint = colors.secondaryForeground,
-                                    onClick = { onQuickReply(reply) },
-                                ),
-                            )
-                        }
-                        if (supportsAwayDirective) {
-                            add(
-                                AHComposerMenuItem(
-                                    label = awayModeLabel,
-                                    icon = Icons.Rounded.DarkMode,
-                                    iconTint = colors.awayTint,
-                                    dividerBefore = quickReplies.isNotEmpty(),
-                                    onClick = { onSelectDirective(AnswerDirectiveChoice.Away) },
-                                ),
-                            )
-                            add(
-                                AHComposerMenuItem(
-                                    label = stopLabel,
-                                    icon = Icons.Rounded.NotificationsOff,
-                                    iconTint = colors.danger,
-                                    onClick = { onSelectDirective(AnswerDirectiveChoice.Mute) },
-                                ),
-                            )
-                        }
-                    }
-                }
-                AHAnchoredComposerMenu(
-                    expanded = directiveMenuOpen && canUseMenu,
-                    onDismiss = { setMenu(false) },
-                    items = directiveMenuItems,
-                ) {
-                    AHGlassIconButton(
-                        icon = directiveIcon,
-                        contentDescription = stringResource(DesignR.string.quick_replies),
-                        active = directive != null || directiveMenuOpen,
-                        activeTint = directiveActiveTint,
-                        enabled = canUseMenu,
-                        onClick = { setMenu(!directiveMenuOpen) },
-                        modifier = Modifier.semantics { testTag = "directive-menu-button" },
-                    )
-                }
-            }
-
-            if (totalQuestions > 1) {
-                val allAnswered = answeredCount >= totalQuestions
-                val progressTint = if (allAnswered) colors.successInk else colors.secondaryForeground
-                val progressBg = if (allAnswered) {
-                    colors.success.copy(alpha = 0.14f)
-                } else if (colors.isDark) {
-                    Color.White.copy(alpha = 0.08f)
-                } else {
-                    Color.Black.copy(alpha = 0.05f)
-                }
-                Row(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(CircleShape)
-                        .background(progressBg, CircleShape)
-                        .border(
-                            width = 0.5.dp,
-                            color = if (allAnswered) colors.success.copy(alpha = 0.30f) else colors.hairline,
-                            shape = CircleShape,
-                        )
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (allAnswered) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = progressTint,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                    Text(
-                        text = stringResource(DesignR.string.answered_arg_arg, answeredCount, totalQuestions),
-                        color = progressTint,
-                        style = AskHumanTextStyles.caption2.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            if (annotationCount > 0) {
-                Row(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(CircleShape)
-                        .background(colors.annotationPurple.copy(alpha = 0.14f), CircleShape)
-                        .border(0.5.dp, colors.annotationPurple.copy(alpha = 0.32f), CircleShape)
-                        .clickable(role = Role.Button, onClick = onOpenAnnotations)
-                        .padding(horizontal = 10.dp)
-                        .semantics { testTag = "annotation-bar-button" },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Notes,
-                        contentDescription = null,
-                        tint = colors.annotationPurple,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = annotationCount.toString(),
-                        color = colors.annotationPurple,
-                        style = AskHumanTextStyles.caption2.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Primary Next↓ or Send pill button
-            val (buttonLabel, buttonIcon, buttonColor, enabled) = when (primaryAction) {
-                is SendBarPrimaryAction.NextQuestion -> Quadruple(
-                    stringResource(DesignR.string.next),
-                    Icons.Rounded.ArrowDownward,
-                    colors.accent,
-                    !isSending && !isEnded,
+                .shadow(
+                    elevation = if (colors.isDark) 10.dp else 6.dp,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.46f else 0.08f),
+                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.12f),
                 )
-                is SendBarPrimaryAction.Send -> {
-                    val label = when (primaryAction.directive?.kind) {
-                        AnswerDirectiveChoice.Kind.AWAY -> stringResource(DesignR.string.send_and_go_away)
-                        AnswerDirectiveChoice.Kind.MUTE -> stringResource(DesignR.string.send_and_stop)
-                        null -> stringResource(DesignR.string.send)
-                    }
-                    val tint = when (primaryAction.directive?.kind) {
-                        AnswerDirectiveChoice.Kind.AWAY -> colors.awayTint
-                        AnswerDirectiveChoice.Kind.MUTE -> colors.danger
-                        null -> colors.accent
-                    }
-                    Quadruple(label, Icons.AutoMirrored.Rounded.Send, tint, canSubmit && !isSending && !isEnded)
+                .clip(shape)
+                .background(surfaceColor, shape)
+                .border(0.75.dp, borderColor, shape),
+        ) {
+            // Armed Away / Mute Directive panel seamlessly integrated inside the floating card
+            AnimatedVisibility(
+                visible = directive != null,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+            ) {
+                if (directive != null) {
+                    DirectivePanel(
+                        directive = directive,
+                        onUpdate = onSelectDirective,
+                        onClear = { onSelectDirective(null) },
+                        onTypingChanged = onTypingChanged,
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp),
+                    )
                 }
             }
 
-            Button(
-                onClick = onPrimaryClick,
-                enabled = enabled,
-                shape = CircleShape,
-                colors = requestPrimaryPillButtonColors(buttonColor, colors),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+            Row(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = AskHumanSpacing.bottomBarHeight)
-                    .semantics { testTag = "send-bar-primary" },
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .padding(horizontal = 9.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isSending) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = Color.White,
+                if (!isEnded && (quickReplies.isNotEmpty() || supportsAwayDirective)) {
+                    DirectiveMenuButton(
+                        expanded = directiveMenuOpen && canUseMenu,
+                        enabled = canUseMenu,
+                        quickReplies = quickReplies,
+                        directive = directive,
+                        supportsAwayDirective = supportsAwayDirective,
+                        onToggle = { setMenu(!directiveMenuOpen) },
+                        onDismiss = { setMenu(false) },
+                        onQuickReply = onQuickReply,
+                        onSelectDirective = onSelectDirective,
                     )
-                } else {
-                    Icon(buttonIcon, contentDescription = null, modifier = Modifier.size(16.dp))
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(buttonLabel, maxLines = 1)
+
+                if (totalQuestions > 1) {
+                    val allAnswered = answeredCount >= totalQuestions
+                    val progressTint = if (allAnswered) colors.successInk else colors.secondaryForeground
+                    val progressBg = if (allAnswered) {
+                        colors.success.copy(alpha = 0.14f)
+                    } else if (colors.isDark) {
+                        Color.White.copy(alpha = 0.08f)
+                    } else {
+                        Color.Black.copy(alpha = 0.05f)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(progressBg, CircleShape)
+                            .border(
+                                width = 0.5.dp,
+                                color = if (allAnswered) colors.success.copy(alpha = 0.30f) else colors.hairline,
+                                shape = CircleShape,
+                            )
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (allAnswered) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = progressTint,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            text = stringResource(DesignR.string.answered_arg_arg, answeredCount, totalQuestions),
+                            color = progressTint,
+                            style = AskHumanTextStyles.caption2.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                if (annotationCount > 0) {
+                    AnnotationCountPill(
+                        count = annotationCount,
+                        onClick = onOpenAnnotations,
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Primary Next↓ or Send pill button
+                val (buttonLabel, buttonIcon, buttonColor, enabled) = when (primaryAction) {
+                    is SendBarPrimaryAction.NextQuestion -> Quadruple(
+                        stringResource(DesignR.string.next),
+                        Icons.Rounded.ArrowDownward,
+                        colors.accent,
+                        !isSending && !isEnded,
+                    )
+                    is SendBarPrimaryAction.Send -> {
+                        val label = when (primaryAction.directive?.kind) {
+                            AnswerDirectiveChoice.Kind.AWAY -> stringResource(DesignR.string.send_and_go_away)
+                            AnswerDirectiveChoice.Kind.MUTE -> stringResource(DesignR.string.send_and_stop)
+                            null -> stringResource(DesignR.string.send)
+                        }
+                        val tint = when (primaryAction.directive?.kind) {
+                            AnswerDirectiveChoice.Kind.AWAY -> colors.awayTint
+                            AnswerDirectiveChoice.Kind.MUTE -> colors.danger
+                            null -> colors.accent
+                        }
+                        Quadruple(label, Icons.AutoMirrored.Rounded.Send, tint, canSubmit && !isSending && !isEnded)
+                    }
+                }
+
+                Button(
+                    onClick = onPrimaryClick,
+                    enabled = enabled,
+                    shape = CircleShape,
+                    colors = requestPrimaryPillButtonColors(buttonColor, colors),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .height(38.dp)
+                        .semantics { testTag = "send-bar-primary" },
+                ) {
+                    if (isSending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White,
+                        )
+                    } else {
+                        Icon(buttonIcon, contentDescription = null, modifier = Modifier.size(15.dp))
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(buttonLabel, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
             }
         }
     }
 }
 
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+@Composable
+private fun DirectiveMenuButton(
+    expanded: Boolean,
+    enabled: Boolean,
+    quickReplies: List<String>,
+    directive: AnswerDirectiveChoice?,
+    supportsAwayDirective: Boolean,
+    onToggle: () -> Unit,
+    onDismiss: () -> Unit,
+    onQuickReply: (String) -> Unit,
+    onSelectDirective: (AnswerDirectiveChoice?) -> Unit,
+) {
+    val colors = AskHumanTheme.colors
+    val directiveIcon = when (directive?.kind) {
+        AnswerDirectiveChoice.Kind.AWAY -> Icons.Rounded.DarkMode
+        AnswerDirectiveChoice.Kind.MUTE -> Icons.Rounded.NotificationsOff
+        null -> Icons.Rounded.ChatBubbleOutline
+    }
+    val directiveActiveTint = when (directive?.kind) {
+        AnswerDirectiveChoice.Kind.AWAY -> colors.awayTint
+        AnswerDirectiveChoice.Kind.MUTE -> colors.danger
+        null -> colors.accent
+    }
+    val awayModeLabel = stringResource(DesignR.string.away_mode)
+    val stopLabel = stringResource(DesignR.string.stop_using_askhuman)
+    val directiveMenuItems = remember(quickReplies, supportsAwayDirective, awayModeLabel, stopLabel, colors) {
+        buildList {
+            quickReplies.forEach { reply ->
+                add(
+                    AHComposerMenuItem(
+                        label = reply,
+                        icon = Icons.Rounded.ChatBubbleOutline,
+                        iconTint = colors.secondaryForeground,
+                        onClick = { onQuickReply(reply) },
+                    ),
+                )
+            }
+            if (supportsAwayDirective) {
+                add(
+                    AHComposerMenuItem(
+                        label = awayModeLabel,
+                        icon = Icons.Rounded.DarkMode,
+                        iconTint = colors.awayTint,
+                        dividerBefore = quickReplies.isNotEmpty(),
+                        onClick = { onSelectDirective(AnswerDirectiveChoice.Away) },
+                    ),
+                )
+                add(
+                    AHComposerMenuItem(
+                        label = stopLabel,
+                        icon = Icons.Rounded.NotificationsOff,
+                        iconTint = colors.danger,
+                        onClick = { onSelectDirective(AnswerDirectiveChoice.Mute) },
+                    ),
+                )
+            }
+        }
+    }
+
+    AHAnchoredComposerMenu(
+        expanded = expanded,
+        onDismiss = onDismiss,
+        items = directiveMenuItems,
+    ) {
+        AHComposerPlusButton(
+            onClick = onToggle,
+            contentDescription = stringResource(DesignR.string.quick_replies),
+            enabled = enabled,
+            active = directive != null || expanded,
+            activeTint = directiveActiveTint,
+            icon = directiveIcon,
+            modifier = Modifier.semantics { testTag = "directive-menu-button" },
+        )
+    }
+}
 
 @Composable
-private fun HintBarRow(text: String, tint: Color) {
-    Text(
-        text = text,
-        color = tint,
-        style = AskHumanTextStyles.footnote,
+private fun AnnotationCountPill(
+    count: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AskHumanTheme.colors
+    Row(
+        modifier = modifier
+            .height(34.dp)
+            .clip(CircleShape)
+            .background(colors.annotationPurple.copy(alpha = 0.14f), CircleShape)
+            .border(0.5.dp, colors.annotationPurple.copy(alpha = 0.32f), CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp)
+            .semantics { testTag = "annotation-bar-button" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.Notes,
+            contentDescription = null,
+            tint = colors.annotationPurple,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = count.toString(),
+            color = colors.annotationPurple,
+            style = AskHumanTextStyles.caption2.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun RequestStatusBanners(
+    isEnded: Boolean,
+    isSending: Boolean,
+    isOffline: Boolean,
+    offlineMacName: String,
+    selectOnlyMissingIndex: Int?,
+    uploadProgress: Float?,
+    onJumpToQuestion: (Int) -> Unit,
+    onRemoveForNow: () -> Unit,
+) {
+    val colors = AskHumanTheme.colors
+    if (uploadProgress != null) {
+        LinearProgressIndicator(
+            progress = { uploadProgress.coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp),
+        )
+    }
+    if (isEnded) {
+        FloatingStatusPill(
+            text = stringResource(DesignR.string.this_request_has_ended),
+            tint = colors.secondaryForeground,
+        )
+    } else if (isSending) {
+        FloatingStatusPill(
+            text = stringResource(DesignR.string.waiting_for_your_mac_to_confirm),
+            tint = colors.accent,
+        )
+    } else if (isOffline) {
+        val pillShape = RoundedCornerShape(16.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(pillShape)
+                .background(if (colors.isDark) Color(0xFF1D1D20) else colors.surface, pillShape)
+                .border(0.75.dp, if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f), pillShape)
+                .clickable(onClick = onRemoveForNow)
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(
+                    DesignR.string.arg_is_offline_its_requests_cannot_be_answered_c32637,
+                    offlineMacName,
+                ),
+                color = colors.secondaryForeground,
+                style = AskHumanTextStyles.footnote,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "${stringResource(DesignR.string.remove_for_now)} \u203a",
+                color = colors.accent,
+                style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+            )
+        }
+    } else if (selectOnlyMissingIndex != null) {
+        val pillShape = RoundedCornerShape(16.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(pillShape)
+                .background(if (colors.isDark) Color(0xFF1D1D20) else colors.surface, pillShape)
+                .border(0.75.dp, colors.warning.copy(alpha = 0.40f), pillShape)
+                .clickable { onJumpToQuestion(selectOnlyMissingIndex) }
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${stringResource(DesignR.string.choose_an_option_for_every_question)} \u203a",
+                color = colors.warningInk,
+                style = AskHumanTextStyles.footnote.copy(fontWeight = FontWeight.Medium),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingStatusPill(text: String, tint: Color) {
+    val colors = AskHumanTheme.colors
+    val pillShape = RoundedCornerShape(16.dp)
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+            .clip(pillShape)
+            .background(if (colors.isDark) Color(0xFF1D1D20) else colors.surface, pillShape)
+            .border(0.75.dp, if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f), pillShape)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            color = tint,
+            style = AskHumanTextStyles.footnote,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
+
+@Composable
+private fun NoteReceivedPill(
+    label: String,
+    enabled: Boolean,
+    isSending: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = AskHumanTheme.colors
+    val pillFill = if (enabled) {
+        colors.noteTint.copy(alpha = 0.16f)
+    } else if (colors.isDark) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        Color.Black.copy(alpha = 0.06f)
+    }
+    val pillBorder = if (enabled) colors.noteTint.copy(alpha = 0.34f) else colors.hairline
+    val pillInk = if (enabled) {
+        colors.noteInk
+    } else if (colors.isDark) {
+        Color.White.copy(alpha = 0.36f)
+    } else {
+        Color.Black.copy(alpha = 0.34f)
+    }
+    Row(
+        modifier = Modifier
+            .height(38.dp)
+            .clip(CircleShape)
+            .background(pillFill, CircleShape)
+            .border(0.75.dp, pillBorder, CircleShape)
+            .clickable(enabled = enabled && !isSending, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (isSending) {
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = pillInk)
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = pillInk,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Text(
+            text = label,
+            color = pillInk,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+        )
+    }
+}
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -639,13 +1105,17 @@ private fun DirectivePanel(
     onUpdate: (AnswerDirectiveChoice) -> Unit,
     onClear: () -> Unit,
     onTypingChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = AskHumanTheme.colors
     val tint = if (directive.kind == AnswerDirectiveChoice.Kind.AWAY) colors.awayTint else colors.danger
+    val panelShape = RoundedCornerShape(16.dp)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .background(tint.copy(alpha = 0.08f))
+            .clip(panelShape)
+            .background(tint.copy(alpha = 0.10f), panelShape)
+            .border(0.75.dp, tint.copy(alpha = 0.24f), panelShape)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -754,18 +1224,19 @@ internal fun NoteActionBar(
         else -> stringResource(DesignR.string.note_received)
     }
 
-    AHFrostedBottomBar(modifier = modifier) {
+    AHComposerDock(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 10.dp),
-            horizontalArrangement = Arrangement.End,
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
         ) {
             if (annotationCount > 0) {
-                TextButton(onClick = onAnnotations, enabled = !isSending) {
-                    Text(stringResource(DesignR.string.annotations_arg, annotationCount))
-                }
+                AnnotationCountPill(
+                    count = annotationCount,
+                    onClick = onAnnotations,
+                )
             }
             if (hasReplyOrAnnotations) {
                 Button(
@@ -773,53 +1244,36 @@ internal fun NoteActionBar(
                     enabled = enabled,
                     shape = CircleShape,
                     colors = requestPrimaryPillButtonColors(colors.accent, colors),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = AskHumanSpacing.bottomBarHeight),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .height(44.dp)
+                        .shadow(
+                            elevation = if (colors.isDark) 10.dp else 6.dp,
+                            shape = CircleShape,
+                            ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.46f else 0.10f),
+                            spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.14f),
+                        ),
                 ) {
                     if (isSending) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                         Spacer(modifier = Modifier.width(6.dp))
                     }
-                    Text(label, maxLines = 1)
+                    Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
             } else {
-                val pillFill = if (enabled) {
-                    colors.noteTint.copy(alpha = 0.14f)
-                } else if (colors.isDark) {
-                    Color.White.copy(alpha = 0.08f)
-                } else {
-                    Color.Black.copy(alpha = 0.06f)
-                }
-                val pillBorder = if (enabled) colors.noteTint.copy(alpha = 0.32f) else colors.hairline
-                val pillInk = if (enabled) {
-                    colors.noteInk
-                } else if (colors.isDark) {
-                    Color.White.copy(alpha = 0.36f)
-                } else {
-                    Color.Black.copy(alpha = 0.34f)
-                }
-                Row(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = AskHumanSpacing.bottomBarHeight)
-                        .clip(CircleShape)
-                        .background(pillFill, CircleShape)
-                        .border(0.75.dp, pillBorder, CircleShape)
-                        .clickable(enabled = enabled, role = Role.Button, onClick = onAction)
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Box(
+                    modifier = Modifier.shadow(
+                        elevation = if (colors.isDark) 10.dp else 6.dp,
+                        shape = CircleShape,
+                        ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.46f else 0.08f),
+                        spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.12f),
+                    ),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = pillInk,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = label,
-                        color = pillInk,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
+                    NoteReceivedPill(
+                        label = label,
+                        enabled = enabled,
+                        isSending = isSending,
+                        onClick = onAction,
                     )
                 }
             }

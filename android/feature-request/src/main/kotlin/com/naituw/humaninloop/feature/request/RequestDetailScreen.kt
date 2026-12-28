@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +49,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -74,6 +77,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -95,8 +100,8 @@ import com.naituw.humaninloop.android.ImageDownscaler
 import com.naituw.humaninloop.android.MediaAttachmentHelper
 import com.naituw.humaninloop.android.MediaReadResult
 import com.naituw.humaninloop.crypto.Bytes
+import com.naituw.humaninloop.design.AHComposerDock
 import com.naituw.humaninloop.design.AHDetailTopHeader
-import com.naituw.humaninloop.design.AHFrostedBottomBar
 import com.naituw.humaninloop.design.AHGlassIconButton
 import com.naituw.humaninloop.design.AskHumanRadii
 import com.naituw.humaninloop.design.AskHumanSpacing
@@ -107,6 +112,7 @@ import com.naituw.humaninloop.design.FindBar
 import com.naituw.humaninloop.design.R as DesignR
 import com.naituw.humaninloop.design.ReadableWidthContainer
 import com.naituw.humaninloop.design.SessionMarkDisplay
+import com.naituw.humaninloop.design.dismissKeyboardOnTapOutside
 import com.naituw.humaninloop.design.dismissKeyboardOnUserDrag
 import com.naituw.humaninloop.design.rememberIsHeaderScrolled
 import com.naituw.humaninloop.engine.AnswerDirectiveChoice
@@ -1094,6 +1100,9 @@ private fun RequestDetailPageContent(
         )
     }
 
+    val isSingleDockedAsk = ask != null && !ask.isNote && !ask.selectOnly && questions.size == 1
+    val isSingleDockedNote = isNotesOnlyPage && row.notes.size == 1 && (primaryItem.replyMode != NoteReplyMode.OFF || draft.hasReply)
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = colors.groupedBackground,
@@ -1260,11 +1269,11 @@ private fun RequestDetailPageContent(
                         "destructive", "danger" -> colors.danger
                         else -> colors.accent
                     }
-                    AHFrostedBottomBar {
+                    AHComposerDock {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = AskHumanSpacing.pageMargin, vertical = 10.dp),
+                                .padding(vertical = 2.dp),
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1275,7 +1284,13 @@ private fun RequestDetailPageContent(
                                 colors = requestPrimaryPillButtonColors(confirmTint, colors),
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = AskHumanSpacing.bottomBarHeight)
+                                    .height(44.dp)
+                                    .shadow(
+                                        elevation = if (colors.isDark) 10.dp else 6.dp,
+                                        shape = CircleShape,
+                                        ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.46f else 0.10f),
+                                        spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.14f),
+                                    )
                                     .semantics { testTag = "confirm-submit" },
                             ) {
                                 if (isSendingAny) {
@@ -1286,10 +1301,39 @@ private fun RequestDetailPageContent(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                 }
-                                Text(confirm.submitLabel.ifBlank { stringResource(DesignR.string.submit) }, maxLines = 1)
+                                Text(
+                                    confirm.submitLabel.ifBlank { stringResource(DesignR.string.submit) },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
+                }
+                isSingleDockedNote -> {
+                    val reply = questionItems.singleOrNull() ?: QuestionComposerItem()
+                    val actions = attachmentActions(primaryItem, 0)
+                    val hasAnyNoteDraft = row.notes.any { drafts.getValue(it.id).hasReply }
+                    val willWake = row.notes.any { it.replyMode == NoteReplyMode.WAKE && drafts.getValue(it.id).hasReply }
+                    DockedSingleNoteComposer(
+                        noteId = primaryItem.id,
+                        noteRequestId = primaryItem.requestId,
+                        item = reply,
+                        actions = actions,
+                        onTextChange = { text ->
+                            if (text.length <= Wire.MAX_ANSWER_TEXT_CHARS) draft.changeItem(0) { it.copy(text = text) }
+                        },
+                        onTypingChanged = { isTyping = it },
+                        hasReplyOrAnnotations = hasAnyNoteDraft,
+                        willWake = willWake,
+                        isSending = isSendingAny,
+                        isOffline = isMacOffline,
+                        isEnded = endedBanner != null,
+                        canSend = canSend,
+                        annotationCount = totalAnnotationCount,
+                        onAnnotations = { showAnnotationList = true },
+                        onAction = { submit() },
+                    )
                 }
                 isNotesOnlyPage -> {
                     val hasAnyNoteDraft = row.notes.any { drafts.getValue(it.id).hasReply }
@@ -1305,6 +1349,52 @@ private fun RequestDetailPageContent(
                         annotationCount = totalAnnotationCount,
                         onAnnotations = { showAnnotationList = true },
                         onAction = { submit() },
+                    )
+                }
+                isSingleDockedAsk -> {
+                    val canSubmit = RequestComposerLogic.canSubmitAsk(
+                        ask = ask,
+                        items = questionItems,
+                        selectedTodoIds = selectedTodoIds,
+                        annotations = annotations,
+                        attachmentAnnotations = attachmentAnnotations,
+                        macOnline = isMacOnline,
+                    )
+                    val qItem = questionItems.firstOrNull() ?: QuestionComposerItem()
+                    DockedRequestComposer(
+                        item = qItem,
+                        actions = attachmentActions(primaryItem, 0),
+                        onTextChange = { nextText ->
+                            focusedQuestionIndex = 0
+                            if (nextText.length <= Wire.MAX_ANSWER_TEXT_CHARS) {
+                                questionItems = questionItems.toMutableList().also { list ->
+                                    if (list.isNotEmpty()) list[0] = list[0].copy(text = nextText)
+                                }
+                            }
+                        },
+                        onFocusChange = { focused ->
+                            isTyping = focused
+                            if (focused) focusedQuestionIndex = 0
+                        },
+                        focusRequester = focusRequesters.first(),
+                        uploadProgress = uploadProgress,
+                        annotationCount = totalAnnotationCount,
+                        canSubmit = canSubmit && canSend,
+                        isSending = isSendingAny,
+                        canUseMenu = canConfirmSend && (isExposed || directiveMenuOpen),
+                        onMenuChanged = { directiveMenuOpen = it },
+                        isOffline = isMacOffline,
+                        offlineMacName = primaryItem.macName,
+                        isEnded = endedBanner != null,
+                        quickReplies = quickReplies,
+                        directive = directive,
+                        supportsAwayDirective = macState?.caps?.away == true,
+                        onSend = { submit() },
+                        onQuickReply = { submit(PageAction(quickReply = it)) },
+                        onSelectDirective = { if (!busy) directive = it },
+                        onOpenAnnotations = { if (!busy) showAnnotationList = true },
+                        onRemoveForNow = { showRemoveOfflineConfirm = true },
+                        onTypingChanged = { isTyping = it },
                     )
                 }
                 ask != null -> {
@@ -1419,6 +1509,13 @@ private fun RequestDetailPageContent(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .then(
+                                        if (isSingleDockedAsk || isSingleDockedNote) {
+                                            Modifier.dismissKeyboardOnTapOutside()
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .dismissKeyboardOnUserDrag()
                                     .alpha(if (endedBanner != null) 0.6f else 1f),
                             ) {
@@ -1522,25 +1619,22 @@ private fun RequestDetailPageContent(
                                         }
                                     }
 
-                                    if (ask.isNote && (primaryItem.replyMode != NoteReplyMode.OFF || draft.hasReply)) {
+                                    if (ask.isNote && !isSingleDockedNote && (primaryItem.replyMode != NoteReplyMode.OFF || draft.hasReply)) {
                                         item(key = "note-editor-${primaryItem.id}") {
                                             val reply = questionItems.single()
                                             val actions = attachmentActions(primaryItem, 0)
-                                            Column {
-                                                RequestInsetTextField(
-                                                    value = reply.text,
-                                                    onValueChange = { text ->
-                                                        if (text.length <= Wire.MAX_ANSWER_TEXT_CHARS) draft.changeItem(0) { it.copy(text = text) }
-                                                    },
-                                                    fieldKey = "note-${primaryItem.id}",
-                                                    maxLength = Wire.MAX_ANSWER_TEXT_CHARS,
-                                                    enabled = actions.enabled,
-                                                    placeholder = stringResource(DesignR.string.reply_to_this_note),
-                                                    modifier = Modifier.semantics { testTag = "note-input-${primaryItem.requestId}" },
-                                                    onFocusChanged = { isTyping = it },
-                                                )
-                                                ReplyAttachmentStrip(reply, actions)
-                                            }
+                                            RequestInlineComposer(
+                                                value = reply.text,
+                                                onValueChange = { text ->
+                                                    if (text.length <= Wire.MAX_ANSWER_TEXT_CHARS) draft.changeItem(0) { it.copy(text = text) }
+                                                },
+                                                placeholder = stringResource(DesignR.string.reply_to_this_note),
+                                                fieldKey = "note-${primaryItem.id}",
+                                                item = reply,
+                                                actions = actions,
+                                                onFocusChanged = { isTyping = it },
+                                                modifier = Modifier.semantics { testTag = "note-input-${primaryItem.requestId}" },
+                                            )
                                         }
                                     }
 
@@ -1549,45 +1643,52 @@ private fun RequestDetailPageContent(
                                         items(questions.indices.toList(), key = { "question-$it" }) { qIdx ->
                                             val question = questions[qIdx]
                                             val qItem = questionItems.getOrNull(qIdx) ?: QuestionComposerItem()
-                                            QuestionCard(
-                                                questionIndex = qIdx,
-                                                totalQuestions = questions.size,
-                                                question = question,
-                                                item = qItem,
-                                                singleSelect = ask.single,
-                                                selectOnly = ask.selectOnly,
-                                                isDirectAsk = isDirectAsk,
-                                                flashing = flashingQuestionIndex == qIdx,
-                                                uploadProgress = uploadProgress,
-                                                onToggleOption = { optIdx ->
-                                                    focusedQuestionIndex = qIdx
-                                                    selectedTodoIds = selectedTodoIds.afterOptionSelection(ask.single)
-                                                    questionItems = questionItems.toMutableList().also { list ->
-                                                        val cur = list[qIdx]
-                                                        list[qIdx] = cur.copy(
-                                                            selected = RequestComposerLogic.toggleOptionSelection(
-                                                                current = cur.selected,
-                                                                optionIndex = optIdx,
-                                                                singleSelect = ask.single,
-                                                            ),
-                                                        )
-                                                    }
-                                                },
-                                                onTextChange = { nextText ->
-                                                    focusedQuestionIndex = qIdx
-                                                    if (nextText.length <= Wire.MAX_ANSWER_TEXT_CHARS) {
+                                            val showInline = !isSingleDockedAsk
+                                            val showCard = showInline ||
+                                                question.options.isNotEmpty() ||
+                                                (!isDirectAsk && question.text.isNotBlank())
+                                            if (showCard) {
+                                                QuestionCard(
+                                                    questionIndex = qIdx,
+                                                    totalQuestions = questions.size,
+                                                    question = question,
+                                                    item = qItem,
+                                                    singleSelect = ask.single,
+                                                    selectOnly = ask.selectOnly,
+                                                    isDirectAsk = isDirectAsk,
+                                                    flashing = flashingQuestionIndex == qIdx,
+                                                    uploadProgress = if (showInline) uploadProgress else null,
+                                                    onToggleOption = { optIdx ->
+                                                        focusedQuestionIndex = qIdx
+                                                        selectedTodoIds = selectedTodoIds.afterOptionSelection(ask.single)
                                                         questionItems = questionItems.toMutableList().also { list ->
-                                                            list[qIdx] = list[qIdx].copy(text = nextText)
+                                                            val cur = list[qIdx]
+                                                            list[qIdx] = cur.copy(
+                                                                selected = RequestComposerLogic.toggleOptionSelection(
+                                                                    current = cur.selected,
+                                                                    optionIndex = optIdx,
+                                                                    singleSelect = ask.single,
+                                                                ),
+                                                            )
                                                         }
-                                                    }
-                                                },
-                                                onFocusChange = { focused ->
-                                                    isTyping = focused
-                                                    if (focused) focusedQuestionIndex = qIdx
-                                                },
-                                                actions = attachmentActions(primaryItem, qIdx),
-                                                focusRequester = focusRequesters[qIdx],
-                                            )
+                                                    },
+                                                    onTextChange = { nextText ->
+                                                        focusedQuestionIndex = qIdx
+                                                        if (nextText.length <= Wire.MAX_ANSWER_TEXT_CHARS) {
+                                                            questionItems = questionItems.toMutableList().also { list ->
+                                                                list[qIdx] = list[qIdx].copy(text = nextText)
+                                                            }
+                                                        }
+                                                    },
+                                                    onFocusChange = { focused ->
+                                                        isTyping = focused
+                                                        if (focused) focusedQuestionIndex = qIdx
+                                                    },
+                                                    actions = attachmentActions(primaryItem, qIdx),
+                                                    focusRequester = focusRequesters[qIdx],
+                                                    showInlineComposer = showInline,
+                                                )
+                                            }
                                         }
 
                                         // Inline Todos picker card (TodoPickCard / TodoQueueRows)

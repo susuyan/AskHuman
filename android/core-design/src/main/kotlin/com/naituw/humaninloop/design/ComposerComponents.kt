@@ -1084,6 +1084,7 @@ fun AHComposerPlusButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     active: Boolean = false,
+    activeTint: Color = AskHumanTheme.colors.accent,
     badgeCount: Int = 0,
     icon: ImageVector = Icons.Rounded.Add,
 ) {
@@ -1098,13 +1099,13 @@ fun AHComposerPlusButton(
         label = "composer-plus-scale",
     )
     val fill = when {
-        active -> colors.accent.copy(alpha = 0.18f)
+        active -> activeTint.copy(alpha = 0.18f)
         colors.isDark -> Color.White.copy(alpha = 0.09f)
         else -> Color.Black.copy(alpha = 0.06f)
     }
     val tint = when {
         !enabled -> colors.secondaryForeground.copy(alpha = 0.40f)
-        active -> colors.accent
+        active -> activeTint
         else -> colors.heading.copy(alpha = 0.88f)
     }
 
