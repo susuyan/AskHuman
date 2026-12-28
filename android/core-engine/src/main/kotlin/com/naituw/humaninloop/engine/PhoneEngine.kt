@@ -575,6 +575,7 @@ class PhoneEngine(
 
     override suspend fun setServiceActive(active: Boolean) {
         var shouldDisconnect = false
+        var resyncTargets: List<String> = emptyList()
         mutex.withLock {
             if (serviceActive == active) return
             val wasWanting = wantsConnectionLocked()
@@ -585,11 +586,17 @@ class PhoneEngine(
                 connectLocked()
             } else if (!nowWants && wasWanting) {
                 shouldDisconnect = true
+            } else if (nowWants) {
+                resyncTargets = connectedMacIdsForIdentitySyncLocked()
             }
             publishLocked()
         }
         if (shouldDisconnect) {
             disconnectCleanly()
+        } else {
+            for (macId in resyncTargets) {
+                sendHello(macId, attempt = 1, force = true)
+            }
         }
     }
 
@@ -730,7 +737,7 @@ class PhoneEngine(
             connectedMacIdsForIdentitySyncLocked()
         }
         for (macId in targets) {
-            sendHello(macId, attempt = 1)
+            sendHello(macId, attempt = 1, force = true)
         }
     }
 
@@ -742,7 +749,7 @@ class PhoneEngine(
             connectedMacIdsForIdentitySyncLocked()
         }
         for (macId in targets) {
-            sendHello(macId, attempt = 1)
+            sendHello(macId, attempt = 1, force = true)
         }
     }
 
@@ -1309,11 +1316,11 @@ class PhoneEngine(
         }
     }
 
-    internal suspend fun sendHello(macId: String, attempt: Int) {
+    internal suspend fun sendHello(macId: String, attempt: Int, force: Boolean = false) {
         val plain = mutex.withLock {
             val rt = handshakeMac(macId) ?: return
             if (!canSendHelloLocked(rt)) return
-            if (attempt == 1 && rt.sync == SyncPhase.HELLO_SENT) return
+            if (!force && attempt == 1 && rt.sync == SyncPhase.HELLO_SENT) return
             val nonce = Bytes.newMsgId()
             cancelTimerLocked("snapshot.$macId")
             rt.sync = SyncPhase.HELLO_SENT
@@ -1331,7 +1338,7 @@ class PhoneEngine(
                 deviceName = config.deviceName,
                 deviceIcon = DeviceIcon.fromWireValue(config.deviceIcon)?.wireValue,
                 platform = config.platform.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "android" },
-                bgMqttPush = true,
+                bgMqttPush = serviceActive,
                 foreground = uiForeground,
                 trafficUsage = true,
                 lifecycleResults = true,

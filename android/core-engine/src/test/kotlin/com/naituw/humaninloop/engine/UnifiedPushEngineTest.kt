@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.KSerializer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -93,6 +94,7 @@ class UnifiedPushEngineTest {
             ),
         )
 
+        val hellos = CopyOnWriteArrayList<Hello>()
         val registers = CopyOnWriteArrayList<PushRegister>()
         val probes = CopyOnWriteArrayList<PushProbe>()
         val probeAcks = CopyOnWriteArrayList<PushProbeAck>()
@@ -127,6 +129,7 @@ class UnifiedPushEngineTest {
                 when (plain.t) {
                     Hello.TYPE -> {
                         val hello = plain.body(Hello.serializer(), Hello.TYPE)
+                        hellos += hello
                         // Omit InboxSnapshot initially to verify PushRegister works in ACKED phase.
                         sendFromMac(
                             HelloAck.serializer(),
@@ -238,6 +241,17 @@ class UnifiedPushEngineTest {
             sendFromMac(InboxSnapshot.serializer(), InboxSnapshot(epoch = "ep-1", rev = 1, items = emptyList()))
             awaitUntil("fg connected") { engine.state.value.phase is ConnectionPhase.Connected }
             delay(100)
+            assertEquals(1, registers.size)
+            assertFalse(hellos.last().bgMqttPush)
+
+            // Toggling background keepalive updates bgMqttPush immediately via a fresh Hello.
+            val hellosBeforeService = hellos.size
+            engine.setServiceActive(true)
+            awaitUntil("hello bgMqttPush=true") { hellos.size > hellosBeforeService && hellos.last().bgMqttPush }
+            val hellosBeforeDisable = hellos.size
+            engine.setServiceActive(false)
+            awaitUntil("hello bgMqttPush=false") { hellos.size > hellosBeforeDisable && !hellos.last().bgMqttPush }
+            delay(80)
             assertEquals(1, registers.size)
 
             // A 410 Gone PushState clears verified state and emits UnifiedPushEndpointGone for endpoint refresh.

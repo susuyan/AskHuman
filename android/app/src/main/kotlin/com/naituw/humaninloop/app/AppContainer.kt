@@ -289,6 +289,9 @@ class AppContainer(
         connectivityMonitor.start()
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(connection)
+        if (!_preferences.value.backgroundServiceEnabled) {
+            AskHumanConnectionService.stop(appContext)
+        }
         if (_reinstallLeftoverCount.value == 0) attachAndStartSession(_activeSession.value)
         if (_preferences.value.unifiedPushEnabled) {
             appScope.launch { com.naituw.humaninloop.app.push.UnifiedPushTransport(appContext).enable() }
@@ -451,6 +454,9 @@ class AppContainer(
 
     fun setBackgroundServiceEnabled(enabled: Boolean) {
         updateLocalPreferences { it.copy(backgroundServiceEnabled = enabled) }
+        if (!enabled) {
+            AskHumanConnectionService.stop(appContext)
+        }
         reconcileBackgroundService(retry = enabled)
     }
 

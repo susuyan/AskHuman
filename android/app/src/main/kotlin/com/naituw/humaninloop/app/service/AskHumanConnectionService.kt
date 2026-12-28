@@ -86,6 +86,7 @@ class AskHumanConnectionService : Service() {
     private var statusJob: Job? = null
     private var powerReceiverRegistered = false
     private var keepaliveWakeLock: PowerManager.WakeLock? = null
+    private var foregroundPromoted = false
 
     private val powerEventReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -126,6 +127,17 @@ class AskHumanConnectionService : Service() {
                     stopForegroundCleanly()
                     return START_NOT_STICKY
                 }
+                if (!foregroundPromoted) {
+                    val result = promoteToForeground(delegate.status.value)
+                    if (result != KeepaliveState.ACTIVE) {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    foregroundPromoted = true
+                    registerPowerEventReceiver()
+                    delegate.onServiceStarted()
+                    observeStatus(delegate)
+                }
                 triggerKeepaliveTick()
                 scheduleKeepaliveAlarm(delegate.status.value)
                 return START_STICKY
@@ -133,6 +145,7 @@ class AskHumanConnectionService : Service() {
             else -> {
                 val delegate = ConnectionServiceBridge.delegate
                 if (delegate == null || !delegate.canStartService()) {
+                    cancelKeepaliveAlarm(this)
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -142,6 +155,7 @@ class AskHumanConnectionService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                foregroundPromoted = true
                 registerPowerEventReceiver()
                 delegate.onServiceStarted()
                 observeStatus(delegate)
@@ -152,12 +166,14 @@ class AskHumanConnectionService : Service() {
     }
 
     override fun onDestroy() {
-        cancelKeepaliveAlarm()
+        foregroundPromoted = false
+        cancelKeepaliveAlarm(this)
         unregisterPowerEventReceiver()
         releaseWakeLock()
         statusJob?.cancel()
         statusJob = null
         serviceScope.cancel()
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         ConnectionServiceBridge.delegate?.onServiceStopped()
         super.onDestroy()
     }
@@ -243,7 +259,8 @@ class AskHumanConnectionService : Service() {
     }
 
     private fun stopForegroundCleanly() {
-        cancelKeepaliveAlarm()
+        foregroundPromoted = false
+        cancelKeepaliveAlarm(this)
         unregisterPowerEventReceiver()
         releaseWakeLock()
         statusJob?.cancel()
@@ -276,17 +293,7 @@ class AskHumanConnectionService : Service() {
         runCatching { unregisterReceiver(powerEventReceiver) }
     }
 
-    private fun keepalivePendingIntent(): PendingIntent {
-        val intent = Intent(this, AskHumanConnectionService::class.java).apply {
-            action = ACTION_KEEPALIVE_TICK
-        }
-        return PendingIntent.getService(
-            this,
-            REQUEST_CODE_KEEPALIVE,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
+    private fun keepalivePendingIntent(): PendingIntent = buildKeepalivePendingIntent(this)
 
     private fun scheduleKeepaliveAlarm(status: ConnectionServiceStatus) {
         val alarmManager = getSystemService(AlarmManager::class.java) ?: return
@@ -301,11 +308,6 @@ class AskHumanConnectionService : Service() {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtMs, pending)
             }
         }
-    }
-
-    private fun cancelKeepaliveAlarm() {
-        val alarmManager = getSystemService(AlarmManager::class.java) ?: return
-        runCatching { alarmManager.cancel(keepalivePendingIntent()) }
     }
 
     private fun acquireShortWakeLock(durationMs: Long) {
@@ -371,8 +373,26 @@ class AskHumanConnectionService : Service() {
             }
         }
 
-        /** Stops the foreground service cleanly. */
+        private fun buildKeepalivePendingIntent(context: Context): PendingIntent {
+            val intent = Intent(context, AskHumanConnectionService::class.java).apply {
+                action = ACTION_KEEPALIVE_TICK
+            }
+            return PendingIntent.getService(
+                context,
+                REQUEST_CODE_KEEPALIVE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        internal fun cancelKeepaliveAlarm(context: Context) {
+            val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+            runCatching { alarmManager.cancel(buildKeepalivePendingIntent(context)) }
+        }
+
+        /** Stops the foreground service cleanly and cancels any scheduled keepalive alarm. */
         fun stop(context: Context) {
+            cancelKeepaliveAlarm(context)
             val intent = Intent(context, AskHumanConnectionService::class.java).apply {
                 action = ACTION_STOP
             }

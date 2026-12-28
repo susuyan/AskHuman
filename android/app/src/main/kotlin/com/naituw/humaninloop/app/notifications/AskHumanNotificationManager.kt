@@ -125,7 +125,7 @@ class AskHumanNotificationManager(
         val tag = NotificationChannels.notificationTag(macId, requestId)
         val id = NotificationChannels.notificationId(macId, requestId, kind = "ask", ts = 0L)
         compatManager.cancel(tag, id)
-        pruneEmptyGroupSummary(macId)
+        pruneEmptyGroupSummary(macId, excludingTag = tag, excludingId = id)
     }
 
     /** Only a synced Mac can confirm that a missing request has ended. Local reads apply offline too. */
@@ -246,11 +246,13 @@ class AskHumanNotificationManager(
         }
     }
 
-    private fun pruneEmptyGroupSummary(macId: String) {
+    private fun pruneEmptyGroupSummary(macId: String, excludingTag: String? = null, excludingId: Int? = null) {
         val groupKey = NotificationChannels.groupKeyForMac(macId)
         val summaryId = NotificationChannels.groupSummaryId(macId)
         val remainingChildren = systemManager.activeNotifications.count { active ->
-            active.notification.group == groupKey && active.id != summaryId
+            active.notification.group == groupKey &&
+                active.id != summaryId &&
+                !(active.tag == excludingTag && active.id == excludingId)
         }
         if (remainingChildren == 0) {
             compatManager.cancel(summaryId)
